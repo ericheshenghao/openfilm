@@ -30,6 +30,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { ContextMenu, type ContextMenuItem } from '../ContextMenu';
 import { clearResourceDrag, dragPicture, peekResourceDrag, RESOURCE_DRAG_TYPE, setResourceDragData, type ResourceKind } from '@/lib/resource-drag';
 import { ADD_COLOR, AudioArtwork, FOOT_ROOM, HereButton, MiniPlayer, MusicCard, ROUND, SoundRow, usePlayer, type LibraryHover } from './AudioList';
+import { QishuiPane } from './QishuiPane';
 import { Empty } from './icons';
 import { CategoryMark, useCategoryName, usePluginTabs, withTabs } from './plugin-tabs';
 import { PluginSurface } from '../surfaces';
@@ -87,6 +88,8 @@ const NEW_TEXT = 'new';
 const OFFICIAL_ALL = '@official';
 const COMMUNITY_ALL = '@community';
 const GENERATE = '@generate';
+/** 汽水音乐: a chart source shown as its own line in the music category. */
+const QISHUI = '@qishui';
 const PRESETS = 'presets';
 const ART = 'art';
 const TEMPLATES = 'tpl';
@@ -521,11 +524,12 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
   /* the line picked: the media's is the media pane's; elsewhere the one picked last, else the first pack */
   const picking = cat === 'media' ? mediaScope : lineKey;
   const current = lines.find((line) => line.key === picking)
-    ?? (cat === 'media' ? head[0] : lines.find((line) => line.kind === 'new') ?? movable.find((line) => line.kind === 'pack') ?? head[0])!;
+    ?? (cat === 'media' ? head[0] : lines.find((line) => line.kind === 'new') ?? movable.find((line) => line.kind === 'pack') ?? head[0])
+    ?? { key: '', kind: 'pack', name: '' } as Line;
   /* the media's files (this project's, a folder of the person's), unless one of its namespaces is shown (`group`) */
   const ownShown = !ownLines && (current.kind === 'project' || current.kind === 'folder') && !(cat === 'media' && group !== '');
   /* a namespace shown whole (or the text's looks or templates, OpenFilm's): no line in it lit */
-  const wholeShown = group === STARRED || group === GENERATE || group === OFFICIAL_ALL || group === COMMUNITY_ALL || (cat === 'text' && (group === ART || group === TEMPLATES));
+  const wholeShown = group === STARRED || group === GENERATE || group === OFFICIAL_ALL || group === COMMUNITY_ALL || group === QISHUI || (cat === 'text' && (group === ART || group === TEMPLATES));
   const lineOn = (line: Line) => !(q && !ownShown) && (cat === 'media'
     ? (line.kind === 'pack' ? group === line.group : group === '' && line.key === current.key)
     : line.key === current.key && !(sectioned && wholeShown));
@@ -576,6 +580,8 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
     /* the same order in every category: (the text's new line), 收藏, (the text's 我的: its looks saved), 官方, 社区 */
     ...head.filter((l) => l.kind === 'new').map(ofLine),
     { ...railPick(STARRED), name: t('assetDrawer.favorites') },
+    /* 汽水音乐: a chart source, its own line under the music category */
+    ...(cat === 'music' ? [{ key: QISHUI, name: t('qishui.title'), on: group === QISHUI, onPick: () => pickGroup(QISHUI) }] : []),
     ...(generationCategory ? [generationNode] : []),
     ...head.filter((l) => l.kind === 'presets').map((l) => ({ ...ofLine(l), name: t('assetDrawer.railMine') })),
     ...spaces,
@@ -880,7 +886,8 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-studio-host-panel={ownShown ? undefined : ''}>
           {group === GENERATE && generationCategory && actions.generation ? (
             <GenerationPane key={generationCategory} category={generationCategory} actions={actions.generation} />
-          ) : ownShown ? media(kindsOf(cat)) : cat === 'captions' ? (captions ? <CaptionsPane actions={captions} source={group as CaptionsSource} /> : null)
+          ) : cat === 'music' && group === QISHUI ? <QishuiPane />
+            : ownShown ? media(kindsOf(cat)) : cat === 'captions' ? (captions ? <CaptionsPane actions={captions} source={group as CaptionsSource} /> : null)
             : cat === 'cover' || cat === 'coverPicture' ? (covers ? <CoversPane actions={covers} category={cat === 'cover' ? 'cover' : 'coverPicture'} line={group as CoversLine} /> : null)
             : (
             <>

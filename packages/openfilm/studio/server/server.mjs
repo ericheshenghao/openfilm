@@ -64,6 +64,7 @@ import { addTextFont, isFontFile, projectFonts, resolveIn } from './project-font
 import { FILM_PAGE, PageFrameError, closePageFrames, compoundSound, filmPoster, pageFacts, pageFrame, warmFilmPoster } from './pageframes.mjs';
 import { COVER_FRAME_W, CoverError, clearCover, readCover, readCoverBody, setCover, setCoverFromFile } from './cover.mjs';
 import { BUILT_IN, fetchItem, libraryAdded, libraryFavorites, libraryFileFetched, libraryIndex, libraryVoices, notHere, withPairs, refreshCommunity, setLibraryAdded, setLibraryFavorites, streamLibrary } from './library.mjs';
+import { qishuiApiBase, qishuiAudioUrl, qishuiCharts, qishuiStream } from './qishui.mjs';
 import { createMediaIndexer, mediaSummary } from './media-index.mjs';
 import { carryMade, madeView } from './media-made.mjs';
 import { pluginOfSkill, pluginStates, pluginsDir, removePlugin, setPluginOn, setWorkbenchOrder, workbenchOrder } from '../../src/plugins.mjs';
@@ -679,6 +680,28 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
       if (parts[1] === 'favorites' && parts.length === 2) {
         if (req.method === 'GET') return json(res, 200, { ids: libraryFavorites() });
         if (req.method === 'PUT') return json(res, 200, { ids: setLibraryFavorites((/** @type {{ ids?: unknown }} */ (await readJson(req) ?? {})).ids) });
+      }
+    }
+    /* 汽水音乐: a chart source fed by a local reverse-engineered service the developer runs.
+       /api/qishui/charts → { source, configured, charts }; /api/qishui/stream?url=… → preview audio. */
+    if (parts[0] === 'qishui') {
+      if (parts[1] === 'charts' && parts.length === 2 && req.method === 'GET') return json(res, 200, await qishuiCharts());
+      if (parts[1] === 'stream' && parts.length === 2 && req.method === 'GET') {
+        const raw = String(url.searchParams.get('url') ?? '');
+        let target = raw;
+        /* A track id (not a url) asks the configured service for its preview url first. */
+        if (!/^https?:\/\//i.test(raw)) {
+          const asked = qishuiAudioUrl(raw);
+          if (!asked?.endpoint) throw new HttpError(400, 'no preview for this track');
+          const info = await fetch(asked.endpoint, { signal: AbortSignal.timeout(8000) });
+          if (!info.ok) throw new HttpError(502, `preview lookup ${info.status}`);
+          const body = /** @type {any} */ (await info.json().catch(() => null));
+          target = String(body?.url ?? body?.data?.url ?? body?.audio_url ?? body?.data?.audio_url ?? '');
+        }
+        const streamed = await qishuiStream(target).catch((e) => { throw new HttpError(502, String(e?.message ?? e)); });
+        res.writeHead(200, { 'content-type': streamed.contentType, 'cache-control': 'no-store' });
+        await pipeline(/** @type {any} */ (streamed.body), res);
+        return undefined;
       }
     }
     /* Studio's own preferences, the same for every project (prefs.mjs) */

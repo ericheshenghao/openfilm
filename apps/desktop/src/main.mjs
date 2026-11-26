@@ -701,6 +701,9 @@ async function start() {
       ...(process.env.OPENFILM_COMMUNITY_LIBRARY_URL ? { OPENFILM_COMMUNITY_LIBRARY_URL: process.env.OPENFILM_COMMUNITY_LIBRARY_URL } : {}),
       /* another OpenFilm service (a local one, to develop it), passed through when run from source */
       ...(process.env.OPENFILM_API_URL ? { OPENFILM_API_URL: process.env.OPENFILM_API_URL } : {}),
+      /* 汽水音乐: a locally-run reverse service supplies charts and preview audio (from source) */
+      ...(process.env.OPENFILM_QISHUI_API ? { OPENFILM_QISHUI_API: process.env.OPENFILM_QISHUI_API } : {}),
+      ...(process.env.OPENFILM_QISHUI_CHARTS_URL ? { OPENFILM_QISHUI_CHARTS_URL: process.env.OPENFILM_QISHUI_CHARTS_URL } : {}),
     },
   });
 

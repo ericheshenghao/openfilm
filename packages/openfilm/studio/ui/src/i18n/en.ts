@@ -1924,6 +1924,17 @@ export const en = {
     captionsPlanEnd: ".",
     captionsGo: "Make captions",
   },
+  /* 汽水音乐 — a chart source fed by a locally-run reverse service. */
+  qishui: {
+    title: "Qishui Music",
+    refresh: "Refresh charts",
+    sampleNote: "Sample charts shown. To see the real charts, run a local 汽水 reverse service and configure it:",
+    configure: "set OPENFILM_QISHUI_CHARTS_URL (and OPENFILM_QISHUI_API for preview)",
+    noPreview: "No preview available for this track — configure the service to hear it.",
+    previewFailed: "Preview failed. The local service may be down or the audio is unavailable.",
+    empty: "No charts available",
+    howto: "How to set up the local service",
+  },
   saved: {
     title: "Asset library",
     back: 'Back to the project’s media',

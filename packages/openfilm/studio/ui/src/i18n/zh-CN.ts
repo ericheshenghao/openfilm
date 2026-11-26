@@ -1923,6 +1923,16 @@ export const zhCN: Words = {
     captionsPlanEnd: "。",
     captionsGo: "生成字幕",
   },
+  qishui: {
+    title: "汽水音乐",
+    refresh: "刷新榜单",
+    sampleNote: "当前显示示例榜单。要看真实榜单，请在本机运行汽水音乐的逆向服务并配置：",
+    configure: "设置 OPENFILM_QISHUI_CHARTS_URL（试听再设 OPENFILM_QISHUI_API）",
+    noPreview: "这首歌暂无试听——配置服务后才能播放。",
+    previewFailed: "试听失败：本地服务未启动，或该音频不可用。",
+    empty: "暂无榜单数据",
+    howto: "查看本地服务搭建方法",
+  },
   saved: {
     title: "素材库",
     back: '回到项目素材',
