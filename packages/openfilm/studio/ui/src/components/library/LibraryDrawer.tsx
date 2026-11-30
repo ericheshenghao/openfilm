@@ -650,11 +650,6 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
     /* the same order in every category: (the text's new line), 收藏, (the text's 我的: its looks saved), 官方, 社区 */
     ...head.filter((l) => l.kind === 'new').map(ofLine),
     { ...railPick(STARRED), name: t('assetDrawer.favorites') },
-    /* 汽水音乐: an expandable group with the two collected-song lists under the music category */
-    ...(cat === 'music' ? [{ key: 'qishui', name: t('qishui.title'), on: false, children: [
-      { ...railPick(QISHUI_LIKED), name: t('qishui.liked'), onPick: () => { pickGroup(QISHUI_LIKED); setQishuiLoginSignal((n) => n + 1); } },
-      { ...railPick(QISHUI_DOUYIN), name: t('qishui.douyin'), onPick: () => { pickGroup(QISHUI_DOUYIN); setQishuiLoginSignal((n) => n + 1); } },
-    ] }] : []),
     ...(generationCategory ? [generationNode] : []),
     ...head.filter((l) => l.kind === 'presets').map((l) => ({ ...ofLine(l), name: t('assetDrawer.railMine') })),
     ...spaces,
@@ -796,6 +791,12 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
   const railTop: RailNode[] = [
     ...head.filter((l) => l.kind === 'project' || l.kind === 'new').map(ofLine),
     { ...railPick(STARRED), name: t('assetDrawer.favorites') },
+    /* 汽水音乐: an expandable group with the two collected-song lists under the music category.
+       Music is not an `ownLines` category, so its rail is `railTop` (not `nodes`) — the group must live here. */
+    ...(cat === 'music' ? [{ key: 'qishui', name: t('qishui.title'), on: false, children: [
+      { ...railPick(QISHUI_LIKED), name: t('qishui.liked'), onPick: () => { pickGroup(QISHUI_LIKED); setQishuiLoginSignal((n) => n + 1); } },
+      { ...railPick(QISHUI_DOUYIN), name: t('qishui.douyin'), onPick: () => { pickGroup(QISHUI_DOUYIN); setQishuiLoginSignal((n) => n + 1); } },
+    ] }] : []),
     ...(cat === 'media' && !browse && libraryLine ? [{ ...ofLine(libraryLine), name: t('assetDrawer.railLibrary') }] : []),
     ...(otherLines.length ? [{ key: OTHER_PROJECTS, name: t('assetDrawer.otherProjects'), children: otherLines.map(ofLine) }] : []),
     ...(generationCategory ? [generationNode] : []),
