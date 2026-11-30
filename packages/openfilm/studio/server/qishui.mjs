@@ -497,18 +497,17 @@ export async function qishuiAsset(root, id, title = '') {
 
 /* --------------------------------------------------------------- account */
 
-/**
- * Login state is kept on disk so it survives an app restart: the person signs in
- * with a QR scan once, and is only asked again when the session actually expires
- * (or they sign out). The browser never sees the sessionid — it stays server-side.
- * @type {{ sessionid: string, nickname: string, avatar: string, at: number } | null}
- */
+/** Where the login is kept so it survives an app restart (browser never sees the sessionid). */
 const SESSION_FILE = join(homedir(), '.openfilm', 'qishui-session.json');
 /** How long a verified session is trusted before re-checking with /auth/me. */
 const SESSION_VERIFY_MS = 10 * 60 * 1000;
 /** @type {number} last time /auth/me confirmed the current session */
 let sessionVerifiedAt = 0;
-/** @type {{ sessionid: string, nickname: string, avatar: string, at: number } | null} */
+/**
+ * Login state: the person signs in with a QR scan once and is only asked again when
+ * the session actually expires or they sign out. Kept on disk across restarts.
+ * @type {{ sessionid: string, nickname: string, avatar: string, at: number } | null}
+ */
 let session = null;
 
 /** Load a saved session at startup. A bad/missing file simply means signed out. */
@@ -541,7 +540,7 @@ async function saveSession() {
  * @param {unknown} err
  */
 function isSessionExpired(err) {
-  const msg = String(err?.message ?? err ?? '');
+  const msg = String((err && typeof err === 'object' && 'message' in err ? err.message : err) ?? '');
   /* apiPost/apiGet throw `qishui-api <path> → <status>` or `...: <code/message>`. */
   if (/qishui-api\s+.*?\b(401|403)\b/.test(msg)) return true;
   if (/未登录|登录失效|登录已过期|session.*(invalid|expired)|token.*(invalid|expired)|invalid.*(session|token)/i.test(msg)) return true;
