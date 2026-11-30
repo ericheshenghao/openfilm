@@ -376,6 +376,10 @@ function ChatPane({ project, banners, selection, assetsOpen, assetsOverlay }: { 
 
   /* ── the composer ── */
   const thread = useStickToBottom();
+  /* The asset drawer covers this column with `display:none`, which zeroes the conversation's
+     scrollTop. Hold the position before it is hidden and restore it on the way back, so opening
+     Assets and returning keeps the place in the conversation instead of jumping to the top. */
+  React.useLayoutEffect(() => { thread.setHeld(assetsOverlay); }, [assetsOverlay, thread]);
   /* scrolled away from the conversation's start: what passes under the session bar fades into it */
   const [scrolled, setScrolled] = React.useState(false);
   const tail = useTailSpacer(thread.viewport, thread.pinIfFollowing, active);

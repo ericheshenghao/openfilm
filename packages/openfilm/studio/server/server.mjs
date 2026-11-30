@@ -20,7 +20,8 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
-import { pipeline } from 'node:stream';
+import { pipeline, Readable } from 'node:stream';
+import { pipeline as pipelineAsync } from 'node:stream/promises';
 import { mkdir, readFile, symlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -64,7 +65,7 @@ import { addTextFont, isFontFile, projectFonts, resolveIn } from './project-font
 import { FILM_PAGE, PageFrameError, closePageFrames, compoundSound, filmPoster, pageFacts, pageFrame, warmFilmPoster } from './pageframes.mjs';
 import { COVER_FRAME_W, CoverError, clearCover, readCover, readCoverBody, setCover, setCoverFromFile } from './cover.mjs';
 import { BUILT_IN, fetchItem, libraryAdded, libraryFavorites, libraryFileFetched, libraryIndex, libraryVoices, notHere, withPairs, refreshCommunity, setLibraryAdded, setLibraryFavorites, streamLibrary } from './library.mjs';
-import { qishuiApiBase, qishuiAudioUrl, qishuiCharts, qishuiStream } from './qishui.mjs';
+import { qishuiAccount, qishuiApiBase, qishuiAsset, qishuiAudioUrl, qishuiCharts, qishuiCollect, qishuiFavorites, qishuiImage, qishuiLoginQrcode, qishuiLoginStatus, qishuiLoginWithSession, qishuiLogout, qishuiMore, qishuiSearch, qishuiStream } from './qishui.mjs';
 import { createMediaIndexer, mediaSummary } from './media-index.mjs';
 import { carryMade, madeView } from './media-made.mjs';
 import { pluginOfSkill, pluginStates, pluginsDir, removePlugin, setPluginOn, setWorkbenchOrder, workbenchOrder } from '../../src/plugins.mjs';
@@ -685,7 +686,43 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
     /* 汽水音乐: a chart source fed by a local reverse-engineered service the developer runs.
        /api/qishui/charts → { source, configured, charts }; /api/qishui/stream?url=… → preview audio. */
     if (parts[0] === 'qishui') {
+      if (parts[1] === 'account' && parts.length === 2 && req.method === 'GET') return json(res, 200, { account: await qishuiAccount() });
+      if (parts[1] === 'login' && parts[2] === 'qrcode' && parts.length === 3 && req.method === 'GET') {
+        return json(res, 200, await qishuiLoginQrcode().catch((e) => { throw new HttpError(502, String(e?.message ?? e)); }));
+      }
+      if (parts[1] === 'login' && parts[2] === 'status' && parts.length === 3 && req.method === 'POST') {
+        const { token } = /** @type {{ token?: unknown }} */ (await readJson(req) ?? {});
+        return json(res, 200, await qishuiLoginStatus(String(token ?? '')).catch((e) => { throw new HttpError(400, String(e?.message ?? e)); }));
+      }
+      if (parts[1] === 'login' && parts[2] === 'session' && parts.length === 3 && req.method === 'POST') {
+        const { sessionid } = /** @type {{ sessionid?: unknown }} */ (await readJson(req) ?? {});
+        return json(res, 200, await qishuiLoginWithSession(String(sessionid ?? '')).catch((e) => { throw new HttpError(400, String(e?.message ?? e)); }));
+      }
+      if (parts[1] === 'logout' && parts.length === 2 && req.method === 'POST') { qishuiLogout(); return json(res, 200, { ok: true }); }
+      if (parts[1] === 'favorites' && parts.length === 2 && req.method === 'GET') {
+        const kind = String(url.searchParams.get('kind') ?? 'liked');
+        return json(res, 200, await qishuiFavorites(String(url.searchParams.get('cursor') ?? ''), kind).catch((e) => { throw new HttpError(502, String(e?.message ?? e)); }));
+      }
+      if (parts[1] === 'collection' && parts.length === 2 && req.method === 'POST') {
+        const { id, collect } = /** @type {{ id?: unknown, collect?: unknown }} */ (await readJson(req) ?? {});
+        return json(res, 200, await qishuiCollect(String(id ?? ''), collect !== false).catch((e) => { throw new HttpError(502, String(e?.message ?? e)); }));
+      }
       if (parts[1] === 'charts' && parts.length === 2 && req.method === 'GET') return json(res, 200, await qishuiCharts());
+      if (parts[1] === 'more' && parts.length === 2 && req.method === 'GET') {
+        return json(res, 200, await qishuiMore(String(url.searchParams.get('chart') ?? '')));
+      }
+      if (parts[1] === 'search' && parts.length === 2 && req.method === 'GET') {
+        const keyword = String(url.searchParams.get('q') ?? '');
+        const cursor = String(url.searchParams.get('cursor') ?? '');
+        return json(res, 200, await qishuiSearch(keyword, cursor).catch((e) => { throw new HttpError(502, String(e?.message ?? e)); }));
+      }
+      if (parts[1] === 'image' && parts.length === 2 && req.method === 'GET') {
+        const raw = String(url.searchParams.get('url') ?? '');
+        const image = await qishuiImage(raw).catch((e) => { throw new HttpError(502, String(e?.message ?? e)); });
+        res.writeHead(200, { 'content-type': image.contentType, 'cache-control': 'public, max-age=86400' });
+        res.end(image.body);
+        return undefined;
+      }
       if (parts[1] === 'stream' && parts.length === 2 && req.method === 'GET') {
         const raw = String(url.searchParams.get('url') ?? '');
         let target = raw;
@@ -700,7 +737,7 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
         }
         const streamed = await qishuiStream(target).catch((e) => { throw new HttpError(502, String(e?.message ?? e)); });
         res.writeHead(200, { 'content-type': streamed.contentType, 'cache-control': 'no-store' });
-        await pipeline(/** @type {any} */ (streamed.body), res);
+        await pipelineAsync(Readable.fromWeb(/** @type {any} */ (streamed.body)), res);
         return undefined;
       }
     }
@@ -1585,7 +1622,16 @@ export async function startStudio({ port = 4747, key, openBrowser = systemBrowse
     }
     if (rest === 'saved/take' && req.method === 'POST') {
       const { path: from } = /** @type {{ path?: unknown }} */ (await readJson(req) ?? {});
-      const taken = await savedCall(async () => await existingLibraryAsset(project.path, from) ?? await takeSaved(project.path, from));
+      /* A Qishui track is a virtual Saved asset: fetch its audio into the project on first use, then take it
+         through the normal path, so the drawer's "+" and a drag onto the timeline both get an editable clip. */
+      const qishui = typeof from === 'string' ? /^openfilm\/qishui\/(\d{1,30})(?:-([^/]*))?\.m4a$/.exec(from) : null;
+      let title = '';
+      if (qishui && qishui[2]) {
+        try { title = decodeURIComponent(qishui[2]); } catch { title = ''; }
+      }
+      const taken = await savedCall(async () => qishui
+        ? await qishuiAsset(project.path, qishui[1] || '', title)
+        : await existingLibraryAsset(project.path, from) ?? await takeSaved(project.path, from));
       if ('path' in taken) await carryMade(project.path, taken.path);
       return json(res, 200, taken);
     }

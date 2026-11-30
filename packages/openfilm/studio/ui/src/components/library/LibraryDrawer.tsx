@@ -88,8 +88,10 @@ const NEW_TEXT = 'new';
 const OFFICIAL_ALL = '@official';
 const COMMUNITY_ALL = '@community';
 const GENERATE = '@generate';
-/** 汽水音乐: a chart source shown as its own line in the music category. */
+/** 汽水音乐: a chart source with two collected-song sub-lines in the music category. */
 const QISHUI = '@qishui';
+const QISHUI_LIKED = '@qishui/liked';
+const QISHUI_DOUYIN = '@qishui/douyin';
 const PRESETS = 'presets';
 const ART = 'art';
 const TEMPLATES = 'tpl';
@@ -189,6 +191,8 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
   /* the plugin whose tab is shown */
   const tab = tabs.find((p) => p.id === cat);
   const [group, setGroup] = React.useState<string>(firstLine(SHOWN.cat));
+  /* bumped whenever a collected-songs sub-list is opened: asks QishuiPane to show the scan dialog when signed out */
+  const [qishuiLoginSignal, setQishuiLoginSignal] = React.useState(0);
   /* the line picked in this category, by its key (the media's is the media pane's: `mediaScope`) */
   const [lineKey, setLineKey] = React.useState<string | undefined>(SHOWN.line[SHOWN.cat]);
   const [presets, , dropPreset] = useSavedLooks();
@@ -529,7 +533,7 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
   /* the media's files (this project's, a folder of the person's), unless one of its namespaces is shown (`group`) */
   const ownShown = !ownLines && (current.kind === 'project' || current.kind === 'folder') && !(cat === 'media' && group !== '');
   /* a namespace shown whole (or the text's looks or templates, OpenFilm's): no line in it lit */
-  const wholeShown = group === STARRED || group === GENERATE || group === OFFICIAL_ALL || group === COMMUNITY_ALL || group === QISHUI || (cat === 'text' && (group === ART || group === TEMPLATES));
+  const wholeShown = group === STARRED || group === GENERATE || group === OFFICIAL_ALL || group === COMMUNITY_ALL || group === QISHUI || group === QISHUI_LIKED || group === QISHUI_DOUYIN || (cat === 'text' && (group === ART || group === TEMPLATES));
   const lineOn = (line: Line) => !(q && !ownShown) && (cat === 'media'
     ? (line.kind === 'pack' ? group === line.group : group === '' && line.key === current.key)
     : line.key === current.key && !(sectioned && wholeShown));
@@ -580,8 +584,11 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
     /* the same order in every category: (the text's new line), 收藏, (the text's 我的: its looks saved), 官方, 社区 */
     ...head.filter((l) => l.kind === 'new').map(ofLine),
     { ...railPick(STARRED), name: t('assetDrawer.favorites') },
-    /* 汽水音乐: a chart source, its own line under the music category */
-    ...(cat === 'music' ? [{ key: QISHUI, name: t('qishui.title'), on: group === QISHUI, onPick: () => pickGroup(QISHUI) }] : []),
+    /* 汽水音乐: an expandable group with the two collected-song lists under the music category */
+    ...(cat === 'music' ? [{ key: 'qishui', name: t('qishui.title'), on: false, children: [
+      { ...railPick(QISHUI_LIKED), name: t('qishui.liked'), onPick: () => { pickGroup(QISHUI_LIKED); setQishuiLoginSignal((n) => n + 1); } },
+      { ...railPick(QISHUI_DOUYIN), name: t('qishui.douyin'), onPick: () => { pickGroup(QISHUI_DOUYIN); setQishuiLoginSignal((n) => n + 1); } },
+    ] }] : []),
     ...(generationCategory ? [generationNode] : []),
     ...head.filter((l) => l.kind === 'presets').map((l) => ({ ...ofLine(l), name: t('assetDrawer.railMine') })),
     ...spaces,
@@ -886,7 +893,9 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-studio-host-panel={ownShown ? undefined : ''}>
           {group === GENERATE && generationCategory && actions.generation ? (
             <GenerationPane key={generationCategory} category={generationCategory} actions={actions.generation} />
-          ) : cat === 'music' && group === QISHUI ? <QishuiPane />
+          ) : cat === 'music' && (group === QISHUI || group === QISHUI_LIKED || group === QISHUI_DOUYIN) ? <QishuiPane
+            tab={group === QISHUI_DOUYIN ? 'douyin' : 'liked'} requireLogin={group === QISHUI_LIKED || group === QISHUI_DOUYIN}
+            loginSignal={qishuiLoginSignal} onAdd={onAddSaved} />
             : ownShown ? media(kindsOf(cat)) : cat === 'captions' ? (captions ? <CaptionsPane actions={captions} source={group as CaptionsSource} /> : null)
             : cat === 'cover' || cat === 'coverPicture' ? (covers ? <CoversPane actions={covers} category={cat === 'cover' ? 'cover' : 'coverPicture'} line={group as CoversLine} /> : null)
             : (

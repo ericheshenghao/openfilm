@@ -60,6 +60,12 @@ export type StickToBottom = {
    * the bottom, pulling away the row the user just clicked.
    */
   skipNextPin: () => void;
+  /**
+   * 素材库盖住聊天、视口被隐藏时传 true;回到聊天时传 false。
+   * 隐藏会把 scrollTop 归零,这里在隐藏前记住位置,回来后原样恢复,
+   * 并冻结/恢复"跟随最新",避免归零被当成用户主动上滑。
+   */
+  setHeld: (held: boolean) => void;
 };
 
 export const StickToBottomContext = React.createContext<StickToBottom | null>(null);
@@ -158,14 +164,23 @@ export function useStickToBottom(): StickToBottom {
   const following = React.useRef(true);
   const [atBottom, setAtBottom] = React.useState(true);
 
+  /* The asset drawer can cover the chat with `display:none`, which zeroes the viewport's
+     scrollTop and fires a scroll event that otherwise looks like the user scrolled up.
+     Remember the last real position and the following flag, and hold the scroll listeners
+     while hidden so returning restores the exact place instead of jumping to the top. */
+  const lastTop = React.useRef(0);
+  const held = React.useRef(false);
+  const heldTop = React.useRef(0);
+  const heldFollowing = React.useRef(true);
+
   /* While gliding, the glide pins each frame; the observer must not jump it to the end. */
   const glide = React.useRef<number | null>(null);
   const pin = React.useCallback(() => {
     const el = viewportNode.current;
-    if (glide.current != null) return;
+    if (glide.current != null || held.current) return;
     // Overshoot and let the browser clamp to scrollHeight - clientHeight. Computing it
     // ourselves is half a pixel short at fractional scaling (125% displays).
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop; }
   }, []);
   const stopGlide = React.useCallback(() => {
     if (glide.current != null) cancelAnimationFrame(glide.current);
@@ -220,6 +235,33 @@ export function useStickToBottom(): StickToBottom {
     });
   }, []);
 
+  /**
+   * The asset drawer covers the chat with `display:none`, so the browser zeroes the viewport's
+   * scrollTop and emits a scroll event. Called before hiding (`true`) to capture the position and
+   * suspend the scroll/resize logic, and after showing (`false`) to put the position back.
+   */
+  const setHeld = React.useCallback((next: boolean) => {
+    const el = viewportNode.current;
+    if (next && !held.current) {
+      // Called from a layout effect, so the `hidden` class is already on the viewport and
+      // reading scrollTop would give 0; lastTop is the last real position tracked on scroll.
+      heldTop.current = lastTop.current;
+      heldFollowing.current = following.current;
+      held.current = true;
+      stopGlide();
+    } else if (!next && held.current) {
+      held.current = false;
+      following.current = heldFollowing.current;
+      if (el) {
+        /* Restore synchronously, before paint, so the return to the chat is seamless. Overshoot
+           is clamped by the browser just like `pin`. */
+        el.scrollTop = heldTop.current;
+        lastTop.current = el.scrollTop;
+      }
+      setAtBottom(following.current && el ? el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX : following.current);
+    }
+  }, [stopGlide]);
+
   /* The content box can be swapped (empty state and conversation list), so a callback ref
      moves the observer to the new box. `observe` fires once right away, which pins. */
   const contentRef = React.useCallback((node: HTMLDivElement | null) => {
@@ -237,8 +279,13 @@ export function useStickToBottom(): StickToBottom {
     const nearBottom = () => el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_BOTTOM_PX;
     let previousTop = el.scrollTop;
     const sync = () => {
+      // The asset drawer's `display:none` zeroes scrollTop and can emit a scroll event; while
+      // held, keep the last real position and let no event disturb following/position. A zero
+      // clientHeight covers the gap before the layout effect has marked it held.
+      if (held.current || el.clientHeight === 0) return;
       const near = nearBottom();
       const top = el.scrollTop;
+      lastTop.current = top;
       /* During a glide the bottom can move up (a turn collapsed) and scrollTop with it; that is not the user scrolling up */
       if (glide.current == null && top < previousTop - 1 && el.scrollHeight - top - el.clientHeight > 2) following.current = false;
       // Resizes and our own pin also emit scroll events. Only a downward user
@@ -251,6 +298,7 @@ export function useStickToBottom(): StickToBottom {
       setAtBottom((following.current || skipPin.current) && near);
     };
     const release = () => {
+      if (held.current) return;
       // When the content does not scroll yet, a wheel up does nothing and does not release.
       if (el.scrollHeight <= el.clientHeight + 1) return;
       stopGlide();
@@ -277,6 +325,9 @@ export function useStickToBottom(): StickToBottom {
     el.addEventListener('touchmove', onTouchMove, { passive: true });
 
     const ro = new ResizeObserver(() => {
+      // Hidden behind the asset drawer (display:none -> 0 size, or the way back): do not pin
+      // or recompute; setHeld(false) restores the position once it is visible again.
+      if (held.current) return;
       if (skipPin.current) {
         /* Only update `atBottom`; do not resume following or clear the flag. This height
            change came from a click, not from content growing; sync() would resume
@@ -313,6 +364,7 @@ export function useStickToBottom(): StickToBottom {
       scrollToBottom,
       pinIfFollowing,
       skipNextPin,
+      setHeld,
     }),
     [
       viewportRef,
@@ -322,6 +374,7 @@ export function useStickToBottom(): StickToBottom {
       scrollToBottom,
       pinIfFollowing,
       skipNextPin,
+      setHeld,
     ],
   );
 }

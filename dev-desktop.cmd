@@ -1,11 +1,18 @@
 @echo off
-REM Launch OpenFilm Desktop from source on Windows.
-REM Uses the bundled Node/pnpm.cmd to avoid the PowerShell pnpm.ps1 execution-policy issue.
 setlocal
-set "NODE_BIN=C:\Users\Administrator\.workbuddy\binaries\node\versions\22.22.2-6"
-REM ffmpeg/ffprobe: Studio needs these on PATH to derive each clip's sound (?film-sound).
-REM Without them the mixer returns 204 and timeline audio is silent while library preview (raw wav) still plays.
-REM The packaged exe has its own copy; from source we place the first one we find on PATH.
+REM Launch OpenFilm Desktop from source on Windows.
+REM Use the bundled Node/pnpm.cmd to avoid the PowerShell pnpm.ps1 execution-policy issue.
+REM WorkBuddy's bundled Node upgrades over time; follow its `current` marker instead of hardcoding.
+set "NODE_ROOT=C:\Users\Administrator\.workbuddy\binaries\node\versions"
+set "NODE_BIN="
+if exist "%NODE_ROOT%\current" for /f "usebackq delims=" %%V in ("%NODE_ROOT%\current") do set "NODE_BIN=%NODE_ROOT%\%%V"
+if not defined NODE_BIN set "NODE_BIN=%NODE_ROOT%\22.23.4-6"
+
+REM Qishui music: local qishui-api (D:\code\qishui-api) listens on 3300 by default.
+if not defined OPENFILM_QISHUI_API set "OPENFILM_QISHUI_API=http://127.0.0.1:3300"
+
+REM ffmpeg/ffprobe: Studio needs these on PATH to derive each clip's sound.
+REM Without them the mixer returns 204 and timeline audio is silent while library preview still plays.
 set "FFMPEG_BIN="
 for %%D in (
   "%~dp0runtime\ffmpeg"
@@ -18,8 +25,31 @@ if defined FFMPEG_BIN (
   echo WARNING: ffmpeg/ffprobe not found - timeline audio will be silent. Put both on PATH.
   set "PATH=%NODE_BIN%;%PATH%"
 )
+
 cd /d "%~dp0"
+
+REM A Node upgrade may drop the pnpm shim; regenerate it with corepack if missing.
+if not exist "%NODE_BIN%\pnpm.cmd" if exist "%NODE_BIN%\corepack.cmd" (
+  echo pnpm.cmd missing - regenerating with corepack...
+  pushd "%NODE_BIN%"
+  call corepack.cmd enable pnpm
+  popd
+)
+if not exist "%NODE_BIN%\pnpm.cmd" (
+  echo ERROR: pnpm.cmd not found at "%NODE_BIN%".
+  endlocal
+  pause
+  exit /b 1
+)
 
 echo Starting OpenFilm Desktop from source...
 call "%NODE_BIN%\pnpm.cmd" --filter @openfilm/desktop start %*
-endlocal
+set "EXIT_CODE=%ERRORLEVEL%"
+
+if "%EXIT_CODE%"=="0" goto :done
+echo.
+echo OpenFilm exited with code %EXIT_CODE%.
+pause
+
+:done
+endlocal & exit /b %EXIT_CODE%

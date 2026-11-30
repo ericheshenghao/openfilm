@@ -882,3 +882,4 @@ html[data-file-drag] iframe { pointer-events: none; }
 [data-sticker-idle="spin"] { animation: sticker-spin 4s linear infinite; }
 [data-sticker-idle="pop"] { animation: sticker-pop 1.6s ease-out infinite; }
 @media (prefers-reduced-motion: reduce) { [data-sticker-idle] { animation: none; } }
+
