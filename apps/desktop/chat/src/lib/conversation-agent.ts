@@ -6,19 +6,24 @@
  * conversation takes the agent picked last.
  */
 import type { LocalAgentId, RosterAgent } from './desktop-bridge';
+import type { ProjectSessionItem } from './project-sessions';
 
 type Prefs = Partial<Record<LocalAgentId, Record<string, unknown>>>;
 
+/** Gets the saved agent and options while the conversation still has turns. */
+export function conversationAgentOverrides(session: ProjectSessionItem | undefined): Pick<ProjectSessionItem, 'agent' | 'agentPrefs'> | undefined {
+  return session?.turns === 0 ? undefined : session;
+}
+
 /**
  * The agent a conversation goes on with: the one it `used` while that one is switched on and ready (or still being
- * checked or signing in, as just after a restart), else `fallback`, the one picked last. `was`: the one it used, when
- * it cannot go on with it.
+ * checked or signing in, as just after a restart), else `fallback`, the one picked last.
  */
-export function conversationAgent(used: LocalAgentId | undefined, roster: RosterAgent[] | null, fallback: LocalAgentId): { agent: LocalAgentId; was: LocalAgentId | null } {
-  if (!used) return { agent: fallback, was: null };
+export function conversationAgent(used: LocalAgentId | undefined, roster: RosterAgent[] | null, fallback: LocalAgentId): LocalAgentId {
+  if (!used) return fallback;
   const it = roster?.find((a) => a.id === used);
-  if (!roster || (it?.shown && (it.status === 'ready' || it.status === 'checking' || it.status === 'waiting'))) return { agent: used, was: null };
-  return { agent: fallback, was: fallback === used ? null : used };
+  if (!roster || (it?.shown && (it.status === 'ready' || it.status === 'checking' || it.status === 'waiting'))) return used;
+  return fallback;
 }
 
 /**
@@ -42,4 +47,10 @@ export function conversationPrefs(picked: Prefs, own: Prefs | undefined): Prefs 
   const out: Prefs = { ...picked };
   for (const [agent, values] of Object.entries(own) as Array<[LocalAgentId, Record<string, unknown>]>) out[agent] = { ...picked[agent], ...values };
   return out;
+}
+
+/** Keeps the options from a turn alongside the options already used in the conversation. */
+export function conversationPrefsAfterTurn(session: ProjectSessionItem, agent: LocalAgentId, used: Record<string, unknown> | undefined): Prefs | undefined {
+  const own = conversationAgentOverrides(session)?.agentPrefs;
+  return used ? { ...own, [agent]: { ...own?.[agent], ...used } } : own;
 }
