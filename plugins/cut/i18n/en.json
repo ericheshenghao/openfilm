@@ -114,6 +114,7 @@
     "wordFxTrack": "For the whole track",
     "wordTimeGo": "Time by length",
     "wordsUntimed": "These captions have no word times, so their words cannot come one by one yet.",
+    "wordsSomeUntimed": "{n} captions have no word times, so their words cannot come one by one yet. Time by length fills only those, leaving the rest as they are.",
     "place_top": "Top",
     "place_middle": "Middle",
     "place_bottom": "Bottom",

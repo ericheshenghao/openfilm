@@ -127,7 +127,9 @@ const DEMO_CSS = WORD_EFFECTS.map((e) => [
 /** How the track's words come as they are said: a tile for each effect, the color it lights with. */
 export function WordEffects({ vtt, onWrite }: { vtt: Vtt; onWrite: (next: Vtt, step?: string) => void }) {
   const t = useT();
-  const timed = vtt.cues.some((c) => /<\d+:\d{2}/.test(c.text));
+  /* A cue without its own word times cannot play a word effect. Usually some cues have them and a rewritten one
+     does not, so count them and offer to time only those — retiming every cue would throw away their real timings. */
+  const untimed = vtt.cues.filter((c) => !/<\d+:\d{2}/.test(c.text));
   const { id, color } = wordEffectOf(vtt);
   const fx = WORD_EFFECTS.find((e) => e.id === id);
   const sample = t('plugin.cut.captionTrack.wordFxSample');
@@ -139,10 +141,17 @@ export function WordEffects({ vtt, onWrite }: { vtt: Vtt; onWrite: (next: Vtt, s
         <span className="text-[11.5px] font-semibold text-[var(--text)]">{t('plugin.cut.captionTrack.wordFx')}</span>
         <span className="truncate text-[10.5px] text-[var(--text-faint)]">{t('plugin.cut.captionTrack.wordFxTrack')}</span>
       </div>
-      {!timed ? (
+      {untimed.length ? (
         <div className="flex items-center gap-2 rounded-[6px] bg-[var(--bg-field)] px-2.5 py-2">
-          <p className="min-w-0 flex-1 text-[10.5px] leading-snug text-[var(--text-muted)]">{t('plugin.cut.captionTrack.wordsUntimed')}</p>
-          <button type="button" data-word-time="" onClick={() => onWrite({ ...vtt, cues: vtt.cues.map((c) => ({ ...c, text: timedText(cuePlain(c.text), c.start, c.end) })) }, 'plugin.cut.captionTrack.stepWordTimes')}
+          <p className="min-w-0 flex-1 text-[10.5px] leading-snug text-[var(--text-muted)]">
+            {untimed.length === vtt.cues.length
+              ? t('plugin.cut.captionTrack.wordsUntimed')
+              : t('plugin.cut.captionTrack.wordsSomeUntimed').replace('{n}', String(untimed.length))}
+          </p>
+          <button type="button" data-word-time="" onClick={() => {
+            const missing = new Set(untimed.map((c) => c.id));
+            onWrite({ ...vtt, cues: vtt.cues.map((c) => missing.has(c.id) ? { ...c, text: timedText(cuePlain(c.text), c.start, c.end) } : c) }, 'plugin.cut.captionTrack.stepWordTimes');
+          }}
             className="flex shrink-0 items-center gap-1 rounded-[5px] bg-[var(--bg-raised)] px-2 py-1 text-[11px] text-[var(--text)] shadow-[inset_0_0_0_1px_var(--border)] hover:bg-[var(--bg-hover)]">
             <Wand2 size={12} />{t('plugin.cut.captionTrack.wordTimeGo')}
           </button>

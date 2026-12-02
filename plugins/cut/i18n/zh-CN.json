@@ -114,6 +114,7 @@
     "wordFxTrack": "作用于整条字幕轨",
     "wordTimeGo": "按时长估算",
     "wordsUntimed": "这些字幕没有逐字时间，逐字动画还用不了。",
+    "wordsSomeUntimed": "有 {n} 句字幕没有逐字时间，逐字动画在这些句子上还用不了。点「按时长估算」只给这些句子补上，其余不变。",
     "place_top": "顶部",
     "place_middle": "中间",
     "place_bottom": "底部",
