@@ -565,6 +565,21 @@ function authMeHasAccount(me) {
   const p = me?.profile ?? {};
   return Boolean(p.id || p.nickname || p.douyin_id);
 }
+
+/**
+ * Whether an API reply carries the upstream "login expired" signal. Unlike a
+ * thrown error, the qishui endpoints answer HTTP 200 / code 0 with an empty
+ * payload and `upstream.status_code: 1000016` ("登录状态已失效") when the
+ * session has been invalidated server-side. Any session-using call can hit
+ * this, so detect it centrally rather than trusting the empty result.
+ * @param {any} data
+ */
+function isExpiredEnvelope(data) {
+  const up = data?.upstream ?? data?.data?.upstream;
+  if (up && Number(up.status_code) === 1000016) return true;
+  const msg = String(up?.status_info?.status_msg ?? '');
+  return /登录.*失效|登录.*过期/.test(msg);
+}
 /** Tokens issued in this process, so /auth/status can't be probed with a foreign token. */
 const issuedTokens = new Set();
 /** Tokens already consumed by a successful poll. A duplicate poll (the UI can
@@ -737,9 +752,14 @@ function favoritePlaylist(playlists, douyin) {
   return found || null;
 }
 export async function qishuiFavorites(cursor = '', kind = 'liked') {
-  if (!session) return { tracks: [], hasMore: false, cursor: '' };
+  if (!session) return { tracks: [], hasMore: false, cursor: '', expired: true };
   const douyin = String(kind) === 'douyin';
   const data = await apiPost('/me/playlists', { sessionid: session.sessionid });
+  /* The upstream can answer 200/code 0 with an empty playlist list and
+     upstream.status_code 1000016 ("登录状态已失效") instead of throwing. Clear
+     the saved login and tell the UI, so it prompts a re-scan rather than
+     showing an empty "我喜欢的" list while the account button still says signed in. */
+  if (isExpiredEnvelope(data)) { expireSession(); return { tracks: [], hasMore: false, cursor: '', expired: true }; }
   const playlists = Array.isArray(data?.playlists) ? data.playlists : [];
   const list = favoritePlaylist(playlists, douyin);
   if (!list?.id) return { tracks: [], hasMore: false, cursor: '' };
@@ -758,6 +778,7 @@ export async function qishuiFavorites(cursor = '', kind = 'liked') {
       count: 100,
       ...(pageCursor ? { cursor: pageCursor } : {}),
     });
+    if (isExpiredEnvelope(detail)) { expireSession(); return { tracks: [], hasMore: false, cursor: '', expired: true }; }
     let added = 0;
     for (const track of playlistTracks(detail, tracks.length + 1)) {
       if (seen.has(track.id)) continue;

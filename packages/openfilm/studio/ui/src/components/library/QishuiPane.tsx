@@ -130,7 +130,8 @@ export function QishuiPane({ tab = 'liked', onAdd, requireLogin = false, loginSi
     try {
       const res = await fetch('/api/qishui/favorites?kind=liked', { cache: 'no-store' });
       if (!res.ok) throw new Error(String(res.status));
-      const body = await res.json() as { tracks: Track[] };
+      const body = await res.json() as { tracks: Track[]; expired?: boolean };
+      if (body.expired) { setAccount(null); setLikedIds(new Set()); return; }
       setLikedIds(new Set((body.tracks ?? []).map((track) => track.id)));
     } catch { setLikedIds(new Set()); }
   }, []);
@@ -138,32 +139,6 @@ export function QishuiPane({ tab = 'liked', onAdd, requireLogin = false, loginSi
     if (account) void loadLikedIds();
     else setLikedIds(new Set());
   }, [account, loadLikedIds]);
-
-  /* Load the signed-in account's collected tracks for the active sub-list. */
-  const loadFavorites = React.useCallback(async (cursor = '') => {
-    setFavLoading(true);
-    try {
-      const res = await fetch(`/api/qishui/favorites?kind=${tab}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { cache: 'no-store' });
-      if (!res.ok) throw new Error(String(res.status));
-      const body = await res.json() as { tracks: Track[]; hasMore: boolean; cursor: string };
-      setMyFavorites((prev) => ({
-        tab,
-        tracks: cursor && prev?.tab === tab ? [...prev.tracks, ...(body.tracks ?? [])] : (body.tracks ?? []),
-        hasMore: Boolean(body.hasMore), cursor: String(body.cursor ?? ''),
-      }));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setMyFavorites({ tab, tracks: [], hasMore: false, cursor: '' });
-    } finally { setFavLoading(false); }
-  }, [tab]);
-
-  /* Switching sub-lists resets the collected view and loads the matching kind. */
-  React.useEffect(() => {
-    setMyFavorites(null);
-    if (account) { setQuery(''); setChartId(FAVORITES); void loadFavorites(); }
-    else setChartId((cur) => cur === FAVORITES ? null : cur);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
 
   /* QR login: fetch a fresh code, then poll /login/status until confirmed/expired. */
   const startLogin = React.useCallback(async () => {
@@ -178,6 +153,41 @@ export function QishuiPane({ tab = 'liked', onAdd, requireLogin = false, loginSi
       setLoginState('failed');
     }
   }, []);
+
+  /* Load the signed-in account's collected tracks for the active sub-list. */
+  const loadFavorites = React.useCallback(async (cursor = '') => {
+    setFavLoading(true);
+    try {
+      const res = await fetch(`/api/qishui/favorites?kind=${tab}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(String(res.status));
+      const body = await res.json() as { tracks: Track[]; hasMore: boolean; cursor: string; expired?: boolean };
+      /* The saved session expired server-side (the account button can still show
+         the old nickname from cache). Drop the stale login and ask for a re-scan
+         instead of showing an empty list that looks like "no favorites". */
+      if (body.expired) {
+        setAccount(null); setMyFavorites(null); setLikedIds(new Set());
+        setChartId((cur) => cur === FAVORITES ? null : cur);
+        void startLogin();
+        return;
+      }
+      setMyFavorites((prev) => ({
+        tab,
+        tracks: cursor && prev?.tab === tab ? [...prev.tracks, ...(body.tracks ?? [])] : (body.tracks ?? []),
+        hasMore: Boolean(body.hasMore), cursor: String(body.cursor ?? ''),
+      }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setMyFavorites({ tab, tracks: [], hasMore: false, cursor: '' });
+    } finally { setFavLoading(false); }
+  }, [tab, startLogin]);
+
+  /* Switching sub-lists resets the collected view and loads the matching kind. */
+  React.useEffect(() => {
+    setMyFavorites(null);
+    if (account) { setQuery(''); setChartId(FAVORITES); void loadFavorites(); }
+    else setChartId((cur) => cur === FAVORITES ? null : cur);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   /* Opening a collected-songs sub-list while signed out shows the scan dialog immediately.
      Gate on the finished account check so an already-signed-in person is never prompted,
