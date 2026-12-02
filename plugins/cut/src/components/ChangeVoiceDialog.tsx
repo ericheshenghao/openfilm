@@ -24,6 +24,9 @@ const SHOWN = 80;
 /** A voice as the list draws it: whose it is, its id for `get sts`, and its sample. */
 interface Choice { key: string; voice: LibraryVoice; id: string; mine: boolean }
 
+/** A voice in the person's own service account (`get voice`), e.g. a cloned voice they made on ElevenLabs. */
+interface AccountVoice { voiceId: string; name: string; language: string | null; gender: 'm' | 'f' | null; description: string | null }
+
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
 export function ChangeVoiceDialog({ block, folder, folderUrl, onUse, onClose }: {
@@ -54,18 +57,54 @@ export function ChangeVoiceDialog({ block, folder, folderUrl, onUse, onClose }: 
   const seconds = voiceChangeSeconds(block);
   const long = tooLongToChange(block);
 
-  const choices = React.useMemo<{ mine: Choice[]; theirs: Choice[] }>(() => {
+  /* The person's own voices at the service (e.g. a clone they made on ElevenLabs' site). These are not in
+     the shared library (library/voices.json), so `get voice` asks the connected service for them. */
+  const [accountVoices, setAccountVoices] = React.useState<AccountVoice[]>([]);
+  const [accountError, setAccountError] = React.useState(false);
+  /* Depend on the service id, not `way` itself: voiceChangeWay builds a fresh object each render, so keying on the
+     object re-runs this on every keystroke and every state change, aborting the request in flight. */
+  const accountVia = way && way.via !== 'openfilm' ? way.via : '';
+  React.useEffect(() => {
+    /* Only a service the person connected with their own key has "their" voices; OpenFilm's shared service does not. */
+    if (!accountVia) { setAccountVoices([]); return; }
+    const controller = new AbortController();
+    /* get's args are CLI-style strings: a numeric limit parses as a flag with no value ("--limit needs a value"). */
+    void makeMedia(folder, 'voice', { limit: '100' }, { via: accountVia, yes: true }, controller.signal)
+      .then((text) => {
+        if (controller.signal.aborted) return;
+        const receipt = receiptOf<{ voices?: AccountVoice[] }>(text);
+        setAccountVoices(Array.isArray(receipt?.voices) ? receipt.voices : []);
+        setAccountError(false);
+      })
+      .catch(() => {
+        /* An abort is our own cleanup (re-render / dialog close), not a failed lookup. Only a real rejection is. */
+        if (controller.signal.aborted) return;
+        setAccountError(true);
+      });
+    return () => controller.abort();
+  }, [accountVia, folder]);
+
+  const choices = React.useMemo<{ mine: Choice[]; account: Choice[]; theirs: Choice[] }>(() => {
     const words = query.trim().toLowerCase();
     const fits = (v: LibraryVoice) => !words || [v.name, v.description ?? '', v.accent ?? '', ...v.tags].some((w) => w.toLowerCase().includes(words));
     const mine = own.voices.filter((v: PrivateVoice) => v.status === 'ready' && fits(v))
       .map((v) => ({ key: `my:${v.uid}`, voice: v as LibraryVoice, id: `my:${v.uid}`, mine: true }));
+    /* voices from the person's own service account; a cloned one such as "女生常用" lives here, not in the library */
+    const account = (way ? accountVoices : []).filter((v) => !words || [v.name, v.description ?? '', v.language ?? ''].some((w) => w.toLowerCase().includes(words)))
+      .map((v) => {
+        const voice: LibraryVoice = {
+          provider: way!.maker, id: v.voiceId, name: v.name, description: v.description, gender: v.gender,
+          age: null, language: v.language, accent: null, tags: [], sample: null,
+        };
+        return { key: `account:${v.voiceId}`, voice, id: v.voiceId, mine: false };
+      });
     const theirs = (way ? (library?.voices ?? []).filter((v) => v.provider === way.maker && !v.pair && fits(v)) : [])
       .sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)) || (b.uses ?? 0) - (a.uses ?? 0))
       .slice(0, SHOWN)
       .map((v) => ({ key: `${v.provider}/${v.id}`, voice: v, id: v.id, mine: false }));
-    return { mine, theirs };
-  }, [own.voices, library, way, query]);
-  const all = [...choices.mine, ...choices.theirs];
+    return { mine, account, theirs };
+  }, [own.voices, library, accountVoices, way, query]);
+  const all = [...choices.mine, ...choices.account, ...choices.theirs];
   const chosen = all.find((c) => c.key === picked) ?? null;
 
   React.useEffect(() => { field.current?.focus(); }, []);
@@ -157,11 +196,13 @@ export function ChangeVoiceDialog({ block, folder, folderUrl, onUse, onClose }: 
               </label>
               <div role="listbox" aria-label={t('plugin.cut.voiceChange.title')} className="mt-1.5 max-h-[44vh] min-h-[120px] overflow-y-auto">
                 {choices.mine.length ? <>{heading(t('plugin.cut.voiceChange.mine'))}{choices.mine.map(row)}</> : null}
+                {choices.account.length ? <>{heading(t('plugin.cut.voiceChange.account').replace('{service}', service))}{choices.account.map(row)}</> : null}
                 {choices.theirs.length ? <>{heading(t('plugin.cut.voiceChange.service').replace('{service}', service))}{choices.theirs.map(row)}</> : null}
                 {!all.length ? <p className="px-2 py-6 text-center text-[11.5px] text-[var(--text-faint)]">{library ? t('plugin.cut.voiceChange.none') : <Loader2 size={14} className="mx-auto animate-spin" />}</p> : null}
               </div>
             </>
           )}
+          {accountError ? <p role="status" className="mt-1.5 text-[11px] leading-relaxed text-[var(--err)]">{t('plugin.cut.voiceChange.accountFailed').replace('{service}', service)}</p> : null}
           <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-faint)]">{long ? t('plugin.cut.voiceChange.tooLong') : t('plugin.cut.voiceChange.note')}</p>
           {way ? <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-faint)]">{way.via === 'openfilm' ? t('plugin.cut.voiceChange.credits') : t('plugin.cut.voiceChange.paid').replace('{service}', service)}</p> : null}
           {made ? (

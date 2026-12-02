@@ -111,7 +111,7 @@ export async function failure(service, res, ctx) {
   /* the key blanked out by the door that holds it; with none (no key) there is nothing to blank out */
   const reason = (ctx.door ? ctx.door.hide(reasonOf(text)) : reasonOf(text)).slice(0, 500);
   if (PAID_PLAN.test(text)) return new Error(`${service} needs a paid plan for this (${res.status})${reason ? `: ${reason}` : ''}`);
-  if (res.status === 401 || res.status === 403) return new Error(`${service} did not accept your key (${res.status}). Check it in Studio: Settings (the OpenFilm logo at the top left) → Services.`);
+  if (res.status === 401 || res.status === 403) return new Error(`${service} did not accept your key (${res.status})${reason ? `: ${reason}` : ''}. Check it in Studio: Settings (the OpenFilm logo at the top left) → Services.`);
   if (res.status >= 500 && !reason) return new Error(`${service} is not answering right now (${res.status}). Try again in a moment.`);
   return new Error(`${service} answered ${res.status}${reason ? `: ${reason}` : ''}`);
 }

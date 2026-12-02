@@ -1683,6 +1683,8 @@
     "needService": "换音色用的是 ElevenLabs 的变声：请在设置 › 服务里连接你的 ElevenLabs 密钥。",
     "none": "没有找到音色",
     "note": "保留原来的语气、语速、停顿和情绪，只换音色；时长不变，时间线不移位，字幕不用重对。",
+    "account": "我在 {service} 的音色",
+    "accountFailed": "没能读取你在 {service} 的音色。",
     "paid": "由 {service} 用你的密钥计费。",
     "result": "换成 {voice} 的声音",
     "sample": "试听",
