@@ -111,8 +111,10 @@ const LIST_MARK = /\u3001/;
 const SPACED_DASH = /\s[-\u2013]+(?:\s|$)/;
 const DOT = /[.\uff0e]/;
 
-/* abbreviations a full stop follows without ending the sentence; the second kind ends it only before a capital */
-const NEVER_ENDS = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'mt', 'vs', 'e.g', 'i.e', 'cf', 'approx', 'dept', 'gen', 'gov', 'sgt', 'capt', 'lt', 'col', 'rev', 'hon']);
+/* abbreviations a full stop follows without ending the sentence; the second kind ends it only before a capital.
+   Portuguese and Spanish titles too: Sra., Srta., Dra., Profa., Exmo. */
+const NEVER_ENDS = new Set(['mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'mt', 'vs', 'e.g', 'i.e', 'cf', 'approx', 'dept', 'gen', 'gov', 'sgt', 'capt', 'lt', 'col', 'rev', 'hon',
+  'sra', 'srta', 'dra', 'profa', 'exmo', 'exma']);
 const NUMBERED = new Set(['no', 'nos', 'vol', 'ch', 'p', 'pp', 'fig', 'art', 'sec', 'ep']);
 const ENDS_BEFORE_CAPITAL = new Set(['etc', 'inc', 'ltd', 'co', 'corp', 'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec']);
 
@@ -132,9 +134,12 @@ const LEANS_FORWARD = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', '
    only where it is not a word (umIsWord) */
 const FILLERS = new Set(['\u5443', '\u55ef', '\u989d', 'uh', 'um', 'erm', 'mm', 'mmm', 'hmm', 'mhm']);
 /* common words of Portuguese ("um": a, one) and German ("um": around, at), none of them English or Spanish ("die",
-   "den", "mit" are left out: they are English words too) */
+   "den", "mit" are left out: they are English words too; "para", "de", "que" are Spanish ones). Pronouns, possessives
+   and everyday verbs too, so a short line has one: "Tenho um cachorro.", "Comprei um presente para minha mãe." */
 const UM_IS_A_WORD_IN = new Set(['n\u00e3o', '\u00e9', 'em', 'com', 'uma', 'isso', 'esse', 'essa', 'est\u00e1',
   's\u00e3o', 'voc\u00ea', 'ele', 'ela', 'eu', 'muito', 'tamb\u00e9m', 'das', 'ao', 'pelo', 'pela', 'num', 'numa',
+  'voc\u00eas', 'n\u00f3s', 'eles', 'elas', 'meu', 'minha', 'seu', 'sua', 'nosso', 'nossa', 'tenho', 'tem', 'foi', 'vou', 'vai',
+  'quero', 'estou', 'pra', 'mais', 'hoje', 'j\u00e1', 's\u00f3', 'at\u00e9', 'tudo', 'ent\u00e3o', 'obrigado', 'obrigada',
   'und', 'der', 'ist', 'nicht', 'ich', 'zu', 'sich', 'ein', 'eine', 'einen', 'auf', 'wir', 'sie', 'auch', 'dem', 'uhr']);
 
 /**

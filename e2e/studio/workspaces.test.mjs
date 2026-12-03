@@ -121,6 +121,34 @@ const place = (page, side, libraryDock) => page.evaluate(placement => window.ope
 async function shot(page, name) { if (output) await page.screenshot({ path: join(output,name) }); }
 
 const editor = page => page.locator('[data-workspace-editor]');
+test('the viewer can show the inspector without a selection beside the chat', { timeout: 45_000 }, async () => {
+  await withWorkspace(async page => {
+    await page.setViewportSize({ width: 1200, height: 850 });
+    const viewer = page.locator('[data-viewer-pane]');
+    const inspector = page.locator('[data-workspace-inspector]');
+    const filmSettings = inspector.locator('[data-section="film-stage"]');
+    const show = viewer.getByRole('button', { name: 'Show inspector', exact: true });
+    const hide = viewer.getByRole('button', { name: 'Hide inspector', exact: true });
+    const clip = page.locator('[data-block-id]').first();
+
+    await clip.click({ position: { x: 20, y: 10 } });
+    await inspector.waitFor();
+    await page.keyboard.press('Escape');
+    await inspector.waitFor({ state: 'hidden' });
+
+    await show.click();
+    await filmSettings.waitFor();
+    await clip.click({ position: { x: 20, y: 10 } });
+    await filmSettings.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await filmSettings.waitFor();
+
+    await hide.click();
+    await inspector.waitFor({ state: 'hidden' });
+    await show.waitFor();
+  }, { clips: [{ id: 'shot', src: 'assets/sample.svg', time: [0, 4] }] });
+});
+
 test('the clip inspector scrolls within its pane while its tabs stay in place', { timeout: 45_000 }, async () => {
   await withWorkspace(async page => {
     await page.setViewportSize({ width: 1440, height: 620 });
@@ -280,7 +308,9 @@ test('Cut playback statistics are configured in Developer and visible only while
     assert.equal(await developer.count(), 0);
     await search.fill('no-such-setting');
     await nav.getByText('No settings match', { exact: true }).waitFor();
-    assert.equal(await nav.getByRole('button').count(), 0);
+    /* no place of Cut's is left, and OpenFilm's own settings stay a click away (what was looked for may be there) */
+    assert.equal(await nav.locator('button:not([data-openfilm-settings])').count(), 0);
+    assert.equal(await nav.locator('[data-openfilm-settings]').count(), 1);
     await search.fill('show playback stats');
     await settings.getByRole('heading', { name: 'Developer', exact: true }).waitFor();
     assert.equal(await general.count(), 0);
