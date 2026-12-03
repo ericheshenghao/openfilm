@@ -42,8 +42,12 @@ if not exist "%NODE_BIN%\pnpm.cmd" (
   exit /b 1
 )
 
+REM Remote/VM desktops have no real GPU; Chromium's GPU process can crash (exit_code=34),
+REM which blanks the video preview and kills the app. Software rendering keeps it working.
+if not defined OPENFILM_EXTRA_ARGS set "OPENFILM_EXTRA_ARGS=--disable-gpu --disable-gpu-compositing"
+
 echo Starting OpenFilm Desktop from source...
-call "%NODE_BIN%\pnpm.cmd" --filter @openfilm/desktop start %*
+call "%NODE_BIN%\pnpm.cmd" --filter @openfilm/desktop start %OPENFILM_EXTRA_ARGS% %*
 set "EXIT_CODE=%ERRORLEVEL%"
 
 if "%EXIT_CODE%"=="0" goto :done
