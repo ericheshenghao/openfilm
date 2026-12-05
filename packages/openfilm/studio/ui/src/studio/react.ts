@@ -79,6 +79,8 @@ export { useLocalModels } from '@/lib/local-models';
 export { useLibraryVoices } from '@/lib/library-voices';
 /** The person's own voices (My voices: recordings kept on this computer), each with whether it is ready. */
 export { usePrivateVoices } from '@/lib/private-voices';
+/** The person's voices at a connected service (e.g. ElevenLabs clones), cached on this computer between opens. */
+export { useAccountVoices } from '@/lib/account-voices';
 export { useKeyHint } from '@/lib/keymap-store';
 /**
  * A project's video played as the page can (`useVideoPlayback`: its playable copy made when the browser cannot decode

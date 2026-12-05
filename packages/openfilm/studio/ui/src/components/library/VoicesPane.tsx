@@ -19,6 +19,7 @@ import { CloneVoiceDialog } from './CloneVoiceDialog';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { MenuSelect } from '../MenuSelect';
 import { isPrivateVoice, MY_VOICES, privateVoiceAccess, refreshPrivateVoice, removePrivateVoice, usePrivateVoices, type PrivateVoice } from '@/lib/private-voices';
+import { accountGroupProvider, accountVoiceAsLibrary, useAccountVoices } from '@/lib/account-voices';
 import { providerName } from '@/lib/providers';
 import {
   languageOf, sampleUrl, useLibraryVoices, useServices, voiceAccess, voiceKey, voiceLook, voiceRef,
@@ -35,8 +36,8 @@ const FIRST = ['en', 'zh', 'ja', 'ko', 'es'];
 
 export type VoiceSample = { id: string; voice: LibraryVoice };
 
-export function VoicesPane({ group, query, favorites, onServices, onAll, onMyVoices, speak, player, previewBar, picked, onPick, onClosePreview, projectId }: {
-  /** '' all stock voices, STARRED, MY_VOICES, or a service's id */
+export function VoicesPane({ group, query, favorites, onServices, onAll, onMyVoices, speak, player, previewBar, picked, onPick, onClosePreview, projectId, folder = '' }: {
+  /** '' all stock voices, STARRED, MY_VOICES, a service's id, or `@account:<service>` for its account voices */
   group: string;
   query: string;
   favorites: readonly string[];
@@ -52,6 +53,8 @@ export function VoicesPane({ group, query, favorites, onServices, onAll, onMyVoi
   picked: string | null;
   onPick: (id: string) => void;
   onClosePreview: () => void;
+  /** the project's folder, where `get voice` runs */
+  folder?: string;
 }) {
   const t = useT();
   const lang = useLanguage();
@@ -64,6 +67,11 @@ export function VoicesPane({ group, query, favorites, onServices, onAll, onMyVoi
   const [choosing, setChoosing] = React.useState(false);
   const [speaking, setSpeaking] = React.useState<LibraryVoice | null>(null);
   const mine = usePrivateVoices();
+  /* the person's voices at a service (e.g. ElevenLabs clones): asked with `get voice`, kept on this computer */
+  const accountProvider = accountGroupProvider(group);
+  const account = useAccountVoices(accountProvider, folder);
+  const accountRows = React.useMemo<LibraryVoice[]>(() => accountProvider
+    ? account.voices.map((v) => accountVoiceAsLibrary(v, accountProvider)) : [], [accountProvider, account.voices]);
   const [dialog, setDialog] = React.useState(false);
   const [removing, setRemoving] = React.useState<PrivateVoice | null>(null);
   const [problem, setProblem] = React.useState<string | null>(null);
@@ -73,10 +81,11 @@ export function VoicesPane({ group, query, favorites, onServices, onAll, onMyVoi
   const sounding = player.playing || player.loading ? player.item?.id ?? null : null;
 
   const byId = React.useMemo(() => new Map((library?.providers ?? []).map((s) => [s.id, s])), [library]);
-  const shown = React.useMemo(() => (group === MY_VOICES ? mine.voices : group === STARRED
+  const shown = React.useMemo(() => (accountProvider ? accountRows : group === MY_VOICES ? mine.voices : group === STARRED
     ? [...(library?.voices ?? []), ...mine.voices].filter((v) => favorites.includes(voiceKey(v)))
-    : (library?.voices ?? []).filter((v) => !group || v.provider === group)), [library, group, favorites, mine.voices]);
-  const accessOf = (v: LibraryVoice) => isPrivateVoice(v) ? privateVoiceAccess(v) : access[v.provider];
+    : (library?.voices ?? []).filter((v) => !group || v.provider === group)), [library, group, favorites, mine.voices, accountProvider, accountRows]);
+  /* account voices speak with the person's own key at that service; other rows use the library's reach */
+  const accessOf = (v: LibraryVoice) => accountProvider ? { via: accountProvider, models: [] } : isPrivateVoice(v) ? privateVoiceAccess(v) : access[v.provider];
   const q = query.trim().toLowerCase();
   const pairs = shown.some((v) => v.pair);
   const voices = React.useMemo(() => shown.filter((v) => (!language || languageOf(v) === language) && (gender === 'pair' ? v.pair : !v.pair && (!gender || v.gender === gender))
@@ -162,7 +171,13 @@ export function VoicesPane({ group, query, favorites, onServices, onAll, onMyVoi
         onScroll={(e) => { const el = e.currentTarget; if (el.scrollTop + el.clientHeight > el.scrollHeight - 600 && drawn < voices.length) setDrawn(drawn + PAGE); }}
       >
         {!voices.length ? (
-          !library ? null
+          accountProvider ? <div className="flex flex-col items-center gap-2 py-12 text-center">
+            {account.loading ? <Loader2 size={18} className="animate-spin text-[var(--text-faint)]" /> : null}
+            <p className="text-[12.5px] text-[var(--text-muted)]">{account.error ? t('assetDrawer.accountVoicesFailed') : account.loading ? t('assetDrawer.accountVoicesLoading') : t('assetDrawer.accountVoicesEmpty')}</p>
+            {account.error ? <p className="max-w-[90%] break-words text-[11px] text-[var(--err)]">{account.error}</p> : null}
+            <button type="button" disabled={account.loading} onClick={account.refresh} className="flex items-center gap-1.5 rounded-lg bg-[var(--bg-field)] px-2.5 py-1.5 text-[12px] text-[var(--text)] hover:bg-[var(--bg-hover)] disabled:opacity-50"><RotateCw size={12} />{t('assetDrawer.refresh')}</button>
+          </div>
+            : !library ? null
             : q || language || gender ? <Empty icon="search" text={t('assetDrawer.nothing').replace('{q}', query.trim() || languageName(language) || '')} />
               : group === STARRED ? <Empty icon="star" text={t('assetDrawer.noFavorites')} action={t('assetDrawer.seeAll')} onAction={onAll} />
                 : group === MY_VOICES ? <div className="flex flex-col items-center gap-2 py-12 text-center"><p className="text-[12.5px] text-[var(--text-muted)]">{t(mine.loading ? 'myVoices.loading' : 'myVoices.empty')}</p><button type="button" disabled={mine.loading} onClick={() => openDialog()} className="rounded-lg bg-[var(--primary)] px-3 py-2 text-[12px] text-[var(--on-primary)] disabled:opacity-50">{t('myVoices.clone')}</button></div> : null
@@ -207,7 +222,12 @@ function useLanguageName(lang: Language) {
   return React.useMemo(() => {
     let names: Intl.DisplayNames | null = null;
     try { names = new Intl.DisplayNames([lang], { type: 'language' }); } catch { /* an old browser: the code itself */ }
-    return (code: string) => (code ? names?.of(code) ?? code : '');
+    /* a service's language may be an odd tag; never let Intl.DisplayNames throw and take the whole pane down */
+    return (code: string) => {
+      if (!code) return '';
+      try { return names?.of(code) ?? code; }
+      catch { return code; }
+    };
   }, [lang]);
 }
 

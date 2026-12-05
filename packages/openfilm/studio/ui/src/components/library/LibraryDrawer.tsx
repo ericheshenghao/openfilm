@@ -48,7 +48,8 @@ import { usePart } from '@/studio/parts';
 import { hideItems, setPackName, useHiddenItems, useLibraryArrangement, usePackNames } from './arrangement';
 import { Tooltip } from '../Tooltip';
 import { RecordPane, type Recorder } from '../RecordPane';
-import { useLibraryVoices, type SpeakVoice } from '@/lib/library-voices';
+import { useLibraryVoices, useServices, voiceAccess, type SpeakVoice } from '@/lib/library-voices';
+import { ACCOUNT_VOICE_GROUP } from '@/lib/account-voices';
 import { useOtherProjects } from '@/lib/other-projects';
 import { MY_VOICES } from '@/lib/private-voices';
 import { providerName } from '@/lib/providers';
@@ -261,6 +262,8 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
   const player = usePlayer<LibraryItem>(onDownloadFailed);
   /* the voices: the services' (each a line), the person's own, the starred; one heard plays over the picture */
   const voices = useLibraryVoices();
+  const voiceServices = useServices();
+  const voiceReach = React.useMemo(() => voiceAccess(voices?.providers ?? [], voiceServices), [voices, voiceServices]);
   const favorites = useLibraryFavorites();
   const voicePlayer = usePlayer<VoiceSample>(onDownloadFailed, (sample) => sample.voice.sample ?? sample.id, true);
   const recording = recorder?.state === 'recording';
@@ -631,7 +634,17 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
     { key: 'mine', name: t('assetDrawer.railMine'), on: inMine && !q, onPick: () => pickGroup(MY_VOICES) },
     { key: 'services', name: t('assetDrawer.railServices'), children: [
       { ...railPick(''), name: t('assetDrawer.all') },
-      ...(voices?.providers ?? []).map((s) => ({ ...railPick(s.id), name: providerName(s, lang) })),
+      ...(voices?.providers ?? []).flatMap((s) => {
+        const name = providerName(s, lang);
+        const node = { ...railPick(s.id), name };
+        /* a service connected with its own key has an account of the person's voices (e.g. ElevenLabs clones):
+           give it its own line just under the service, kept and refreshed by lib/account-voices. */
+        const account = voiceReach[s.id]?.via === s.id ? {
+          ...railPick(ACCOUNT_VOICE_GROUP(s.id)),
+          name: t('assetDrawer.myServiceVoices').replace('{service}', name),
+        } : null;
+        return account ? [node, account] : [node];
+      }),
     ] },
   ] : cat === 'cover' ? [
     { ...railPick(''), name: t('covers.allLooks') },
@@ -1210,7 +1223,7 @@ export function LibraryDrawer({ media, mediaScope, onMediaScope, onUpload, onKee
                 {searchEnd}
               </div>
               {cat === 'voice' ? <VoicesPane group={group} query={query} favorites={favorites} onServices={onServices} onAll={() => pickGroup('')} speak={speak}
-                  onMyVoices={() => pickGroup(MY_VOICES)} projectId={projectId}
+                  onMyVoices={() => pickGroup(MY_VOICES)} projectId={projectId} folder={folder}
                   player={voicePlayer} previewBar={previewBar} picked={picked} onPick={(id) => { setPicked(id); onPreviewStart(); }} onClosePreview={closePreview} /> : (
               <>
               {/* a click on nothing lets the picked thing go */}
