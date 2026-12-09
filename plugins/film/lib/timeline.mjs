@@ -623,6 +623,16 @@ const ROLL_SEEK = 0.5;    // s: a playing video further off the film's clock tha
 const ROLL_STEER = 0.04;  // s: further off than this, two frames running, its pace is nudged
 const ROLL_SETTLE = 0.01; // s: back within this, it plays at its own pace again
 const ROLL_NUDGE = 0.03;  // how much faster or slower a nudged video plays
+
+/* DIAGNOSTIC (temporary): when `window.__rollDebug` is set, keep the last 200 times a playing video was re-seeked,
+   with the clock's own reading (`want`) and the video's, to tell a jittering film clock from the pace feedback. */
+function rollSeekLog(v, want, drift) {
+  const w = /** @type {any} */ (window);
+  if (!w.__rollDebug) return;
+  (w.__rollLog ??= []).push({ id: v.id, at: Math.round(performance.now()), want: +want.toFixed(4),
+    cur: +v.currentTime.toFixed(4), drift: +drift.toFixed(4), rate: +v.playbackRate.toFixed(3), seek: true });
+  if (w.__rollLog.length > 200) w.__rollLog.shift();
+}
 const CUE_AHEAD = 1.5;    // s: how long before its clip starts a video is sought, ready
 const START_LAG = 0.08;   // s: how long play() takes to get a video going
 const CUT_GUARD = 0.1;    // real s: time for the last few preview draws before continuous playback could cross an out point
@@ -639,7 +649,10 @@ function roll(c, want, rate) {
     return;
   }
   const drift = v.currentTime - want;
-  if (!v.seeking && (Math.abs(drift) > ROLL_SEEK || v.ended)) { v.currentTime = want; c.steer = 0; c.off = 0; }
+  if (!v.seeking && (Math.abs(drift) > ROLL_SEEK || v.ended)) {
+    rollSeekLog(v, want, drift);
+    v.currentTime = want; c.steer = 0; c.off = 0;
+  }
   else if (Math.abs(drift) > ROLL_STEER) { c.off = (c.off ?? 0) + 1; if (c.off >= 2) c.steer = drift > 0 ? -1 : 1; }
   else { c.off = 0; if (Math.abs(drift) < ROLL_SETTLE) c.steer = 0; }
   /* the pace is written only when it changes (each write is work for the media pipeline), and nudged within those
