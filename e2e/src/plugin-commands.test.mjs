@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pluginCommand, runPluginCommand } from '../../packages/openfilm/src/plugin-commands.mjs';
 import { setPluginOn } from '../../packages/openfilm/src/plugins.mjs';
 import { allowProjectSkill, listSkills, setSkillOn } from '../../packages/openfilm/src/skills.mjs';
@@ -77,7 +78,7 @@ test('a plugin that is off runs nothing, and two of one name are told apart', ()
   plugin(join(where.cwd, 'skills', 'outline'), 'outline', { list: 'list.mjs' }, { 'list.mjs': '' });
   const two = pluginCommand(['outline', 'list'], where);
   assert.equal(two.status, 2);
-  assert.match(two.error, /^Two are named outline: say which, `openfilm project\/outline` or `openfilm local\/outline`\.$/);
+  assert.match(two.error, /^Two are named outline: say which, `openfilm local\/outline` or `openfilm project\/outline`\.$/);
   /* a project's own runs nothing until allowed in the project (src/skills.mjs projectSkillAllowed) */
   assert.match(pluginCommand(['project/outline', 'list'], where).error, /^The outline skill comes with this project and is not allowed yet/);
   allowProjectSkill(listSkills({ project: where.cwd, mine: where.mine, official: where.official }).find((k) => k.uid === 'project/outline'), where.cwd, true, where.home);
@@ -88,7 +89,8 @@ test('a plugin that is off runs nothing, and two of one name are told apart', ()
 test('running one gives it its words, the project, its own folder and how openfilm is typed; its status is its own', async () => {
   const { root, where } = places();
   const folder = plugin(join(where.mine, 'outline'), 'outline', { list: 'list.mjs', fail: 'fail.mjs' }, {
-    'list.mjs': `import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.OUT, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), project: process.env.OPENFILM_PROJECT, plugin: process.env.OPENFILM_PLUGIN, run: process.env.OPENFILM_RUN }));\n`,
+    /* outside the repository, the kernel by its name: the OpenFilm running it (src/kernel-names.mjs) */
+    'list.mjs': `import { writeFileSync } from 'node:fs';\nimport { UsageError } from 'openfilm/plugin-command';\nwriteFileSync(process.env.OUT, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), project: process.env.OPENFILM_PROJECT, plugin: process.env.OPENFILM_PLUGIN, run: process.env.OPENFILM_RUN, kernel: typeof UsageError }));\n`,
     'fail.mjs': 'process.exit(3);\n',
   });
   const out = join(root, 'out.json');
@@ -96,7 +98,7 @@ test('running one gives it its words, the project, its own folder and how openfi
   const said = [];
   try {
     assert.equal(await runPluginCommand(['outline', 'list', '--long', 'a b'], 'npx openfilm', (line) => said.push(line), { ...where, stdio: 'ignore' }), 0);
-    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { args: ['--long', 'a b'], cwd: where.cwd, project: where.cwd, plugin: folder, run: 'npx openfilm' });
+    assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), { args: ['--long', 'a b'], cwd: where.cwd, project: where.cwd, plugin: folder, run: 'npx openfilm', kernel: 'function' });
     assert.equal(await runPluginCommand(['outline', 'fail'], 'openfilm', (line) => said.push(line), { ...where, stdio: 'ignore' }), 3);
     assert.deepEqual(said, []);
     /* what cannot be run is said, with how it was typed */
@@ -105,4 +107,64 @@ test('running one gives it its words, the project, its own folder and how openfi
     assert.equal(await runPluginCommand(['nothing'], 'openfilm', (line) => said.push(line), where), null);
   } finally { delete process.env.OUT; }
   rmSync(root, { recursive: true, force: true });
+});
+
+test('a running plugin owns one Windows SIGINT listener and releases it on completion or spawn failure', async () => {
+  const { root, where } = places();
+  plugin(join(where.mine, 'waiting'), 'waiting', 'wait.mjs', { 'wait.mjs': 'setTimeout(() => {}, 100);\n' });
+  const unrelated = () => {};
+  process.on('SIGINT', unrelated);
+  const before = process.listeners('SIGINT');
+  const waiting = process.platform === 'win32' ? 1 : 0;
+  let running;
+  try {
+    const completion = running = runPluginCommand(['waiting'], 'openfilm', () => {}, { ...where, stdio: 'ignore' });
+    assert.equal(process.listenerCount('SIGINT'), before.length + waiting);
+    assert.equal(await completion, 0);
+    assert.deepEqual(process.listeners('SIGINT'), before);
+
+    const said = [];
+    const failure = running = runPluginCommand(['waiting'], 'openfilm', (line) => said.push(line), { ...where, cwd: join(root, 'missing'), stdio: 'ignore' });
+    assert.equal(process.listenerCount('SIGINT'), before.length + waiting);
+    assert.equal(await failure, 1);
+    assert.match(said[0], /it could not be run:/);
+    assert.deepEqual(process.listeners('SIGINT'), before);
+  } finally { await running; process.removeListener('SIGINT', unrelated); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the Windows wait listener consumes only the first SIGINT', { skip: process.platform !== 'win32' }, async () => {
+  const { root, where } = places();
+  plugin(join(where.mine, 'waiting'), 'waiting', 'wait.mjs', { 'wait.mjs': 'setTimeout(() => {}, 100);\n' });
+  const before = process.listeners('SIGINT');
+  const completion = runPluginCommand(['waiting'], 'openfilm', () => {}, { ...where, stdio: 'ignore' });
+  try {
+    assert.equal(process.listenerCount('SIGINT'), before.length + 1);
+    // This checks listener ownership, not native console delivery. Do not emit a second signal in the test runner.
+    process.emit('SIGINT');
+    assert.deepEqual(process.listeners('SIGINT'), before);
+    assert.equal(await completion, 0);
+    assert.deepEqual(process.listeners('SIGINT'), before);
+  } finally { await completion; rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a plugin command waits for its inherited streams to close and keeps the plugin exit status', async () => {
+  const { root, where } = places();
+  const marker = join(root, 'streams-closed');
+  const descendant = `import { writeFileSync } from 'node:fs'; setTimeout(() => writeFileSync(${JSON.stringify(marker)}, 'done'), 200); process.send('ready');`;
+  plugin(join(where.mine, 'streams'), 'streams', 'run.mjs', {
+    // A Windows child must be detached to outlive its parent. Keep its inherited output pipes open either way.
+    // Wait for the actual program, rather than just CreateProcess, before testing the parent's close boundary.
+    'run.mjs': `import { spawn } from 'node:child_process';\nconst child = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(descendant)}], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], detached: process.platform === 'win32', windowsHide: true });\nchild.once('message', () => process.exit(3));\nchild.once('error', (error) => { console.error(error); process.exit(4); });\n`,
+  });
+  try {
+    assert.equal(await runPluginCommand(['streams'], 'openfilm', () => {}, { ...where, stdio: ['ignore', 'pipe', 'pipe'] }), 3);
+    assert.equal(readFileSync(marker, 'utf8'), 'done');
+  } finally {
+    // Even an unfixed host must let this test's descendant finish before its temporary directory is removed.
+    const until = Date.now() + 5000;
+    while (Date.now() < until) {
+      try { readFileSync(marker); break; } catch { await delay(20); }
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
 });

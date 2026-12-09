@@ -4,13 +4,26 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { composable, composePlan, composeRuns, placed, positionOf } from './compose.mjs';
+import { composable, composePlan, composeRuns, linesOf, movedPiece, placed, positionOf } from './compose.mjs';
 import { lookFilter, lookKind } from './browser-color.mjs';
 import { filmHtml } from './film-doc.mjs';
 import { render } from './render.mjs';
+import { open } from './shared.mjs';
 
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 const ffmpeg = { skip: !hasFfmpeg && 'no ffmpeg', timeout: 300_000 };
+
+/**
+ * Each frame's PSNR between two renders, in dB (99 where they are the same). The test's lossless format tags no colour,
+ * so footage read straight from its file keeps the file's tags and the browser's frames have none: a render whose tags
+ * change partway. ffmpeg 9 builds its filters again at such a change, and psnr's log starts over with it; read without
+ * that (`-reinit_filter 0`), every frame is compared.
+ * @param {string} dir @param {string} a @param {string} b @returns {number[]}
+ */
+function psnrFrames(dir, a, b) {
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-reinit_filter', '0', '-i', a, '-reinit_filter', '0', '-i', b, '-lavfi', 'psnr=stats_file=psnr.log', '-f', 'null', '-'], { cwd: dir });
+  return readFileSync(join(dir, 'psnr.log'), 'utf8').trim().split('\n').map((l) => (/psnr_avg:inf/.test(l) ? 99 : Number(/psnr_avg:([\d.]+)/.exec(l)?.[1])));
+}
 
 /** A layer as composeLayers makes one: composed (a look) unless `why`. */
 const layer = (/** @type {Record<string, any>} */ over) => ({ id: 'v', kind: 'video', track: 1, order: 0, at: 0, end: 10, file: '/v.mp4', from: 0, speed: 1,
@@ -27,9 +40,36 @@ test('a clip\'s colors are learned through the CSS filters that change each pixe
   /* a kind is the file's colors: an iPhone's HLG, and SD footage told by its size; 4:2:2 and 10-bit H.264 are not learned */
   assert.deepEqual(lookKind({ codec_name: 'hevc', pix_fmt: 'yuv420p10le', height: 3840, color_space: 'bt2020nc', color_primaries: 'bt2020', color_transfer: 'arib-std-b67', color_range: 'tv' }),
     { source: 'video', codec: 'hevc', depth: 10, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'arib-std-b67', range: 'tv' });
-  assert.equal(lookKind({ codec_name: 'h264', pix_fmt: 'yuv420p', height: 480 })?.matrix, 'smpte170m');
+  assert.equal(lookKind({ codec_name: 'h264', pix_fmt: 'yuv420p', width: 640, height: 480 }, 'video', 'linux')?.matrix, 'smpte170m');
+  assert.equal(lookKind({ codec_name: 'h264', pix_fmt: 'yuv420p', width: 854, height: 480 }, 'video', 'linux')?.matrix, 'smpte170m');
+  /* on a Mac, footage that says no colors is learned in those its decoder takes, all three said: patches that left
+     them unsaid would be guessed for by their own size and codec, not the footage's */
+  const untagged = (/** @type {string} */ codec_name, /** @type {number} */ width, /** @type {number} */ height) => lookKind({ codec_name, pix_fmt: 'yuv420p', width, height }, 'video', 'darwin');
+  const kind = (/** @type {string} */ codec, /** @type {string} */ primaries, /** @type {string} */ matrix) => ({ source: 'video', codec, depth: 8, matrix, primaries, transfer: 'bt709', range: 'tv' });
+  assert.deepEqual(untagged('h264', 640, 480), kind('h264', 'smpte170m', 'smpte170m'));
+  assert.deepEqual(untagged('h264', 854, 480), kind('h264', 'bt709', 'bt709'), 'between SD and HD the Mac\'s decoder takes BT.709\'s');
+  assert.deepEqual(untagged('h264', 704, 576), kind('h264', 'bt470bg', 'smpte170m'), 'PAL\'s primaries at 704×576');
+  assert.deepEqual(untagged('hevc', 854, 480), kind('hevc', 'smpte170m', 'smpte170m'), 'an HEVC by its height');
+  assert.deepEqual(untagged('hevc', 1280, 720), kind('hevc', 'bt709', 'bt709'));
+  /* one that says some keeps them, its matrix guessed by its height if unsaid, as before */
+  assert.deepEqual(lookKind({ codec_name: 'h264', pix_fmt: 'yuv420p', width: 854, height: 480, color_transfer: 'bt709' }, 'video', 'darwin'),
+    { source: 'video', codec: 'h264', depth: 8, matrix: 'smpte170m', primaries: null, transfer: 'bt709', range: 'tv' });
   assert.equal(lookKind({ codec_name: 'h264', pix_fmt: 'yuv422p', height: 1080 }), null);
   assert.equal(lookKind({ codec_name: 'h264', pix_fmt: 'yuv420p10le', height: 1080 }), null);
+  /* AV1 (a screen recorder's, OBS's) and VP9 are learned too, of 8 bits or 10 */
+  assert.deepEqual(lookKind({ codec_name: 'av1', pix_fmt: 'yuv420p', height: 1080, color_space: 'bt709', color_primaries: 'bt709', color_transfer: 'bt709', color_range: 'tv' }),
+    { source: 'video', codec: 'av1', depth: 8, matrix: 'bt709', primaries: 'bt709', transfer: 'bt709', range: 'tv' });
+  assert.deepEqual(lookKind({ codec_name: 'av1', pix_fmt: 'yuv420p10le', height: 2160, color_space: 'bt2020nc', color_primaries: 'bt2020', color_transfer: 'smpte2084', color_range: 'tv' }),
+    { source: 'video', codec: 'av1', depth: 10, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'smpte2084', range: 'tv' });
+  assert.deepEqual(lookKind({ codec_name: 'vp9', pix_fmt: 'yuv420p', height: 1080, color_space: 'bt709', color_range: 'pc' }),
+    { source: 'video', codec: 'vp9', depth: 8, matrix: 'bt709', primaries: null, transfer: null, range: 'pc' });
+  assert.deepEqual(lookKind({ codec_name: 'vp9', pix_fmt: 'yuv420p10le', height: 2160, color_space: 'bt2020nc', color_primaries: 'bt2020', color_transfer: 'arib-std-b67', color_range: 'tv' }),
+    { source: 'video', codec: 'vp9', depth: 10, matrix: 'bt2020nc', primaries: 'bt2020', transfer: 'arib-std-b67', range: 'tv' });
+  assert.equal(lookKind({ codec_name: 'vp9', pix_fmt: 'yuva420p', height: 1080 }), null, 'an alpha is drawn by the browser');
+  assert.equal(lookKind({ codec_name: 'vp8', pix_fmt: 'yuv420p', height: 1080 }), null);
+  /* on a Mac an AV1 or a VP9 that says no colors is learned in BT.709's at any size, as its decoder shows it */
+  assert.deepEqual(untagged('av1', 640, 360), kind('av1', 'bt709', 'bt709'));
+  assert.deepEqual(untagged('vp9', 854, 480), kind('vp9', 'bt709', 'bt709'));
   /* a still as its file says it: a frame taken from HLG footage, 16 bits and its cICP saying BT.2020 and HLG, is
      learned as such (the browser tone-maps it); a plain JPEG has no colors said */
   assert.deepEqual(lookKind({ pix_fmt: 'rgb48be', color_space: 'gbr', color_transfer: 'arib-std-b67', color_primaries: 'bt2020' }, 'image'),
@@ -83,6 +123,79 @@ test('a plan: each clip on its frames from the second it shows, the pages\' pict
   assert.deepEqual(plan.pictures, [{ state: 1, runs: [[0, 2], [10, 20]], at: 10 }]);
 });
 
+test('a picture that moves is mapped by perspective from where its box is to where its motion puts it, each frame', () => {
+  /* doubled about its middle, all along: fitted at twice the size (its file has the pixels), output pixel 0's center
+     taken from the doubled picture's pixel 320 (2 past the clear margin), its frames one mapping (eval=init) */
+  const zoomed = layer({ box: { x: 0, y: 0, w: 640, h: 360 }, motion: { runs: [[0, 30, -320, -180, 1280, 720, 1]], fade: null, length: 1, duration: 1 } });
+  const doubled = movedPiece({ layer: zoomed, first: 0, frames: 30, want: 0, frame: 0 }, 1, { w: 640, h: 360 }, 30, 0);
+  assert.deepEqual(doubled && { size: doubled.size, x: doubled.x, y: doubled.y }, { size: placed(zoomed, 2), x: 0, y: 0 });
+  assert.equal(doubled?.once, 'format=gbrap,pad=1284:724:2:2:color=black@0');
+  assert.equal(doubled?.each, "perspective=x0='322':y0='182':x1='1606':y1='182':x2='322':y2='906':x3='1606':y3='906':interpolation=linear:sense=source:eval=init,crop=640:360:0:0");
+  /* moved right by 0 to 29 px over its frames, and faded in over its first 10: sampled from its file's own pixels
+     (four times its box), a line of `in` a corner (frame 0 shows nothing, and keeps frame 1's), the mixer told each
+     new amount at its frame's time; cropped to where it shows */
+  const sliding = layer({ box: { x: 100, y: 100, w: 320, h: 180 }, motion: { runs: Array.from({ length: 30 }, (_, g) => [g, g + 1, 100 + g, 100, 320, 180, 1]), fade: [1 / 3, 0], length: 1, duration: 1 } });
+  const slid = movedPiece({ layer: sliding, first: 0, frames: 30, want: 0, frame: 0 }, 1, { w: 640, h: 360 }, 30, 4);
+  assert.deepEqual([slid?.x, slid?.y, slid?.size.w], [100, 99, 1280]);
+  assert.match(slid?.each ?? '', /^perspective=x0='if\(lt\(in,3\),\(-0\.5\),7\.5\+\(-4\)\*in\)':y0='\(-0\.5\)':/);
+  assert.match(slid?.each ?? '', /eval=frame,crop=350:182:0:0,sendcmd=c='0\.016667 colorchannelmixer@o4 aa 0\.1;0\.050000 colorchannelmixer@o4 aa 0\.2;/);
+  assert.match(slid?.each ?? '', /,colorchannelmixer@o4=aa=0$/);
+  /* its corner at 99.6 drawn at 100, as the browser snaps a held layer's place, its size kept (×1.5) */
+  const snap = layer({ box: { x: 100, y: 100, w: 320, h: 180 }, motion: { runs: [[0, 30, 99.6, 100, 480, 270, 1]], fade: null, length: 1, duration: 1 } });
+  const snappedPiece = movedPiece({ layer: snap, first: 0, frames: 30, want: 0, frame: 0 }, 1, { w: 640, h: 360 }, 30, 0);
+  assert.match(snappedPiece?.each ?? '', /^perspective=x0='0\.166667':y0='0\.166667':x1='[\d.]+':y1='0\.166667'/);
+  /* off the stage all along: nothing to lay */
+  const gone = layer({ box: { x: 0, y: 0, w: 640, h: 360 }, motion: { runs: [[0, 30, 700, 0, 640, 360, 1]], fade: null, length: 1, duration: 1 } });
+  assert.equal(movedPiece({ layer: gone, first: 0, frames: 30, want: 0, frame: 0 }, 1, { w: 640, h: 360 }, 30, 0), null);
+  /* lines within a 512th: a constant, one line, two lines told apart by an if; counted from 1, as perspective counts
+     its frames */
+  assert.equal(linesOf([2, 2, 2], 1 / 512), '2');
+  assert.equal(linesOf([1, 1.5, 2, 2.5], 1 / 512), '1+0.5*in');
+  assert.equal(linesOf([0, 1, 2, 2, 2], 1 / 512), 'if(lt(in,3),0+1*in,2)');
+  assert.equal(linesOf([0, 1, 2, 2, 2], 1 / 512, 1), 'if(lt(in,4),(-1)+1*in,2)');
+});
+
+test('pictures that move, scale and fade are composed by ffmpeg as the page draws them; one that turns is drawn', ffmpeg, async () => {
+  const dir = process.env.KEEP_DIR || mkdtempSync(join(tmpdir(), 'of-compose-motion-'));
+  try {
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30', '-t', '3', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12',
+      '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', join(dir, 'assets', 'a.mp4')]);
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'gradients=size=400x300:seed=3', '-frames:v', '1', '-pix_fmt', 'rgb24', join(dir, 'assets', 'b.png')]);
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'gradients=size=300x200:seed=9', '-frames:v', '1', '-pix_fmt', 'rgb24', join(dir, 'assets', 'd.png')]);
+    writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 640, h: 360 }, keyframes: {
+      /* a slow push in across the clip, as a Ken Burns */
+      kb: 'from { scale: 1; translate: 0 0 } to { scale: 1.15; translate: -24px 10px }',
+      /* in from the left, growing, eased */
+      slide: 'from { translate: -300px 0; scale: .6 } to { translate: 0 0; scale: 1 }',
+      /* popping up past its size and back, coming into sight */
+      pop: 'from { scale: .3; opacity: 0 } to { scale: 1; opacity: 1 }',
+      spin: 'to { rotate: 30deg }',
+    }, tracks: [
+      { clips: [
+        { id: 'c', src: 'assets/a.mp4', time: [0.5, 1.5], volume: 0, style: 'left: 40px; top: 200px; width: 240px; height: 135px; object-fit: cover; animation: pop .6s cubic-bezier(.2, .8, .2, 1.2) both' },
+        { id: 'd', src: 'assets/d.png', at: 1.4, time: [0, 0.6], style: 'left: 400px; top: 220px; width: 200px; height: 120px; object-fit: cover; animation: spin 1s linear both' },
+      ] },
+      { clips: [{ id: 'b', src: 'assets/b.png', at: 0.2, time: [0, 0.8], overrides: [{ fade: [0.25, 0.25] }],
+        style: 'left: 380px; top: 20px; width: 240px; height: 160px; object-fit: cover; filter: contrast(1.2); animation: slide .5s ease-out both' }] },
+      { clips: [{ id: 'a', src: 'assets/a.mp4', time: [0, 2], volume: 0, style: 'left: 0px; top: 0px; width: 640px; height: 360px; object-fit: cover; animation: kb var(--clip-length) linear both' }] },
+    ] }));
+    const LOSSLESS = { video: ['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0'], pix: 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', tag: [] };
+    const quiet = { silent: true, onProgress() {}, workers: 1, fps: 30, format: LOSSLESS };
+    const made = await render([dir], { ...quiet, out: join(dir, 'composed.mp4') });
+    const drawn = await render([dir], { ...quiet, out: join(dir, 'drawn.mp4'), compose: false });
+    /* the first second composed, moving pictures and all; the second, where a picture turns, drawn (counted on a Mac,
+       as the test above) */
+    if (process.platform === 'darwin') assert.equal(made.composed, 30, made.lines.join('\n'));
+    const frames = psnrFrames(dir, made.out, drawn.out);
+    assert.equal(frames.length, 60);
+    /* a picture in the wrong place by a pixel, a size or a fade off is far under this */
+    assert.ok(Math.min(...frames) > 35, `the frame furthest apart: ${Math.min(...frames)} dB at ${frames.indexOf(Math.min(...frames))}; ${frames.map((v) => v.toFixed(1)).join(' ')}`);
+  } finally {
+    if (!process.env.KEEP_DIR) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a film of footage in boxes, a still and a title composed by ffmpeg is the film its page draws, frame by frame', ffmpeg, async () => {
   const dir = process.env.KEEP_DIR || mkdtempSync(join(tmpdir(), 'of-compose-film-'));
   try {
@@ -121,13 +234,57 @@ test('a film of footage in boxes, a still and a title composed by ffmpeg is the 
     assert.equal(made.composed, 60, made.lines.join('\n'));
     /* the title's two pictures, each drawn once */
     assert.ok(made.lines.some((l) => /60 of them composed by ffmpeg, the pages over them drawn 2 times/.test(l)), made.lines.join('\n'));
-    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', made.out, '-i', drawn.out, '-lavfi', 'psnr=stats_file=psnr.log', '-f', 'null', '-'], { cwd: dir });
-    const frames = readFileSync(join(dir, 'psnr.log'), 'utf8').trim().split('\n').map((l) => (/psnr_avg:inf/.test(l) ? 99 : Number(/psnr_avg:([\d.]+)/.exec(l)?.[1])));
+    const frames = psnrFrames(dir, made.out, drawn.out);
     assert.equal(frames.length, 60);
     /* a picture missing, a frame a cut off or the wrong title is under 25 dB */
     assert.ok(Math.min(...frames) > 35, `the frame furthest apart: ${Math.min(...frames)} dB at ${frames.indexOf(Math.min(...frames))}`);
   } finally {
     if (!process.env.KEEP_DIR) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** The video encoders this ffmpeg has. */
+const encodersHere = hasFfmpeg ? execFileSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8' }) : '';
+
+test('AV1 and VP9 footage composed by ffmpeg is the footage its page draws: each learned in its own codec', {
+  ...ffmpeg, skip: ffmpeg.skip || (!/libsvtav1|libaom-av1/.test(encodersHere) && 'no AV1 encoder') || (!/libvpx-vp9/.test(encodersHere) && 'no VP9 encoder'),
+}, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-compose-av1-'));
+  try {
+    mkdirSync(join(dir, 'assets'));
+    const av1 = /libsvtav1/.test(encodersHere) ? ['-c:v', 'libsvtav1', '-preset', '10', '-crf', '20'] : ['-c:v', 'libaom-av1', '-cpu-used', '8', '-crf', '20', '-b:v', '0'];
+    /* a screen recording's kind: AV1 of 8 bits, BT.709; and a VP9 of 10 bits (profile 2) */
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '2', ...av1,
+      '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', join(dir, 'assets', 'a.mp4')]);
+    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '2', '-c:v', 'libvpx-vp9', '-crf', '20', '-b:v', '0',
+      '-row-mt', '1', '-deadline', 'realtime', '-cpu-used', '8', '-pix_fmt', 'yuv420p10le', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', join(dir, 'assets', 'b.webm')]);
+    writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 640, h: 360 }, tracks: [{ clips: [
+      { id: 'a', src: 'assets/a.mp4', time: [0, 1], volume: 0, style: 'left: 0px; top: 0px; width: 640px; height: 360px; object-fit: cover' },
+      { id: 'b', src: 'assets/b.webm', time: [1, 2], at: 1, volume: 0, style: 'left: 0px; top: 0px; width: 640px; height: 360px; object-fit: cover; filter: saturate(1.2)' },
+    ] }] }));
+    /* what the browser reads of each file: each clip its own second of the film (one it cannot read says so here) */
+    const s = await open(dir);
+    try {
+      const read = await s.film.page.evaluate(() => ({
+        spans: window.__filmSpans().map((c) => [c.id, c.at, c.end, c.native]),
+        av1: document.createElement('video').canPlayType('video/mp4; codecs="av01.0.04M.08"'),
+        vp9: document.createElement('video').canPlayType('video/webm; codecs="vp09.02.10.10"'),
+      }));
+      assert.deepEqual(read.spans.map(([id, at, end]) => [id, at, end]), [['a', 0, 1], ['b', 1, 2]], JSON.stringify(read));
+    } finally { await s.close(); }
+    const LOSSLESS = { video: ['-c:v', 'libx264', '-preset', 'ultrafast', '-qp', '0'], pix: 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p', tag: [] };
+    const quiet = { silent: true, onProgress() {}, workers: 1, fps: 30, format: LOSSLESS };
+    const made = await render([dir], { ...quiet, out: join(dir, 'composed.mp4') });
+    const drawn = await render([dir], { ...quiet, out: join(dir, 'drawn.mp4'), compose: false });
+    const said = `composed: ${made.lines.join(' / ')}\ndrawn: ${drawn.lines.join(' / ')}`;
+    /* composed where the browser's probe lets it, as the test above: on a Mac both; every frame composed is the
+       browser's, below */
+    if (process.platform === 'darwin') assert.ok((made.composed ?? 0) >= 30, said);
+    const frames = psnrFrames(dir, made.out, drawn.out);
+    assert.equal(frames.length, 60, said);
+    assert.ok(Math.min(...frames) > 35, `the frame furthest apart: ${Math.min(...frames)} dB at ${frames.indexOf(Math.min(...frames))}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -148,8 +305,7 @@ test('composed from the film a host serves (its edit), not the film.html on disk
     /* ffmpeg composes where the browser's probe lets it: on the CI's Linux and Windows (software WebGL) it declines and the
        browser draws, which the comparison below still holds. Counted on a Mac (to look into: why the probe declines there) */
     if (process.platform === 'darwin') assert.equal(made.composed, 30, made.lines.join('\n'));
-    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', made.out, '-i', drawn.out, '-lavfi', 'psnr=stats_file=psnr.log', '-f', 'null', '-'], { cwd: dir });
-    const frames = readFileSync(join(dir, 'psnr.log'), 'utf8').trim().split('\n').map((l) => (/psnr_avg:inf/.test(l) ? 99 : Number(/psnr_avg:([\d.]+)/.exec(l)?.[1])));
+    const frames = psnrFrames(dir, made.out, drawn.out);
     assert.ok(Math.min(...frames) > 35, `the frame furthest apart: ${Math.min(...frames)} dB`);
   } finally {
     rmSync(dir, { recursive: true, force: true });

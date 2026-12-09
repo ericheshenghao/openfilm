@@ -20,6 +20,8 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sharedHome } from 'openfilm/kernel/locations';
+import { encoders } from 'openfilm/kernel/encoders';
+import { guessedColors } from 'openfilm/kernel/seekable';
 import { hash } from './shared.mjs';
 
 /** Changing how tables are learned makes new ones (2: 33 colors a side, not 17). */
@@ -39,12 +41,20 @@ const PER_PIXEL = new Set(['brightness', 'contrast', 'saturate', 'grayscale', 's
 
 /**
  * The kind of picture a file holds, as its colors go, from ffprobe's first video stream (codec_name, pix_fmt,
- * color_space, color_primaries, color_transfer, color_range) or, for a still, its format: what a table is learned
- * for. Null for one whose patches cannot be written as it is (another codec, 4:2:2, alpha).
- * @param {Record<string, any> | null} stream @param {'video' | 'image'} [source]
+ * color_space, color_primaries, color_transfer, color_range, and its size) or, for a still, its format: what a table is
+ * learned for. Null for one whose patches cannot be written as it is (another codec, 4:2:2, alpha, H.264 of 10 bits).
+ * AV1 (screen recorders', OBS's among them) and VP9 are learned in their own codec: the browser may decode each its
+ * own way, and the patches must go the way the footage goes.
+ *
+ * A video that says none of its colors is shown in those its decoder guesses by its codec and size, which the patches
+ * (1536×1504) would not be: on a Mac its kind says them, all three (guessedColors, and BT.709's transfer, which a
+ * transfer left unsaid is read as), and its patches are shown as the footage is. Leaving them unsaid, an 854×480 H.264
+ * was learned in BT.601's colors where the Mac's decoder shows it in BT.709's, and an HEVC below 720 high in BT.709's
+ * for its BT.601's (the decoder takes an HEVC's colors from its height, and a matrix said alone it does not follow).
+ * @param {Record<string, any> | null} stream @param {'video' | 'image'} [source] @param {string} [platform]
  * @returns {Kind | null}
  */
-export function lookKind(stream, source = 'video') {
+export function lookKind(stream, source = 'video', platform = process.platform) {
   const said = (/** @type {unknown} */ v) => (typeof v === 'string' && v && v !== 'unknown' ? v : null);
   if (source === 'image') {
     /* a still's colors as its file says them: a PNG of 16 bits, and one that says it is HDR (its cICP: a frame taken
@@ -55,11 +65,15 @@ export function lookKind(stream, source = 'video') {
   if (!stream) return null;
   const codec = String(stream.codec_name);
   const depth = /^yuvj?420p$/.test(stream.pix_fmt) ? 8 : stream.pix_fmt === 'yuv420p10le' ? 10 : 0;
-  if (!depth || !['hevc', 'h264'].includes(codec) || (codec === 'h264' && depth !== 8)) return null;
+  if (!depth || !['hevc', 'h264', 'av1', 'vp9'].includes(codec) || (codec === 'h264' && depth !== 8)) return null;
+  const range = stream.color_range === 'pc' || stream.pix_fmt === 'yuvj420p' ? 'pc' : 'tv';
+  if (platform === 'darwin' && !said(stream.color_space) && !said(stream.color_primaries) && !said(stream.color_transfer)) {
+    const { primaries, matrix } = guessedColors(stream, platform);
+    return { source: 'video', codec, depth, matrix, primaries, transfer: 'bt709', range };
+  }
   const matrix = said(stream.color_space) ?? (stream.height < 720 ? 'smpte170m' : 'bt709');
   if (!(matrix in MATRICES)) return null;
-  return { source: 'video', codec, depth, matrix, primaries: said(stream.color_primaries), transfer: said(stream.color_transfer),
-    range: stream.color_range === 'pc' || stream.pix_fmt === 'yuvj420p' ? 'pc' : 'tv' };
+  return { source: 'video', codec, depth, matrix, primaries: said(stream.color_primaries), transfer: said(stream.color_transfer), range };
 }
 
 /**
@@ -86,8 +100,9 @@ export function lookFilter(css) {
 export const looksDir = () => join(sharedHome(), 'cache', 'looks');
 
 /**
- * The patches of a kind as the frame of a file the browser plays (a video's frames, or a PNG for a still), in `dir`.
- * @param {Kind} kind @param {string} dir @returns {Promise<{ name: string, w: number, h: number }>}
+ * The patches of a kind as the frame of a file the browser plays (a video's frames, or a PNG for a still), in `dir`;
+ * null when this ffmpeg cannot write that codec.
+ * @param {Kind} kind @param {string} dir @returns {Promise<{ name: string, w: number, h: number } | null>}
  */
 async function patches(kind, dir) {
   const rows = Math.ceil(SIDE ** 3 / COLUMNS);
@@ -133,14 +148,22 @@ async function patches(kind, dir) {
   const raw = Buffer.concat([Y, U, V].map((p) => Buffer.from(p.buffer, p.byteOffset, p.byteLength)));
   const pix = wide ? 'yuv420p10le' : 'yuv420p';
   const tags = [kind.primaries && `color_primaries=${kind.primaries}`, kind.transfer && `color_trc=${kind.transfer}`, `colorspace=${kind.matrix}`, `range=${kind.range}`].filter(Boolean).join(':');
-  /* lossless HEVC (a flat patch's codes come back as they went in); H.264 nearly so, in High (lossless H.264 is a
-     profile the Mac's decoder does not take), each patch one flat block */
+  const said = [...(kind.primaries ? ['-color_primaries', kind.primaries] : []), ...(kind.transfer ? ['-color_trc', kind.transfer] : []), '-colorspace', kind.matrix, '-color_range', kind.range];
+  const have = await encoders();
+  /* each in its own codec, lossless (a flat patch's codes come back as they went in): HEVC; H.264 nearly so, in High
+     (lossless H.264 is a profile the Mac's decoder does not take), each patch one flat block; AV1 by SVT-AV1 or libaom
+     (CRF 1 is not lossless); VP9 by libvpx, in WebM, which says its colors. Null when this ffmpeg has no such encoder:
+     that footage is drawn by the browser, as before it was learned */
   const vui = kind.codec === 'hevc' ? ['-c:v', 'libx265', '-x265-params', ['lossless=1', 'log-level=error', kind.primaries && `colorprim=${kind.primaries}`,
     kind.transfer && `transfer=${kind.transfer}`, `colormatrix=${kind.matrix}`, `range=${kind.range === 'tv' ? 'limited' : 'full'}`].filter(Boolean).join(':'), '-tag:v', 'hvc1']
-    : ['-c:v', 'libx264', '-profile:v', 'high', '-qp', '1', '-preset', 'veryslow',
-      ...(kind.primaries ? ['-color_primaries', kind.primaries] : []), ...(kind.transfer ? ['-color_trc', kind.transfer] : []), '-colorspace', kind.matrix, '-color_range', kind.range];
-  await run(['-f', 'rawvideo', '-pix_fmt', pix, '-s', `${w}x${h}`, '-r', '30', '-i', 'pipe:0', '-vf', `setparams=${tags},loop=59:1:0`, ...vui, '-pix_fmt', pix, join(dir, 'patches.mp4')], raw);
-  return { name: 'patches.mp4', w, h };
+    : kind.codec === 'h264' ? ['-c:v', 'libx264', '-profile:v', 'high', '-qp', '1', '-preset', 'veryslow', ...said]
+      : kind.codec === 'av1' ? (have.has('libsvtav1') ? ['-c:v', 'libsvtav1', '-preset', '8', '-svtav1-params', 'lossless=1', ...said]
+        : have.has('libaom-av1') ? ['-c:v', 'libaom-av1', '-cpu-used', '8', '-aom-params', 'lossless=1', ...said] : null)
+        : kind.codec === 'vp9' && have.has('libvpx-vp9') ? ['-c:v', 'libvpx-vp9', '-lossless', '1', '-row-mt', '1', ...said] : null;
+  if (!vui) return null;
+  const name = kind.codec === 'vp9' ? 'patches.webm' : 'patches.mp4';
+  await run(['-f', 'rawvideo', '-pix_fmt', pix, '-s', `${w}x${h}`, '-r', '30', '-i', 'pipe:0', '-vf', `setparams=${tags},loop=59:1:0`, ...vui, '-pix_fmt', pix, join(dir, name)], raw);
+  return { name, w, h };
 }
 
 /** ffmpeg, `input` on its standard input; its error when it fails. @param {string[]} args @param {Buffer} [input] @returns {Promise<Buffer>} */
@@ -168,7 +191,9 @@ export async function learnedLook(browser, kind, filter, { renderer = '' } = {})
   const learning = (learn[key] ??= (async () => {
     const work = mkdtempSync(join(tmpdir(), 'openfilm-look-'));
     try {
-      const { name: media, w, h } = await patches(kind, work);
+      const written = await patches(kind, work);
+      if (!written) return null;
+      const { name: media, w, h } = written;
       const tag = kind.source === 'image' ? `<img id="p" src="${media}"` : `<video id="p" src="${media}" muted preload="auto"`;
       writeFileSync(join(work, 'page.html'), `<!doctype html><html><body style="margin:0;background:#000">${tag} style="display:block;width:${w}px;height:${h}px;object-fit:fill;filter:${filter || 'none'}">
 <script>
