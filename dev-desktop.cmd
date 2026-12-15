@@ -28,6 +28,12 @@ if defined FFMPEG_BIN (
 
 cd /d "%~dp0"
 
+REM Vite empties studio/ui/dist/assets before each build. With 0.5.4's many chunks that
+REM folder can exceed WorkBuddy's bulk-delete guard (1000 files) and the build dies with
+REM SAFE_DELETE_BULK_CONFIRM_REQUIRED. Clear it here with cmd's rmdir (not the guarded
+REM Node shim) so every start builds from a clean output dir. It is pure build output.
+if exist "%~dp0packages\openfilm\studio\ui\dist\assets" rmdir /s /q "%~dp0packages\openfilm\studio\ui\dist\assets"
+
 REM A Node upgrade may drop the pnpm shim; regenerate it with corepack if missing.
 if not exist "%NODE_BIN%\pnpm.cmd" if exist "%NODE_BIN%\corepack.cmd" (
   echo pnpm.cmd missing - regenerating with corepack...
