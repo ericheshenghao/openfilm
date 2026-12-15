@@ -29,6 +29,8 @@ import { LargeDialog, LargeDialogGroup, LargeDialogPage, LargeDialogPlace, Large
  * from its toolbar at the top bar's right (components/settings/PluginSettings), never mixed in here.
  */
 export type SettingsSection = 'general' | 'agents' | 'models' | 'developer';
+/** Where Settings opens: a section, or General's Storage page (the desktop sidebar's storage card). */
+export type SettingsPlace = SettingsSection | 'storage';
 type OwnSection = SettingsSection;
 
 /* the nav, in groups: OpenFilm's own, then help (Agents only inside an app with a chat: lib/host.ts `agents`;
@@ -65,8 +67,8 @@ const SECTION_WORDS: Record<OwnSection, string | string[]> = {
 export interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
-  /** Where it opens (General when not given). */
-  section?: SettingsSection;
+  /** Where it opens (General when not given; `storage`: General's Storage page). */
+  section?: SettingsPlace;
 }
 
 /** Opens on General each time, or on the section asked for. */
@@ -83,7 +85,9 @@ export function SettingsModal({ open, onClose, section: opening }: SettingsModal
   const [query, setQuery] = React.useState('');
   const search = React.useRef<HTMLInputElement>(null);
 
-  React.useEffect(() => { if (open) { setSectionNow(opening ?? 'general'); setSubNow(null); setArea(null); setQuery(''); } }, [open, opening]);
+  React.useEffect(() => {
+    if (open) { setSectionNow(opening === 'storage' ? 'general' : opening ?? 'general'); setSubNow(opening === 'storage' ? 'storage' : null); setArea(null); setQuery(''); }
+  }, [open, opening]);
 
   const nameOf = (id: SettingsSection) => t(`settings.sections.${id}`);
 
@@ -224,12 +228,19 @@ function WindowGroup() {
 function NotificationsGroup() {
   const t = useT();
   const notifications = studioHost?.notifications;
+  const exports = studioHost?.exportNotifications;
   const [on, setOn] = React.useState<boolean | null>(null);
   React.useEffect(() => {
     if (!notifications) return undefined;
     void notifications.get().then(setOn);
     return notifications.onChange(setOn);
   }, [notifications]);
+  const [exportOn, setExportOn] = React.useState<boolean | null>(null);
+  React.useEffect(() => {
+    if (!exports) return undefined;
+    void exports.get().then(setExportOn);
+    return exports.onChange(setExportOn);
+  }, [exports]);
   return (
     <SettingsGroup title={t('settings.notifications.group')}>
       <SettingsItem
@@ -238,6 +249,8 @@ function NotificationsGroup() {
         /* drawn once the app has said whether they are on: no switch slid on each time the page opens */
         control={on === null ? null : <SettingsSwitch checked={on} label={t('settings.notifications.turns')} onChange={(next) => { setOn(next); void notifications?.set(next); }} />}
       />
+      {exports && <SettingsItem title={t('settings.notifications.exports')} description={t('settings.notifications.exportsHint')}
+        control={exportOn === null ? null : <SettingsSwitch checked={exportOn} label={t('settings.notifications.exports')} onChange={(next) => { setExportOn(next); void exports.set(next); }} />} />}
     </SettingsGroup>
   );
 }

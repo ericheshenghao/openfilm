@@ -42,6 +42,22 @@ test('updates target the exact native path, npm prefix, or owning app, including
   assert.equal(agentUpdatePlan({ id: 'claude', path: '/opt/homebrew/Caskroom/claude-code/2.1/bin/claude' }, native).command, 'brew upgrade --cask claude-code');
   assert.equal(agentUpdatePlan({ id: 'codex', path: '/Applications/Codex.app/Contents/Resources/codex' }, native).kind, 'link');
   assert.equal(agentUpdatePlan({ id: 'claude', path: '/Users/me/Library/Application Support/Claude/claude-code/2/bin/claude' }, native).managed, true);
+  assert.deepEqual(agentUpdatePlan({ id: 'codex', path: 'C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\9e1da79431da526b\\codex.exe' }, { ...native, win: true }), { kind: 'link', url: 'https://chatgpt.com/download/', managed: true });
+  assert.deepEqual(agentUpdatePlan({ id: 'codex', path: 'C:\\Users\\me\\AppData\\Local\\OpenAI\\Codex\\bin\\codex.exe' }, { ...native, win: true }), { kind: 'link', url: 'https://chatgpt.com/download/', managed: true });
+  assert.equal(agentUpdatePlan({ id: 'codex', path: 'C:\\Tools\\codex.exe' }, { ...native, win: true }).command, "& 'C:\\Tools\\codex.exe' update");
+  const winNpmCodex = 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.js';
+  assert.equal(agentUpdatePlan({ id: 'codex', path: winNpmCodex }, { ...native, win: true, read: p => p.endsWith('\\@openai\\codex\\package.json') ? '{"name":"@openai/codex"}' : (() => { throw 0; })() }).command,
+    "npm install -g --prefix 'C:\\Users\\me\\AppData\\Roaming\\npm' @openai/codex@latest");
+  assert.equal(agentUpdatePlan({ id: 'codex', path: '/opt/openai/codex/bin/codex' }, native).command, "'/opt/openai/codex/bin/codex' update");
+  assert.equal(agentUpdatePlan({ id: 'claude', path: 'C:\\OpenAI\\Codex\\bin\\claude.exe' }, { ...native, win: true }).command, "& 'C:\\OpenAI\\Codex\\bin\\claude.exe' update");
+  const opencodeManaged = agentUpdatePlan({ id: 'opencode', path: 'C:\\Users\\me\\AppData\\Roaming\\ai.opencode.desktop\\cli\\1.2.3\\opencode-cli.exe' }, { ...native, win: true });
+  assert.equal(opencodeManaged.kind, 'link');
+  assert.equal(opencodeManaged.managed, true);
+  for (const dir of ['cli', 'runtime']) {
+    const copilotManaged = agentUpdatePlan({ id: 'copilot', path: `C:\\Users\\me\\AppData\\Local\\github-copilot-sdk\\${dir}\\1.0.0\\copilot.exe` }, { ...native, win: true });
+    assert.equal(copilotManaged.kind, 'link');
+    assert.equal(copilotManaged.managed, true);
+  }
   const v2 = '/usr/local/lib/node_modules/@opencode/cli/bin/opencode';
   assert.match(agentUpdatePlan({ id: 'opencode', path: v2 }, { ...native, read: p => p.endsWith('/@opencode/cli/package.json') ? '{"name":"@opencode/cli"}' : (() => { throw 0; })() }).command, /@opencode\/cli@latest$/);
   const v1 = '/usr/local/lib/node_modules/opencode-ai/bin/opencode';
@@ -282,6 +298,21 @@ test('Antigravity updates with its own agy update, never its installer, which le
   assert.equal(agentUpdatePlan({ id: 'antigravity', path: '/Users/me/.local/bin/agy' }, native).command, "'/Users/me/.local/bin/agy' update");
   assert.equal(agentUpdatePlan({ id: 'antigravity', path: 'C:\\Users\\you\\AppData\\Local\\agy\\bin\\agy.exe' }, { ...native, win: true }).command,
     "& 'C:\\Users\\you\\AppData\\Local\\agy\\bin\\agy.exe' update");
+});
+
+test("Doubao updates with its own doubao update (npm's shim on Windows), and npm's registry says its latest version", async () => {
+  /* an npm install on a Mac: the PATH's link to the package's script, which takes `update` itself */
+  const real = '/opt/homebrew/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs';
+  const read = (p) => { if (p.endsWith('/@bytedance/doubao-cli/package.json')) return JSON.stringify({ name: '@bytedance/doubao-cli' }); throw new Error('absent'); };
+  assert.equal(agentUpdatePlan({ id: 'doubao', path: '/opt/homebrew/bin/doubao' }, { ...native, realpath: () => real, read }).command, "'/opt/homebrew/bin/doubao' update");
+  /* Windows: the found program is the script npm's doubao.cmd runs, which PowerShell would open as a document */
+  const script = 'C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\@bytedance\\doubao-cli\\scripts\\run.cjs';
+  assert.equal(agentUpdatePlan({ id: 'doubao', path: script }, { ...native, win: true }).command, "& 'C:\\Users\\you\\AppData\\Roaming\\npm\\doubao.cmd' update");
+  assert.equal(UPDATE_PACKAGES.doubao, '@bytedance/doubao-cli');
+  let asked;
+  const latest = await latestAgentVersion('doubao', { fetch: async (url) => { asked = url; return json({ latest: '2.40.2' }); } });
+  assert.equal(asked, 'https://registry.npmjs.org/-/package/%40bytedance%2Fdoubao-cli/dist-tags');
+  assert.equal(latest, '2.40.2');
 });
 
 test('terminal completion records an exit code when the wrapper is terminated', async t => {

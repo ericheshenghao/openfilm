@@ -23,7 +23,7 @@
  * changes there. Each timeline says which it holds (`nests`), so none is put in one it holds, at any depth.
  */
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { isProjectFolder } from 'openfilm/kernel/project-folder';
 import { writeAtomic } from 'openfilm/kernel/server/atomic';
@@ -153,23 +153,35 @@ const nestsOf = async (root, folder) => nestedTimelines(await readFile(join(root
 /** The folders under timelines/ that hold a film, as `timelines/<name>`. @param {string} root */
 async function timelineFolders(root) {
   const entries = await readdir(join(root, TIMELINES), { withFileTypes: true }).catch(() => []);
-  return entries.filter((e) => e.isDirectory() && !e.name.startsWith('.') && existsSync(join(root, TIMELINES, e.name, FILM_FILE))).map((e) => `${TIMELINES}/${e.name}`);
+  const folders = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const folder = `${TIMELINES}/${entry.name}`;
+    if (await access(join(root, folder, FILM_FILE)).then(() => true, () => false)) folders.push(folder);
+  }
+  return folders;
 }
 
 /**
  * The project's timelines in the order kept (the main one first unless it was moved; one made outside the editor, an
  * agent's, after them by name). `mainName`: what the main one is called when it was never named.
- * @param {string} root @param {string} [mainName] @returns {Promise<Timeline[]>}
+ * Their folder and name suffice for export selection. Reading a film's nested clips belongs to the editor view.
+ * @param {string} root @param {string} [mainName] @returns {Promise<Omit<Timeline, 'nests'>[]>}
  */
-export async function listTimelines(root, mainName = '') {
+export async function timelineEntries(root, mainName = '') {
   const index = await readIndex(root);
   const folders = await timelineFolders(root);
   const kept = index.order.filter((f) => f === '' || folders.includes(f));
   if (!kept.includes('')) kept.unshift('');
   const rest = folders.filter((f) => !kept.includes(f)).sort((a, b) => (index.names[a] ?? a).localeCompare(index.names[b] ?? b, undefined, { numeric: true }));
-  const all = [...kept, ...rest].map((folder) => (folder === ''
+  return [...kept, ...rest].map((folder) => (folder === ''
     ? { folder: '', name: index.main ?? mainName, main: true }
     : { folder, name: index.names[folder] ?? folder.slice(TIMELINES.length + 1), main: false }));
+}
+
+/** Each timeline and the films it uses as nested clips. @param {string} root @param {string} [mainName] @returns {Promise<Timeline[]>} */
+export async function listTimelines(root, mainName = '') {
+  const all = await timelineEntries(root, mainName);
   return Promise.all(all.map(async (t) => ({ ...t, nests: await nestsOf(root, t.folder) })));
 }
 
@@ -180,13 +192,17 @@ async function knownFolder(root, folder) {
   return f;
 }
 
-/** Studio's state of the film in `from` given to the one in `to` (folders of the project, '' its own). @param {string} root @param {string} from @param {string} to */
+/**
+ * Studio's state of the film in `from` given to the one in `to` (folders of the project, '' its own). Written through
+ * the kernel (writeAtomic), as every write here: Studio's journal knows it as the person's, not an agent's turn running
+ * meanwhile. @param {string} root @param {string} from @param {string} to
+ */
 async function copyOwnState(root, from, to) {
   for (const file of OWN_STATE) {
     const source = join(root, from, file);
     if (!existsSync(source)) continue;
     await mkdir(join(root, to, '.openfilm'), { recursive: true });
-    await copyFile(source, join(root, to, file));
+    await writeAtomic(join(root, to, file), await readFile(source));
   }
 }
 
@@ -213,7 +229,10 @@ export async function createTimeline(root, { name, from = null }) {
     text = movedFilmText(await readFile(join(root, source, FILM_FILE), 'utf8'), source, folder);
   }
   await mkdir(join(root, folder), { recursive: true });
-  await writeFile(join(root, folder, FILM_FILE), text, { flag: 'wx' });
+  /* through the kernel, so Studio's journal knows it as the person's: a plain write while an agent's turn ran was taken
+     for that turn's, and the new timeline's tab showed it writing there (River, 2026-12-08) */
+  if (existsSync(join(root, folder, FILM_FILE))) throw new TimelineError('that timeline is there already', 409);
+  await writeAtomic(join(root, folder, FILM_FILE), text);
   if (source !== null) await copyOwnState(root, source, folder);
   const index = await readIndex(root);
   index.names[folder] = named;

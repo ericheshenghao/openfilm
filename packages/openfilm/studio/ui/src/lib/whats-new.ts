@@ -3,7 +3,7 @@
  * all does not compile), grouped as new, improved and fixed. Only this release's: the dialog tells what the version now
  * running brings, and the changelog on GitHub keeps every release's.
  *
- * Written when a release is made (the "Version packages" pull request), in place of the release before's: the
+ * Written when a release is made (the release pull request), in place of the release before's: the
  * changesets say everything that changed, for the changelog; these say every change a person would notice, in their
  * words, one line each (at most 24). A version without them fails the tests (whats-new.test.ts), so that pull request
  * cannot be merged until they are written.
@@ -18,497 +18,497 @@ export interface ReleaseNote { kind: NoteKind; text: string }
 export interface ReleaseNotes { version: string; date: string; notes: Record<Language, ReleaseNote[]> }
 
 export const RELEASE: ReleaseNotes = {
-  "version": "0.5.4",
-  "date": "2026-12-07",
+  "version": "0.5.7",
+  "date": "2026-12-14",
   "notes": {
     "en": [
       {
         "kind": "new",
-        "text": "Several conversations can change one project at once while you edit it: undoing a conversation's turn takes back only what it wrote and keeps your changes and the other conversations'."
+        "text": "Export the selected clips of a timeline as separate files with Export source clips: MP4 for video and WAV for audio, each cut at its source in and out points."
       },
       {
         "kind": "new",
-        "text": "Change the timeline while an agent works and it is told what you changed and fits its work around it; your edit lands only on what you saw."
+        "text": "Close the timelines to the left or right of a tab, or all the others, and reopen a closed timeline from the + menu."
       },
       {
         "kind": "new",
-        "text": "A message you send while a task runs waits its turn instead of stopping it; Stop and send sends it at once."
-      },
-      {
-        "kind": "new",
-        "text": "The timeline tabs show which agent works on which timeline, and the chat says which timeline your message changes."
-      },
-      {
-        "kind": "new",
-        "text": "Open an editor in a window of its own: right-click its tab and choose Open in New Window, or drag the tab out of the window."
-      },
-      {
-        "kind": "new",
-        "text": "Titles, motion graphics, the Library's animations and compound clips have a speed, as videos and sounds do."
-      },
-      {
-        "kind": "new",
-        "text": "Add to my presets: right-click words, a caption or clips on the timeline to keep them in My presets."
-      },
-      {
-        "kind": "new",
-        "text": "Export › Editing project takes every timeline of a project, or the ones you tick, in one export, and can make an OpenTimelineIO (.otio) project."
-      },
-      {
-        "kind": "new",
-        "text": "Community films play as on video sites: a billboard of picks, collections that play in order, captions you can turn off, and play counts."
-      },
-      {
-        "kind": "new",
-        "text": "Community posts read as a timeline, For you and Following, and Reply answers a post where it is."
-      },
-      {
-        "kind": "new",
-        "text": "Publishing runs in the background: keep working while the card at the bottom left shows how far it has got, and cancel it there."
-      },
-      {
-        "kind": "new",
-        "text": "Every service in Settings › Services can be set to None."
-      },
-      {
-        "kind": "new",
-        "text": "Settings › General › Storage lists what each area holds, to show, clear, restore or delete, and cleans old cache and the recycle bin by itself unless you turn that off."
-      },
-      {
-        "kind": "new",
-        "text": "Connect Blender and DaVinci Resolve Studio on your computer, 23 services such as Figma, GitHub, Linear and Zapier, or any MCP server by its address, and every agent can work with them."
+        "text": "A skill you ask the agent to make goes in your own skills, so every project has it. A project’s skill can join them with Move to your skills on its page."
       },
       {
         "kind": "improved",
-        "text": "OpenFilm's own agent starts lighter, takes fewer steps, answers in your language from its first line, and stops once what you asked for works."
+        "text": "Hold Alt (Option on a Mac) and turn the mouse wheel to zoom the timeline, or hold Shift to scroll it sideways. This replaces the Scroll timeline horizontally setting."
       },
       {
         "kind": "improved",
-        "text": "The Export window is redesigned around the picture, with a strip of the film to choose the part."
+        "text": "Splitting a caption with Enter keeps its word art on both parts, and Backspace at the start of a caption joins it to the one before."
       },
       {
         "kind": "improved",
-        "text": "剪映 and CapCut drafts export much faster, and so do moving pictures and AV1 or VP9 footage."
+        "text": "On Windows and Linux, closing OpenFilm during an export keeps its finished parts, and the next export with the same settings continues from them."
       },
       {
         "kind": "improved",
-        "text": "The Community opens at once and keeps up as it changes."
+        "text": "On Windows, exports use NVIDIA, Intel or AMD hardware encoding when they can, and move on to another encoder when one is busy."
       },
       {
         "kind": "improved",
-        "text": "The Browser is now got from its page in the Community (Community › Plugins), and a new tab shows your bookmarks."
+        "text": "On Windows, exports stay within your computer’s memory. They don’t start when memory is critically low, and stop with a message if it runs out."
       },
       {
         "kind": "improved",
-        "text": "Cut's layout is kept for each conversation and each timeline, and custom layouts are back in the Layout menu."
+        "text": "Video exports encoded on the processor finish sooner. Their files are slightly larger."
       },
       {
         "kind": "improved",
-        "text": "Cut's keyframes work as in a mainstream editor: ‹ ◇ › beside each property sets one at the playhead, and on the timeline you drag them or right-click one for its curve."
+        "text": "On Mac and Windows, exports of films longer than a minute reuse repeated shots."
+      },
+      {
+        "kind": "improved",
+        "text": "In the Mac app, High quality MP4 exports have 256 kb/s audio instead of 192 kb/s."
+      },
+      {
+        "kind": "improved",
+        "text": "HEIC photos keep their orientation in exports, including mirrored ones, and become PNG files in editing projects."
+      },
+      {
+        "kind": "improved",
+        "text": "An export you start while OpenFilm is still getting ready waits for it instead of failing."
+      },
+      {
+        "kind": "improved",
+        "text": "Community opens on Featured, and its home page shows up to 10 featured films followed by the newest."
+      },
+      {
+        "kind": "improved",
+        "text": "A Community film’s new cover appears on its card and page right away. Publishing waits for a cover that is still rendering."
+      },
+      {
+        "kind": "improved",
+        "text": "In the Mac app, CapCut draft exports tell you which drafts folder they use and how to change it."
+      },
+      {
+        "kind": "improved",
+        "text": "Manage skills in the chat’s / list, and Review and allow on a project’s skills notice, open your own skills in the Library."
       },
       {
         "kind": "fixed",
-        "text": "A Windows update can no longer leave OpenFilm uninstalled, and closing the window on Windows asks whether to keep it running or quit."
+        "text": "The viewer no longer gets stuck on its loading screen for clips with a LUT."
       },
       {
         "kind": "fixed",
-        "text": "A film that plays another of its timelines as a clip, and phone screen recordings, export again."
+        "text": "If a conversation stays blank after you switch to it, OpenFilm draws it again or reloads it."
       },
       {
         "kind": "fixed",
-        "text": "A filter from the Community goes onto the timeline again, and markers added in another workbench show at once."
+        "text": "If a clip runs past the end of its file, the export names the clip and the file to fix."
+      },
+      {
+        "kind": "fixed",
+        "text": "Editing project and draft exports no longer overwrite files whose names differ only in capitalization."
+      },
+      {
+        "kind": "fixed",
+        "text": "Fractional and slowed clips are timed correctly in Final Cut Pro projects, and Blender and Kdenlive projects link their audio more reliably."
+      },
+      {
+        "kind": "fixed",
+        "text": "On Windows, a damaged video file stops the export with an error instead of leaving a frozen frame in it."
+      },
+      {
+        "kind": "fixed",
+        "text": "Finding an ElevenLabs voice from a long description no longer fails with too many search terms."
       }
     ],
     "zh-CN": [
       {
         "kind": "new",
-        "text": "多个对话可以同时修改同一个项目，你也可以同时在 Studio 里编辑：撤销某个对话的一轮，只撤回它写的内容，你和其他对话的修改都会保留。"
+        "text": "选中时间线上的片段，用「导出素材片段」把它们分别导出为文件：视频是 MP4，音频是 WAV，每段按源素材的入点和出点截取。"
       },
       {
         "kind": "new",
-        "text": "agent 工作时你改了时间线，它会知道你改了什么，并接着你的修改继续做；你的修改只会落在你看到的版本上。"
+        "text": "可以一次关闭左侧、右侧或其它时间线，关掉的时间线可以在「+」菜单里重新打开。"
       },
       {
         "kind": "new",
-        "text": "任务运行时发出的消息会排队，等任务做完再发，不再打断它；点「停止并发送」可以立刻发出。"
-      },
-      {
-        "kind": "new",
-        "text": "时间线标签页上能看到哪个 agent 在改哪条时间线，聊天框也会说明这条消息改的是哪条时间线。"
-      },
-      {
-        "kind": "new",
-        "text": "编辑器可以在独立窗口中打开：右键标签页选「在新窗口中打开」，或把标签页拖出窗口。"
-      },
-      {
-        "kind": "new",
-        "text": "标题、动态图形、资源库动画和复合片段也能调速了，和视频、音频一样。"
-      },
-      {
-        "kind": "new",
-        "text": "添加到我的预设：在时间线上右键文字、字幕或片段，就能存进「我的预设」。"
-      },
-      {
-        "kind": "new",
-        "text": "导出 › 剪辑工程可以一次导出项目的全部时间线或勾选的几条，还能导出 OpenTimelineIO（.otio）工程。"
-      },
-      {
-        "kind": "new",
-        "text": "社区影片像视频网站一样观看：精选大屏、按顺序播放的合集、可以关闭的字幕，还有播放次数。"
-      },
-      {
-        "kind": "new",
-        "text": "社区帖子以时间线呈现，分「推荐」和「关注」，回复直接在原处进行。"
-      },
-      {
-        "kind": "new",
-        "text": "发布在后台进行：可以继续做别的，进度显示在左下角的卡片上，也能在那里取消。"
-      },
-      {
-        "kind": "new",
-        "text": "设置 › 服务里的每一项服务都可以设为「无」。"
-      },
-      {
-        "kind": "new",
-        "text": "设置 › 通用 › 存储会列出每个区域里有什么，可以查看、清理、恢复或删除；旧缓存和回收站会自动清理，也可以关掉。"
-      },
-      {
-        "kind": "new",
-        "text": "可连接本机的 Blender 和 DaVinci Resolve Studio、Figma、GitHub、Linear、Zapier 等 23 项服务，或按地址添加任意 MCP 服务器，所有 agent 都能使用。"
+        "text": "让智能体做的技能会存进你自己的技能，每个项目都能用。项目里的技能也可以在它的页面上用「移到我的技能」移过去。"
       },
       {
         "kind": "improved",
-        "text": "OpenFilm 自带的 agent 启动更轻、步骤更少，从第一句起就用你的语言回复，做好你要的就停下。"
+        "text": "按住 Alt（Mac 上是 Option）滚动鼠标滚轮可以缩放时间轴，按住 Shift 则横向滚动。原来的「横向滚动时间轴」设置已移除。"
       },
       {
         "kind": "improved",
-        "text": "导出窗口围绕画面重新设计，用下方的影片条选择要导出的部分。"
+        "text": "用 Enter 拆分字幕时两段都保留花字，在字幕开头按 Backspace 会和上一条合并。"
       },
       {
         "kind": "improved",
-        "text": "剪映和 CapCut 草稿导出快了很多，带动画的画面和 AV1、VP9 素材也导出得更快。"
+        "text": "在 Windows 和 Linux 上，导出途中关闭 OpenFilm 也会保留已完成的部分，下次用同样的设置导出时接着用。"
       },
       {
         "kind": "improved",
-        "text": "社区打开即显示，内容有变化时实时更新。"
+        "text": "在 Windows 上，导出会尽量使用 NVIDIA、Intel 或 AMD 的硬件编码，一个编码器忙时自动换另一个。"
       },
       {
         "kind": "improved",
-        "text": "浏览器改为在社区的插件页获取（社区 › 插件），新标签页会显示你的书签。"
+        "text": "在 Windows 上，导出会控制内存占用：内存严重不足时不会开始，中途内存耗尽会停下并提示。"
       },
       {
         "kind": "improved",
-        "text": "剪辑布局按每个对话、每条时间线分别保存，自定义布局也回到了布局菜单里。"
+        "text": "用处理器编码的视频导出更快了，文件会稍大一些。"
       },
       {
         "kind": "improved",
-        "text": "Cut 的关键帧与主流剪辑软件一致：属性旁的 ‹ ◇ › 在播放头处打关键帧，时间线上可拖动关键帧，右键设置缓入、缓出等曲线。"
+        "text": "在 Mac 和 Windows 上，导出一分钟以上的影片时会复用重复的镜头。"
+      },
+      {
+        "kind": "improved",
+        "text": "在 Mac 应用里，「高」画质 MP4 导出的音频从 192 kb/s 提高到 256 kb/s。"
+      },
+      {
+        "kind": "improved",
+        "text": "导出时 HEIC 照片保留拍摄方向，镜像的也一样；导出剪辑工程时会转成 PNG。"
+      },
+      {
+        "kind": "improved",
+        "text": "OpenFilm 还在准备时就开始的导出，会等它准备好，不会直接失败。"
+      },
+      {
+        "kind": "improved",
+        "text": "社区默认显示「精选」，首页最多展示 10 部精选影片，后面接着最新影片。"
+      },
+      {
+        "kind": "improved",
+        "text": "社区影片换了封面后，卡片和影片页马上显示新封面。封面还在生成时，发布会等它完成。"
+      },
+      {
+        "kind": "improved",
+        "text": "在 Mac 应用里导出 CapCut 草稿时，会提示草稿存到哪个文件夹，以及怎么更改。"
+      },
+      {
+        "kind": "improved",
+        "text": "聊天 / 列表里的「管理技能」和项目技能提示里的「查看并允许」，都会打开资源库里你自己的技能。"
       },
       {
         "kind": "fixed",
-        "text": "Windows 更新不会再把 OpenFilm 卸载掉；在 Windows 上关闭窗口时会询问是保持运行还是退出。"
+        "text": "带 LUT 的片段不会再让播放器卡在加载画面。"
       },
       {
         "kind": "fixed",
-        "text": "把另一条时间线当作片段的影片和手机录屏，都能正常导出了。"
+        "text": "切换对话后画面一直空白时，OpenFilm 会重新绘制，必要时重新加载。"
       },
       {
         "kind": "fixed",
-        "text": "社区里的滤镜又能加到时间线上了，其他工作台添加的标记也会立刻显示。"
+        "text": "片段超出源文件末尾时，导出会指出需要调整的片段和文件。"
+      },
+      {
+        "kind": "fixed",
+        "text": "导出剪辑工程和草稿时，不会再覆盖只有大小写不同的文件。"
+      },
+      {
+        "kind": "fixed",
+        "text": "Final Cut Pro 工程里帧数带小数和变速的片段计时正确，Blender 和 Kdenlive 工程的声音链接更可靠。"
+      },
+      {
+        "kind": "fixed",
+        "text": "在 Windows 上，视频文件损坏时，导出会停下并报错，不会留下卡住的画面。"
+      },
+      {
+        "kind": "fixed",
+        "text": "用较长的描述找 ElevenLabs 声音时，不会再因为搜索词太多而失败。"
       }
     ],
     "ja": [
       {
         "kind": "new",
-        "text": "複数の会話で1つのプロジェクトを同時に変更でき、その間も Studio で編集できます。会話のターンを取り消すと、その会話が書いた内容だけが戻り、あなたや他の会話の変更は残ります。"
+        "text": "タイムラインで選んだクリップを「素材クリップを書き出す」で個別のファイルにできます。映像は MP4、音声は WAV で、素材のイン点とアウト点で切り出します。"
       },
       {
         "kind": "new",
-        "text": "エージェントの作業中にタイムラインを変更すると、何を変えたかがエージェントに伝わり、それに合わせて作業を続けます。あなたの編集は、見ていた内容にだけ反映されます。"
+        "text": "左側・右側・他のタイムラインをまとめて閉じられます。閉じたタイムラインは「+」メニューから開き直せます。"
       },
       {
         "kind": "new",
-        "text": "タスクの実行中に送ったメッセージは、タスクを止めずに順番を待ちます。「停止して送信」ですぐに送ることもできます。"
-      },
-      {
-        "kind": "new",
-        "text": "タイムラインのタブに、どのエージェントがどのタイムラインで作業しているかが表示され、チャットではメッセージがどのタイムラインを変えるかが示されます。"
-      },
-      {
-        "kind": "new",
-        "text": "エディタを専用のウインドウで開けます。タブを右クリックして「新しいウインドウで開く」を選ぶか、タブをウインドウの外へドラッグします。"
-      },
-      {
-        "kind": "new",
-        "text": "タイトル、モーショングラフィックス、ライブラリのアニメーション、複合クリップにも、動画や音声と同じように速度を設定できます。"
-      },
-      {
-        "kind": "new",
-        "text": "マイプリセットに追加：タイムライン上の文字、字幕、クリップを右クリックして「マイプリセット」に保存できます。"
-      },
-      {
-        "kind": "new",
-        "text": "書き出し › 編集プロジェクトで、プロジェクトのすべてのタイムライン、またはチェックしたものを一度に書き出せます。OpenTimelineIO（.otio）にも対応しました。"
-      },
-      {
-        "kind": "new",
-        "text": "コミュニティの作品を動画サイトのように観られます。ピックアップの大きな表示、順番に再生されるコレクション、オフにできる字幕、再生回数。"
-      },
-      {
-        "kind": "new",
-        "text": "コミュニティの投稿は「おすすめ」と「フォロー中」のタイムラインで読め、返信はその場でできます。"
-      },
-      {
-        "kind": "new",
-        "text": "公開はバックグラウンドで進みます。作業を続けながら左下のカードで進み具合を確認でき、そこから取り消すこともできます。"
-      },
-      {
-        "kind": "new",
-        "text": "設定 › サービスのどのサービスも「なし」にできます。"
-      },
-      {
-        "kind": "new",
-        "text": "設定 › 一般 › ストレージで各領域の中身を一覧し、表示、消去、復元、削除ができます。古いキャッシュとごみ箱は、オフにしない限り自動で片付きます。"
-      },
-      {
-        "kind": "new",
-        "text": "このコンピュータの Blender と DaVinci Resolve Studio、Figma・GitHub・Linear・Zapier など 23 のサービス、またはアドレスで任意の MCP サーバーを接続すると、すべてのエージェントが使えます。"
+        "text": "エージェントに頼んで作ったスキルは自分のスキルに入り、すべてのプロジェクトで使えます。プロジェクトのスキルも、そのページの「自分のスキルに移動」で移せます。"
       },
       {
         "kind": "improved",
-        "text": "OpenFilm 自身のエージェントは起動が軽く、手順が少なくなり、最初の一文からあなたの言語で答え、頼んだことができた時点で止まります。"
+        "text": "Alt（Mac では Option）を押しながらマウスホイールを回すとタイムラインを拡大・縮小し、Shift を押しながらだと横にスクロールします。「タイムラインを横にスクロール」の設定はなくなりました。"
       },
       {
         "kind": "improved",
-        "text": "書き出しウインドウを画面中心に作り直し、下の作品ストリップで書き出す範囲を選べるようにしました。"
+        "text": "Enter で字幕を分割しても両方にワードアートが残り、字幕の先頭で Backspace を押すと前の字幕とつながります。"
       },
       {
         "kind": "improved",
-        "text": "剪映と CapCut の下書きの書き出しが大幅に速くなり、動きのある画像や AV1・VP9 の映像も速く書き出せます。"
+        "text": "Windows と Linux でも、書き出し中に OpenFilm を閉じると完成した部分が残り、同じ設定での次の書き出しはそこから続きます。"
       },
       {
         "kind": "improved",
-        "text": "コミュニティはすぐに開き、変化があればその場で更新されます。"
+        "text": "Windows では、書き出しにできるだけ NVIDIA、Intel、AMD のハードウェアエンコードを使い、使用中のときは別のエンコーダーに切り替えます。"
       },
       {
         "kind": "improved",
-        "text": "ブラウザはコミュニティのプラグインページ（コミュニティ › プラグイン）から入手するようになり、新しいタブにはブックマークが表示されます。"
+        "text": "Windows では、書き出しがパソコンのメモリの範囲内で進みます。メモリが極端に少ないときは始まらず、途中で足りなくなるとメッセージを表示して止まります。"
       },
       {
         "kind": "improved",
-        "text": "Cut の配置は会話ごと、タイムラインごとに保存され、カスタム配置も配置メニューに戻りました。"
+        "text": "CPU でエンコードする動画の書き出しが速くなりました。ファイルは少し大きくなります。"
       },
       {
         "kind": "improved",
-        "text": "Cut のキーフレームが一般的な編集ソフトと同じ操作になりました。各プロパティの ‹ ◇ › で再生ヘッドにキーフレームを追加し、タイムラインでドラッグしたり、右クリックでイーズインなどのカーブを選べます。"
+        "text": "Mac と Windows では、1 分を超える映像の書き出しで、繰り返し使われるショットを再利用します。"
+      },
+      {
+        "kind": "improved",
+        "text": "Mac アプリでは、「高画質」の MP4 書き出しの音声が 192 kb/s から 256 kb/s になりました。"
+      },
+      {
+        "kind": "improved",
+        "text": "HEIC 写真は書き出しでも向きが保たれ、反転した写真も同様です。編集用プロジェクトでは PNG になります。"
+      },
+      {
+        "kind": "improved",
+        "text": "OpenFilm の準備中に始めた書き出しは、失敗せずに準備が整うのを待ちます。"
+      },
+      {
+        "kind": "improved",
+        "text": "コミュニティは「おすすめ」から表示され、ホームにはおすすめの映像を最大 10 本、その後に新着を並べます。"
+      },
+      {
+        "kind": "improved",
+        "text": "コミュニティの映像のカバーを変えると、カードと映像のページにすぐ反映されます。カバーの生成中は、公開がその完了を待ちます。"
+      },
+      {
+        "kind": "improved",
+        "text": "Mac アプリで CapCut の下書きを書き出すと、保存先の下書きフォルダーと変更方法が表示されます。"
+      },
+      {
+        "kind": "improved",
+        "text": "チャットの / リストの「スキルを管理」と、プロジェクトのスキルの通知にある「確認して許可」は、ライブラリの自分のスキルを開きます。"
       },
       {
         "kind": "fixed",
-        "text": "Windows の更新で OpenFilm がアンインストールされたままになることはなくなりました。Windows でウインドウを閉じると、動かし続けるか終了するかを尋ねます。"
+        "text": "LUT を使ったクリップで、ビューアが読み込み画面のまま止まらなくなりました。"
       },
       {
         "kind": "fixed",
-        "text": "別のタイムラインをクリップとして使う作品と、スマートフォンの画面収録を、再び書き出せるようになりました。"
+        "text": "チャットを切り替えた後に画面が空白のままなら、OpenFilm が再描画し、必要なら再読み込みします。"
       },
       {
         "kind": "fixed",
-        "text": "コミュニティのフィルターを再びタイムラインに追加でき、別のワークベンチで追加したマーカーもすぐに表示されます。"
+        "text": "クリップが素材の終わりを超えている場合、書き出しで直すべきクリップとファイルが示されます。"
+      },
+      {
+        "kind": "fixed",
+        "text": "編集用プロジェクトと下書きの書き出しで、大文字と小文字だけが違う名前のファイルを上書きしなくなりました。"
+      },
+      {
+        "kind": "fixed",
+        "text": "Final Cut Pro のプロジェクトで、端数のあるクリップや速度を変えたクリップのタイミングが正しくなり、Blender と Kdenlive のプロジェクトでは音声のリンクがより確実になりました。"
+      },
+      {
+        "kind": "fixed",
+        "text": "Windows では、壊れた動画ファイルがあると、止まったフレームを残さずにエラーで書き出しを止めます。"
+      },
+      {
+        "kind": "fixed",
+        "text": "長い説明から ElevenLabs の声を探しても、検索語が多すぎて失敗することはなくなりました。"
       }
     ],
     "ko": [
       {
         "kind": "new",
-        "text": "여러 대화가 한 프로젝트를 동시에 바꿀 수 있고, 그동안 Studio에서 직접 편집할 수도 있습니다. 대화의 한 턴을 취소하면 그 대화가 쓴 것만 되돌리고, 내 변경과 다른 대화의 변경은 그대로 둡니다."
+        "text": "타임라인에서 선택한 클립을 ‘소스 클립 내보내기’로 각각의 파일로 만들 수 있습니다. 영상은 MP4, 오디오는 WAV이며 소스의 시작점과 끝점에 맞춰 잘립니다."
       },
       {
         "kind": "new",
-        "text": "에이전트가 작업하는 동안 타임라인을 바꾸면, 무엇을 바꿨는지 에이전트에게 전달되고 그에 맞춰 작업을 이어갑니다. 내 편집은 내가 보던 내용에만 적용됩니다."
+        "text": "왼쪽이나 오른쪽 또는 다른 타임라인을 한 번에 닫을 수 있고, 닫은 타임라인은 + 메뉴에서 다시 열 수 있습니다."
       },
       {
         "kind": "new",
-        "text": "작업이 실행 중일 때 보낸 메시지는 작업을 멈추지 않고 차례를 기다립니다. '중지하고 보내기'로 바로 보낼 수도 있습니다."
-      },
-      {
-        "kind": "new",
-        "text": "타임라인 탭에 어떤 에이전트가 어떤 타임라인에서 작업 중인지 표시되고, 채팅은 메시지가 어느 타임라인을 바꾸는지 알려 줍니다."
-      },
-      {
-        "kind": "new",
-        "text": "편집기를 별도 창에서 열 수 있습니다. 탭을 오른쪽 클릭해 '새 창에서 열기'를 고르거나, 탭을 창 밖으로 끌어내세요."
-      },
-      {
-        "kind": "new",
-        "text": "제목, 모션 그래픽, 라이브러리 애니메이션, 복합 클립도 영상과 소리처럼 속도를 바꿀 수 있습니다."
-      },
-      {
-        "kind": "new",
-        "text": "내 프리셋에 추가: 타임라인의 글자, 자막, 클립을 오른쪽 클릭해 '내 프리셋'에 저장할 수 있습니다."
-      },
-      {
-        "kind": "new",
-        "text": "내보내기 › 편집 프로젝트로 프로젝트의 모든 타임라인이나 선택한 타임라인을 한 번에 내보낼 수 있고, OpenTimelineIO(.otio) 프로젝트도 만들 수 있습니다."
-      },
-      {
-        "kind": "new",
-        "text": "커뮤니티 작품을 동영상 사이트처럼 볼 수 있습니다: 추천작 대형 배너, 순서대로 재생되는 컬렉션, 끌 수 있는 자막, 재생 수."
-      },
-      {
-        "kind": "new",
-        "text": "커뮤니티 게시물은 '추천'과 '팔로잉' 타임라인으로 읽고, 답글은 그 자리에서 답니다."
-      },
-      {
-        "kind": "new",
-        "text": "게시는 백그라운드에서 진행됩니다. 다른 작업을 계속하는 동안 왼쪽 아래 카드에서 진행 상황을 보고, 거기서 취소할 수도 있습니다."
-      },
-      {
-        "kind": "new",
-        "text": "설정 › 서비스의 모든 서비스를 '없음'으로 둘 수 있습니다."
-      },
-      {
-        "kind": "new",
-        "text": "설정 › 일반 › 저장 공간에서 각 영역에 무엇이 있는지 보고, 표시·비우기·복원·삭제를 할 수 있습니다. 오래된 캐시와 휴지통은 끄지 않는 한 자동으로 정리됩니다."
-      },
-      {
-        "kind": "new",
-        "text": "이 컴퓨터의 Blender와 DaVinci Resolve Studio, Figma·GitHub·Linear·Zapier 등 23개 서비스, 또는 주소로 추가한 MCP 서버를 연결하면 모든 에이전트가 함께 쓸 수 있습니다."
+        "text": "에이전트에게 만들어 달라고 한 스킬은 내 스킬에 들어가 모든 프로젝트에서 쓸 수 있습니다. 프로젝트의 스킬도 해당 페이지의 ‘내 스킬로 이동’으로 옮길 수 있습니다."
       },
       {
         "kind": "improved",
-        "text": "OpenFilm 자체 에이전트는 더 가볍게 시작하고 단계가 줄었으며, 첫 문장부터 내 언어로 답하고 요청한 것이 되면 멈춥니다."
+        "text": "Alt(Mac에서는 Option)를 누른 채 마우스 휠을 돌리면 타임라인이 확대·축소되고, Shift를 누르면 가로로 스크롤됩니다. ‘타임라인 가로 스크롤’ 설정은 없어졌습니다."
       },
       {
         "kind": "improved",
-        "text": "내보내기 창을 화면 중심으로 다시 설계했고, 아래의 작품 스트립으로 내보낼 부분을 고릅니다."
+        "text": "Enter로 자막을 나눠도 두 부분 모두 워드아트가 유지되고, 자막 맨 앞에서 Backspace를 누르면 앞 자막과 합쳐집니다."
       },
       {
         "kind": "improved",
-        "text": "剪映(Jianying)과 CapCut 초안 내보내기가 훨씬 빨라졌고, 움직이는 이미지와 AV1·VP9 영상도 더 빨리 내보냅니다."
+        "text": "Windows와 Linux에서도 내보내는 중에 OpenFilm을 닫으면 완료된 부분이 남고, 같은 설정으로 다시 내보낼 때 이어서 사용합니다."
       },
       {
         "kind": "improved",
-        "text": "커뮤니티가 바로 열리고, 바뀌는 내용이 즉시 반영됩니다."
+        "text": "Windows에서는 가능하면 NVIDIA, Intel 또는 AMD 하드웨어 인코딩으로 내보내고, 사용 중인 인코더가 있으면 다른 인코더로 바꿉니다."
       },
       {
         "kind": "improved",
-        "text": "브라우저는 이제 커뮤니티의 플러그인 페이지(커뮤니티 › 플러그인)에서 받고, 새 탭에는 북마크가 표시됩니다."
+        "text": "Windows에서는 컴퓨터 메모리 한도 안에서 내보냅니다. 메모리가 크게 부족하면 시작하지 않고, 도중에 부족해지면 안내와 함께 멈춥니다."
       },
       {
         "kind": "improved",
-        "text": "Cut의 레이아웃은 대화마다, 타임라인마다 따로 저장되고, 사용자 레이아웃도 레이아웃 메뉴로 돌아왔습니다."
+        "text": "CPU로 인코딩하는 동영상 내보내기가 더 빨라졌습니다. 파일은 조금 더 커집니다."
       },
       {
         "kind": "improved",
-        "text": "Cut의 키프레임이 일반적인 편집 프로그램처럼 동작합니다. 각 속성 옆의 ‹ ◇ ›로 재생 헤드에 키프레임을 추가하고, 타임라인에서 끌어 옮기거나 오른쪽 클릭으로 이즈 인 등 커브를 고를 수 있습니다."
+        "text": "Mac과 Windows에서는 1분이 넘는 영상을 내보낼 때 반복되는 장면을 다시 사용합니다."
+      },
+      {
+        "kind": "improved",
+        "text": "Mac 앱에서 ‘높음’ 화질의 MP4로 내보내면 오디오가 192kb/s 대신 256kb/s로 저장됩니다."
+      },
+      {
+        "kind": "improved",
+        "text": "HEIC 사진은 내보낼 때도 방향이 유지되며 좌우 반전된 사진도 마찬가지입니다. 편집 프로젝트에서는 PNG로 바뀝니다."
+      },
+      {
+        "kind": "improved",
+        "text": "OpenFilm이 아직 준비 중일 때 시작한 내보내기는 실패하지 않고 준비가 끝날 때까지 기다립니다."
+      },
+      {
+        "kind": "improved",
+        "text": "커뮤니티가 ‘추천’으로 열리고, 홈에는 추천 영상을 최대 10개까지 보여 준 뒤 최신 영상을 보여 줍니다."
+      },
+      {
+        "kind": "improved",
+        "text": "커뮤니티 영상의 표지를 바꾸면 카드와 영상 페이지에 바로 반영됩니다. 표지를 아직 만드는 중이면 게시가 완료될 때까지 기다립니다."
+      },
+      {
+        "kind": "improved",
+        "text": "Mac 앱에서 CapCut 초안을 내보낼 때 어느 초안 폴더에 저장되는지와 바꾸는 방법을 알려 줍니다."
+      },
+      {
+        "kind": "improved",
+        "text": "채팅 / 목록의 ‘스킬 관리’와 프로젝트 스킬 알림의 ‘확인하고 허용’은 라이브러리의 내 스킬을 엽니다."
       },
       {
         "kind": "fixed",
-        "text": "Windows 업데이트 때문에 OpenFilm이 제거된 채 남는 일은 더 이상 없습니다. Windows에서 창을 닫으면 계속 실행할지 종료할지 묻습니다."
+        "text": "LUT를 적용한 클립 때문에 뷰어가 로딩 화면에서 멈추지 않습니다."
       },
       {
         "kind": "fixed",
-        "text": "다른 타임라인을 클립으로 쓰는 작품과 휴대폰 화면 녹화를 다시 내보낼 수 있습니다."
+        "text": "대화를 전환한 뒤 화면이 계속 비어 있으면 OpenFilm이 다시 그리거나 다시 불러옵니다."
       },
       {
         "kind": "fixed",
-        "text": "커뮤니티의 필터를 다시 타임라인에 넣을 수 있고, 다른 워크벤치에서 추가한 마커도 바로 보입니다."
+        "text": "클립이 원본 파일 끝을 넘으면 내보내기에서 고쳐야 할 클립과 파일을 알려 줍니다."
+      },
+      {
+        "kind": "fixed",
+        "text": "편집 프로젝트와 초안을 내보낼 때 대소문자만 다른 이름의 파일을 덮어쓰지 않습니다."
+      },
+      {
+        "kind": "fixed",
+        "text": "Final Cut Pro 프로젝트에서 소수 프레임이나 속도를 바꾼 클립의 타이밍이 정확해졌고, Blender와 Kdenlive 프로젝트의 오디오 연결이 더 안정적입니다."
+      },
+      {
+        "kind": "fixed",
+        "text": "Windows에서 손상된 동영상 파일이 있으면 멈춘 프레임을 남기지 않고 오류와 함께 내보내기를 중단합니다."
+      },
+      {
+        "kind": "fixed",
+        "text": "긴 설명으로 ElevenLabs 음성을 찾을 때 검색어가 너무 많아 실패하는 일이 없어졌습니다."
       }
     ],
     "es": [
       {
         "kind": "new",
-        "text": "Varias conversaciones pueden cambiar un mismo proyecto a la vez mientras lo editas: deshacer un turno de una conversación quita solo lo que ella escribió y conserva tus cambios y los de las demás."
+        "text": "Exporta los clips seleccionados de una línea de tiempo como archivos independientes con Exportar clips de origen: MP4 para el vídeo y WAV para el audio, cada uno según sus puntos de entrada y salida."
       },
       {
         "kind": "new",
-        "text": "Si cambias la línea de tiempo mientras un agente trabaja, se le dice qué cambiaste y ajusta su trabajo a ello; tu edición se aplica solo a lo que estabas viendo."
+        "text": "Cierra las líneas de tiempo de la izquierda, de la derecha o todas las demás, y reabre una línea de tiempo cerrada desde el menú +."
       },
       {
         "kind": "new",
-        "text": "Un mensaje enviado mientras una tarea se ejecuta espera su turno en vez de detenerla; Detener y enviar lo manda al momento."
-      },
-      {
-        "kind": "new",
-        "text": "Las pestañas de la línea de tiempo muestran qué agente trabaja en cada línea de tiempo, y el chat dice qué línea de tiempo cambia tu mensaje."
-      },
-      {
-        "kind": "new",
-        "text": "Abre un editor en una ventana propia: haz clic derecho en su pestaña y elige Abrir en una ventana nueva, o arrastra la pestaña fuera de la ventana."
-      },
-      {
-        "kind": "new",
-        "text": "Los títulos, los gráficos animados, las animaciones de la biblioteca y los clips compuestos tienen velocidad, como los vídeos y los sonidos."
-      },
-      {
-        "kind": "new",
-        "text": "Añadir a mis ajustes: haz clic derecho en textos, subtítulos o clips de la línea de tiempo para guardarlos en Mis ajustes."
-      },
-      {
-        "kind": "new",
-        "text": "Exportar › Proyecto de edición exporta de una vez todas las líneas de tiempo de un proyecto, o las que marques, y puede crear un proyecto OpenTimelineIO (.otio)."
-      },
-      {
-        "kind": "new",
-        "text": "Las películas de la comunidad se ven como en los sitios de vídeo: una cartelera de destacados, colecciones que se reproducen en orden, subtítulos que se pueden quitar y número de reproducciones."
-      },
-      {
-        "kind": "new",
-        "text": "Las publicaciones de la comunidad se leen como una cronología, Para ti y Siguiendo, y Responder contesta en el mismo sitio."
-      },
-      {
-        "kind": "new",
-        "text": "Publicar sigue en segundo plano: sigue trabajando mientras la tarjeta de abajo a la izquierda muestra el avance, y cancélalo desde ahí."
-      },
-      {
-        "kind": "new",
-        "text": "Cada servicio de Ajustes › Servicios se puede poner en Ninguno."
-      },
-      {
-        "kind": "new",
-        "text": "Ajustes › General › Almacenamiento muestra qué hay en cada zona para verlo, vaciarlo, restaurarlo o borrarlo, y limpia por sí solo la caché antigua y la papelera salvo que lo desactives."
-      },
-      {
-        "kind": "new",
-        "text": "Conecta Blender y DaVinci Resolve Studio de tu ordenador, 23 servicios como Figma, GitHub, Linear y Zapier, o cualquier servidor MCP por su dirección, y todos los agentes podrán usarlos."
+        "text": "Una habilidad que le pides al agente va a tus habilidades, así que la tienes en todos los proyectos. Una habilidad de un proyecto puede unirse a ellas con Mover a tus habilidades en su página."
       },
       {
         "kind": "improved",
-        "text": "El agente propio de OpenFilm arranca más ligero, da menos pasos, responde en tu idioma desde la primera frase y se detiene en cuanto lo que pediste funciona."
+        "text": "Mantén Alt (Opción en Mac) y gira la rueda del ratón para hacer zoom en la línea de tiempo, o mantén Mayús para desplazarla en horizontal. Sustituye al ajuste Desplazar la línea de tiempo horizontalmente."
       },
       {
         "kind": "improved",
-        "text": "La ventana Exportar se ha rediseñado en torno a la imagen, con una tira de la película para elegir la parte."
+        "text": "Al dividir un subtítulo con Intro, ambas partes conservan su texto artístico, y Retroceso al principio de un subtítulo lo une al anterior."
       },
       {
         "kind": "improved",
-        "text": "Los borradores de 剪映 (Jianying) y CapCut se exportan mucho más rápido, y también las imágenes en movimiento y el metraje AV1 o VP9."
+        "text": "En Windows y Linux, si cierras OpenFilm durante una exportación, se conservan las partes terminadas y la siguiente exportación con los mismos ajustes continúa desde ellas."
       },
       {
         "kind": "improved",
-        "text": "La comunidad se abre al instante y se mantiene al día a medida que cambia."
+        "text": "En Windows, las exportaciones usan la codificación por hardware de NVIDIA, Intel o AMD cuando pueden y cambian a otro codificador si uno está ocupado."
       },
       {
         "kind": "improved",
-        "text": "El Navegador se consigue ahora en su página de la comunidad (Comunidad › Plugins), y una pestaña nueva muestra tus marcadores."
+        "text": "En Windows, las exportaciones se ajustan a la memoria del equipo: no empiezan si queda muy poca y se detienen con un aviso si se agota."
       },
       {
         "kind": "improved",
-        "text": "La disposición de Cut se guarda para cada conversación y cada línea de tiempo, y los diseños personalizados vuelven al menú Disposición."
+        "text": "Las exportaciones de vídeo codificadas con el procesador terminan antes. Los archivos son algo más grandes."
       },
       {
         "kind": "improved",
-        "text": "Los fotogramas clave de Cut funcionan como en un editor habitual: ‹ ◇ › junto a cada propiedad pone uno en el cabezal, y en la línea de tiempo se arrastran o, con clic derecho, se elige su curva."
+        "text": "En Mac y Windows, al exportar películas de más de un minuto se reutilizan los planos repetidos."
+      },
+      {
+        "kind": "improved",
+        "text": "En la app para Mac, las exportaciones MP4 en calidad Alta llevan audio a 256 kb/s en lugar de 192 kb/s."
+      },
+      {
+        "kind": "improved",
+        "text": "Las fotos HEIC conservan su orientación al exportar, también las reflejadas, y se convierten en PNG en los proyectos de edición."
+      },
+      {
+        "kind": "improved",
+        "text": "Si empiezas una exportación mientras OpenFilm aún se está preparando, espera a que esté listo en lugar de fallar."
+      },
+      {
+        "kind": "improved",
+        "text": "La Comunidad se abre en Destacados y su página principal muestra hasta 10 películas destacadas, seguidas de las más recientes."
+      },
+      {
+        "kind": "improved",
+        "text": "La nueva portada de una película de la Comunidad aparece al momento en su tarjeta y en su página. La publicación espera si la portada aún se está generando."
+      },
+      {
+        "kind": "improved",
+        "text": "En la app para Mac, al exportar un borrador de CapCut se indica en qué carpeta de borradores se guarda y cómo cambiarla."
+      },
+      {
+        "kind": "improved",
+        "text": "Gestionar habilidades en la lista / del chat y Revisar y permitir en el aviso de habilidades de un proyecto abren tus habilidades en la biblioteca."
       },
       {
         "kind": "fixed",
-        "text": "Una actualización de Windows ya no puede dejar OpenFilm desinstalado, y al cerrar la ventana en Windows se pregunta si seguir en marcha o salir."
+        "text": "El visor ya no se queda en la pantalla de carga con los clips que tienen una LUT."
       },
       {
         "kind": "fixed",
-        "text": "Las películas que reproducen otra de sus líneas de tiempo como clip, y las grabaciones de pantalla del móvil, se exportan de nuevo."
+        "text": "Si una conversación se queda en blanco al cambiar a ella, OpenFilm la vuelve a dibujar o la recarga."
       },
       {
         "kind": "fixed",
-        "text": "Un filtro de la comunidad vuelve a entrar en la línea de tiempo, y los marcadores añadidos en otro espacio de trabajo aparecen al momento."
+        "text": "Si un clip se extiende más allá del final de su archivo, la exportación indica qué clip y qué archivo corregir."
+      },
+      {
+        "kind": "fixed",
+        "text": "Las exportaciones a proyectos de edición y borradores ya no sobrescriben archivos cuyos nombres solo se diferencian en mayúsculas y minúsculas."
+      },
+      {
+        "kind": "fixed",
+        "text": "Los clips con fotogramas fraccionarios o velocidad cambiada se sincronizan correctamente en los proyectos de Final Cut Pro, y los proyectos de Blender y Kdenlive enlazan el audio de forma más fiable."
+      },
+      {
+        "kind": "fixed",
+        "text": "En Windows, un archivo de vídeo dañado detiene la exportación con un error en lugar de dejar un fotograma congelado."
+      },
+      {
+        "kind": "fixed",
+        "text": "Buscar una voz de ElevenLabs con una descripción larga ya no falla por tener demasiados términos de búsqueda."
       }
     ]
   }

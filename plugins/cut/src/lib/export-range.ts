@@ -15,6 +15,19 @@ export function readExportRanges(parts: readonly ExportRangeDraft[], totalMs: nu
   return ranges;
 }
 
+/** One warning per source, limited to the selected intervals. Timeline blocks use milliseconds. */
+export interface MissingMediaClip { src: string; startMs: number; endMs: number; skipAudio: boolean }
+export function missingExportMedia(blocks: readonly MissingMediaClip[], ranges: readonly (readonly [number, number])[] | null) {
+  const files = new Set<string>();
+  let audioOnly = true;
+  for (const block of blocks) {
+    if (ranges && (block.endMs <= block.startMs || !ranges.some(([from, to]) => from < block.endMs / 1000 && to > block.startMs / 1000))) continue;
+    files.add(block.src);
+    if (!block.skipAudio) audioOnly = false;
+  }
+  return { files: [...files], audioOnly: audioOnly && files.size > 0 };
+}
+
 /** Each destination gets either one job per stretch or one job with an ordered selection. */
 export function applyRangeDelivery(jobs: readonly ExportRequest[], ranges: [number, number][], delivery: RangeDelivery): ExportRequest[] {
   if (delivery === 'merged' && ranges.length > 1) return jobs.map((job) => ({ ...job, ranges }));

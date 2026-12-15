@@ -12,12 +12,12 @@ import { outerProject, projectAround } from 'openfilm/kernel/project-folder';
 import { Bus, RATE, clipChain } from 'openfilm/kernel/sound-engine';
 import { renderSound } from 'openfilm/kernel/sound-render';
 import {
-  outDir, shown, fmt, hash, kill, ffmpeg, write, checkSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
+  outDir, shown, fmt, hash, kill, renameWithRetry, ffmpeg, write, checkSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
 } from 'openfilm/kernel/media-tools';
 
 /* the kernel's media tools (media-tools.mjs), as the film's code imports them from here */
 export {
-  outDir, shown, fmt, hash, kill, ffmpeg, write, checkSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
+  outDir, shown, fmt, hash, kill, renameWithRetry, ffmpeg, write, checkSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
 };
 
 /**
@@ -70,6 +70,12 @@ function projectOf(dir) {
 import { UsageError } from 'openfilm/kernel/usage-error';
 export { UsageError };
 
+/** Serialize an export selection on its submitted clock. Plain decimals are required by parseTarget.
+ * Nine decimal places resolve individual sound samples and frame-rate fractions. @param {number[]} range */
+export function rangeArgument(range) {
+  return `${range[0].toFixed(9)}-${range[1].toFixed(9)}`;
+}
+
 /**
  * `moments`: every time and range given, in their order (look draws several in one sheet); `at` and `range` are the
  * last of each.
@@ -120,11 +126,21 @@ export async function open(target, opts = {}) {
   const graded = new Map();
   /** @type {{ key: typeof import('openfilm/kernel/seekable').gradeKey, range: typeof import('openfilm/kernel/seekable').gradeRange } | null} seekable.mjs's names of graded copies, once it is loaded */
   let keyOf = null;
+  // Use the same color tags for nested pages and composition checks as Studio's video.
+  // Explicit grades and the render's own media substitutions still take priority.
+  const matrix = process.platform === 'win32' ? await import('openfilm/kernel/seekable') : null;
   const site = await serve(loc.root, {
     film: decodeURI(loc.main),
+    clipView: opts.clipView ? { file: join(loc.dir, FILM_FILE), html: opts.clipView } : undefined,
     timeline: opts.timeline,
     renderRanges: opts.renderRanges,
-    swap: (file, query, source, referer) => opts.swap?.(file, query, source, referer) ?? graded.get(query?.get('of-grade') ?? '') ?? copies.get(file) ?? null,
+    skipMissingAudio: opts.skipMissingAudio,
+    pictureOnly: opts.pictureOnly,
+    prepare: (file, query, source) => opts.prepare?.(file, query, source)
+      ?? (!query?.has('of-grade') ? matrix?.preparePreviewMatrix(source, loc.root) : undefined),
+    onSource: opts.onSource,
+    swap: (file, query, source, referer) => opts.swap?.(file, query, source, referer) ?? graded.get(query?.get('of-grade') ?? '') ?? copies.get(file)
+      ?? (source && !query?.has('of-grade') ? matrix?.readyPreviewMatrix(source, loc.root) : null) ?? null,
     missed: opts.missed,
     grade: opts.grade ?? ((file, luts, time) => {
       const range = keyOf?.range(time) ?? null, key = keyOf?.key(file, luts, false, range);
@@ -170,14 +186,27 @@ export function homeFor(start) {
 
 /**
  * The sound of [from, …) as mix clips: the film's sound clips and its videos' own sound, as its timeline plays them
- * (a single page has none), mixed as Studio's export mixes it.
+ * (a single page has none), mixed as Studio's export mixes it. An export requires explicitly numbered tracks
+ * audible in its chosen ranges, given in the rebased mix clock.
  */
-export async function filmSound(s, from, signal) {
+export async function filmSound(s, from, signal, requiredRanges) {
   const sounds = s.film.meta.sounds;
   if (!sounds.length) return [];
   const clips = soundSources(s.root, s.entry, sounds, from);
   await knowAudioChannels(clips, signal);
-  return clips.filter((clip) => hasAudio(clip.file, clip.stream));
+  return clips.filter((clip) => {
+    if (hasAudio(clip.file, clip.stream)) return true;
+    if (clip.stream > 1 && requiredRanges) {
+      /* The mix places clips on its sample clock. Decimal cuts touching at e.g. 0.1 + 0.2 and 0.3 own no shared sample. */
+      const first = Math.round(clip.at * RATE);
+      const last = Math.round((clip.at + ((clip.to ?? Infinity) - clip.from) / clip.speed) * RATE);
+      if (requiredRanges.some(({ from, to }) => Math.max(first, Math.round(from * RATE)) < Math.min(last, Math.round(to * RATE)))) {
+        const file = relative(s.root, clip.file).split(sep).join('/');
+        throw new Error(`Audio track #track=${clip.stream} is missing or unreadable in "${file}".`);
+      }
+    }
+    return false;
+  });
 }
 
 /**

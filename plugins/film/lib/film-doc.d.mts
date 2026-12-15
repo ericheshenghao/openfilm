@@ -150,7 +150,7 @@ export declare function registerEffects(win: unknown): void;
 
 export declare function readFilm(value: unknown): { doc: FilmDoc | null; problems: string[]; whole?: boolean };
 /** A film.html: the value it says (`value`, clips named), checked (`doc`), or every problem, each with its line. */
-export declare function readFilmFile(text: string): { value: FilmDoc | null; doc: FilmDoc | null; problems: string[]; layout: unknown };
+export declare function readFilmFile(text: string, sourceStarts?: Map<string, number>): { value: FilmDoc | null; doc: FilmDoc | null; problems: string[]; layout: unknown };
 /** The part of a film.html that is not its tracks: its head (stage, styles, fonts), as text. */
 export declare function filmHead(text: string): string;
 /** The film.html that says `value`, written over `before` (what did not change keeps its text). */
@@ -159,9 +159,13 @@ export declare function filmHtml(value: { stage?: { w: number; h: number }; trac
 export declare function clipTag(clip: FilmClip): string;
 export declare function parseFilm(value: unknown): FilmDoc;
 
+export declare function frameCutRate(clip: Pick<FilmClip, "attrs">): number;
 export declare function clipSpeed(clip: { src: string; speed?: unknown }): number;
 export declare function clipOutsideRanges(clip: FilmClip, ranges?: readonly [number, number][]): boolean;
-export type FilmClipSpan = { from: number; to: number; speed: number; length: number }
+export declare const MEDIA_END_TOLERANCE: number;
+export declare class MediaTrimError extends RangeError {}
+export declare function lastMediaSeek(from: number, end: number): number;
+export type FilmClipSpan = { from: number; to: number; speed: number; length: number; lastSeek?: number }
 export declare function clipSpan(clip: { src: string; time?: FilmTimeSpan; speed?: unknown }, native: number | undefined, where?: string): FilmClipSpan;
 export declare function sourceAt(span: FilmClipSpan, localSec: number, clip: { src: string; reverse?: true }, native?: number): number;
 

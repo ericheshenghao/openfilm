@@ -11,11 +11,12 @@
  */
 export const ENGINE_CHROMIUM = 156;
 /**
- * How a headless browser on Windows rasters pages, in what renders and previews keep (render-resume.mjs, preview-cache.mjs):
- * drawn another way, they are drawn again. 1: on the CPU under Vulkan (its tiles were copied on the GPU); 2: Direct3D
- * on the stronger chip first, its pages on the GPU (browser.mjs WINDOWS_WAYS).
+ * Invalidate saved frames when their renderer changes. Windows version 3 preserves the matrix
+ * of short SD H.264 recordings with missing primaries and transfer tags.
+ * Mac version 1 preserves the colour of H.264 with a BT.709 matrix and missing primaries and transfer tags.
  */
-export const HEADLESS_RASTER_VERSION = process.platform === 'win32' ? 'win32-raster-2' : '';
+export const HEADLESS_RASTER_VERSION = process.platform === 'darwin' ? 'darwin-raster-1'
+  : process.platform === 'win32' ? 'win32-raster-3' : '';
 
 /**
  * Chromium's features as one `--enable-features` value. Chromium keeps only the last `--enable-features` switch it is

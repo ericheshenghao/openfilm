@@ -11,10 +11,11 @@ import { startStudio } from '../../packages/openfilm/studio/server/server.mjs';
 import { showWorkbench } from '../../packages/openfilm/studio/show-workbench.mjs';
 
 const output = process.env.OPENFILM_WORKSPACE_SCREENSHOTS;
-/* `plugins`: the person's choices of plugins before Studio starts (prefs.json), Screening got for one */
+/* `plugins`: the person's choices of plugins before Studio starts (prefs.json), Screening got for one; `start`: the
+   default startup editor they set (prefs.json), where a new conversation opens (none set: the new tab) */
 /* `conversations`: the app's chat as the desktop's is, showing conversation c1 of the project, another shown with
    window.testConversation(id); `timelines`: the project's other timelines, each an empty film */
-async function withWorkspace(run, {hasChat=true, clips=[], plugins=null, launcher=false, conversations=false, timelines=[]}={}) {
+async function withWorkspace(run, {hasChat=true, clips=[], plugins=null, start=null, launcher=false, conversations=false, timelines=[]}={}) {
   const scratch = await mkdtemp(join(tmpdir(), 'of-workspaces-'));
   const names = ['HOME', 'SHARED_HOME', 'LIBRARY', 'SAVED', 'EXPORTS', 'TRASH_DIR'];
   const saved = new Map(names.map(name => [`OPENFILM_${name}`, process.env[`OPENFILM_${name}`]]));
@@ -33,7 +34,10 @@ async function withWorkspace(run, {hasChat=true, clips=[], plugins=null, launche
     await writeFile(join(root, '.openfilm', 'canvas.json'), JSON.stringify({ nodes: [{ id: 'note', x: 0, y: 0, w: 350, h: 200, text: 'Keep this canvas' }], edges: [] }));
     await mkdir(process.env.OPENFILM_SAVED, { recursive: true });
     await writeFile(join(process.env.OPENFILM_SAVED, 'saved.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>');
-    if (plugins) { await mkdir(process.env.OPENFILM_SHARED_HOME, { recursive: true }); await writeFile(join(process.env.OPENFILM_SHARED_HOME, 'prefs.json'), JSON.stringify({ plugins })); }
+    if (plugins || start) {
+      await mkdir(process.env.OPENFILM_SHARED_HOME, { recursive: true });
+      await writeFile(join(process.env.OPENFILM_SHARED_HOME, 'prefs.json'), JSON.stringify({ ...(plugins ? { plugins } : {}), ...(start ? { workbenchStart: start } : {}) }));
+    }
     const project = await openProject(root);
     studio = await startStudio({ port: 0, openBrowser: () => {} });
     browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader'] });
@@ -42,8 +46,10 @@ async function withWorkspace(run, {hasChat=true, clips=[], plugins=null, launche
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/api/library', route => route.fulfill({ json: { items: [], groups: {} } }));
-    if(hasChat)await page.addInitScript(({ launcher, conversations }) => {
+    if(hasChat)await page.addInitScript(({ launcher, conversations, start }) => {
       if (window.top !== window) return;
+      /* the startup editor as the page kept it the last time it was told (lib/plugins.ts) */
+      if (start) localStorage.setItem('openfilm.workbenchStart', start);
       const state = { bounds: null, open: true, preferredWidth: 420, side: 'left', libraryDock: 'left', assetsTop: 0, assets: { open: false, bottom: 120 } };
       const listeners = new Set();
       const width = () => state.open && state.bounds ? state.bounds.width : state.open ? Math.max(340, Math.min(state.preferredWidth, innerWidth - 640)) : 0;
@@ -83,7 +89,7 @@ async function withWorkspace(run, {hasChat=true, clips=[], plugins=null, launche
         window.testConversation = id => { current = id; shown = null; for (const listener of [...told]) listener(); };
       }
       addEventListener('DOMContentLoaded', place); addEventListener('resize', place);
-    }, { launcher, conversations });
+    }, { launcher, conversations, start });
     await page.goto(`${studio.origin}/projects/${project.id}?key=${studio.key}`);
     await page.locator(launcher || conversations ? '[data-workbench-tab="cut"][aria-selected="true"]' : '[data-work-mode="cut"]').waitFor();
     await waitForEditDock(page);
@@ -222,10 +228,22 @@ test('the desktop launcher opens editors and URLs, and keeps the startup editor 
     await add.click();
     await launcher.locator('[data-new-workbench-more]').click();
     const prefs = page.getByRole('dialog', { name: 'Editor preferences' });
-    const start = prefs.getByLabel('Default startup editor');
+    /* the editors to start on are a menu beside the line, Studio's own (never the system's list: unreadable on Windows) */
+    assert.equal(await prefs.locator('select').count(), 0);
+    const start = prefs.locator('[data-editor-start]');
     const startSaved = page.waitForResponse((res) => res.url().endsWith('/api/plugin-start'));
-    await start.selectOption('canvas');
+    await start.click();
+    const startMenu = prefs.getByRole('menu', { name: 'Default startup editor' });
+    await startMenu.getByRole('menuitemradio', { name: 'Canvas', exact: true }).click();
     assert.ok((await startSaved).ok());
+    await startMenu.waitFor({ state: 'detached' });
+    assert.match(await start.innerText(), /Canvas/);
+    /* from the keys: → opens it on the one chosen, Esc closes it alone */
+    await start.press('ArrowRight');
+    assert.equal(await startMenu.getByRole('menuitemradio', { name: 'Canvas', exact: true }).evaluate((el) => el === document.activeElement), true);
+    await page.keyboard.press('Escape');
+    await startMenu.waitFor({ state: 'detached' });
+    assert.equal(await prefs.isVisible(), true);
     const orderSaved = page.waitForResponse((res) => res.url().endsWith('/api/plugin-order'));
     await prefs.getByRole('button', { name: 'Reorder Canvas' }).press('ArrowUp');
     assert.ok((await orderSaved).ok());
@@ -249,6 +267,35 @@ test('the desktop launcher opens editors and URLs, and keeps the startup editor 
     assert.deepEqual(await modes(), ['canvas', 'cut', 'browser']);
     await launcher.locator('[data-mode-option="cut"]').click();
     await history.waitFor();
+  }, { launcher: true, plugins: { browser: true } });
+});
+
+test('workbench tab menus close to either side or keep only the clicked tab', { timeout: 60_000 }, async () => {
+  await withWorkspace(async (page) => {
+    const tab = (name) => page.locator(`[data-workbench-tab="${name}"]`);
+    const open = async (name) => {
+      await page.locator('[data-add-workbench]').click();
+      await page.locator(`[data-new-workbench-page] [data-mode-option="${name}"]`).click();
+      await tab(name).waitFor();
+    };
+    const close = async (name, action) => {
+      await tab(name).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: action, exact: true }).click();
+    };
+    await open('canvas');
+    await open('browser');
+    await close('canvas', 'Close tabs to the right');
+    await tab('browser').waitFor({ state: 'detached' });
+    assert.equal(await tab('canvas').getAttribute('aria-selected'), 'true');
+    await close('canvas', 'Close tabs to the left');
+    await tab('cut').waitFor({ state: 'detached' });
+    await open('cut');
+    await open('browser');
+    await close('cut', 'Close other tabs');
+    await tab('canvas').waitFor({ state: 'detached' });
+    await tab('browser').waitFor({ state: 'detached' });
+    assert.equal(await tab('cut').getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('[data-new-workbench-tab]').count(), 0);
   }, { launcher: true, plugins: { browser: true } });
 });
 
@@ -287,27 +334,53 @@ test('dragging the chat edge with its library open keeps the library and active 
 });
 
 async function beginEdit(page) { await openLayout(page); await menu(page).getByRole('button',{name:'Edit layout',exact:true}).click(); await editor(page).waitFor(); }
-test('Cut keeps its docked panels with an older custom layout saved', { timeout: 60_000 }, async () => {
+/* River, 2026-12-12: "Cut's custom layout is badly broken, it can't be customised at all; I built a custom layout feature before" */
+test('Cut\'s panels are rearranged by hand again: an older custom layout is used, and Edit layout moves a panel and keeps it', { timeout: 60_000 }, async () => {
   await withWorkspace(async (page) => {
     const cut = await profile(page);
+    /* as an earlier OpenFilm kept it, before layouts were each conversation's: put there once, before the next load */
     await page.addInitScript((cut) => {
-      const key = 'openfilm.workspace.current.v3';
+      if (window.top !== window || sessionStorage.getItem('older-layout')) return;
+      sessionStorage.setItem('older-layout', '1');
+      localStorage.removeItem('openfilm.workspace.contexts.v1');
       cut.blocks.timeline.edge = 'left';
       cut.tree = { axis: 'x', ratio: 0.5, first: { panel: 'timeline' }, second: { panel: 'viewer' } };
-      localStorage.setItem(key, JSON.stringify({ version: 3, arrangements: { cut } }));
+      localStorage.setItem('openfilm.workspace.current.v3', JSON.stringify({ version: 3, arrangements: { cut } }));
     }, cut);
     await page.reload();
-    await waitForEditDock(page);
-    assert.equal(await editor(page).count(), 0);
-    /* its layouts (as declared, or for vertical films) and the saved ones are offered, never a rearranging: the tree it
-       kept is not used */
-    assert.equal(await page.locator('[data-titlebar] [data-layout-trigger][aria-haspopup="dialog"]').count(), 1);
+    /* the tree it kept is the layout: the timeline beside the viewer, on its left, a seam between them */
+    await page.waitForFunction(() => {
+      const timeline = document.querySelector('[data-workspace-timeline]')?.getBoundingClientRect(), viewer = document.querySelector('[data-viewer-pane]')?.getBoundingClientRect();
+      return timeline && viewer && timeline.width > 0 && timeline.right <= viewer.left + 1;
+    });
+    assert.ok(await page.locator('[data-workspace-seam]').count() > 0);
+    /* its three presets (with the inspector, without it, vertical), Edit layout and the saved ones */
     const layout = await openLayout(page);
-    assert.deepEqual(await layout.locator('[data-layout-preset]').evaluateAll(cards => cards.map(card => card.dataset.layoutPreset)), ['standard', 'portrait-right', 'portrait-left']);
-    assert.equal(await layout.getByRole('button', { name: 'Edit layout', exact: true }).count(), 0);
+    assert.deepEqual(await layout.locator('[data-layout-preset]').evaluateAll(cards => cards.map(card => `${card.dataset.layoutPreset}: ${card.textContent}`)), ['standard: With Inspector', 'without: No Inspector', 'vertical: Vertical']);
     assert.equal(await layout.locator('[data-saved-layouts]').count(), 1);
+    await layout.locator('[data-layout-preset="standard"]').click();
     await closeLayout(page);
-    assert.equal(await page.locator('[data-workspace-seam]').count(), 0);
+    /* the inspector dragged to the viewer's left */
+    await beginEdit(page);
+    const from = await editor(page).locator('[data-layout-panel="inspector"]').boundingBox();
+    const to = await editor(page).locator('[data-layout-panel="viewer"]').boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2 - 20, from.y + from.height / 2, { steps: 4 });
+    await page.mouse.move(to.x + 20, to.y + to.height / 2, { steps: 10 });
+    await page.locator('[data-layout-drop="viewer:left"]').waitFor();
+    await page.mouse.up();
+    await editor(page).getByRole('button', { name: 'Done', exact: true }).click();
+    await editor(page).waitFor({ state: 'hidden' });
+    const leftOfViewer = () => page.waitForFunction(() => {
+      const inspector = document.querySelector('[data-workspace-inspector]')?.getBoundingClientRect(), viewer = document.querySelector('[data-viewer-pane]')?.getBoundingClientRect();
+      return inspector && viewer && inspector.width > 0 && inspector.right <= viewer.left + 1;
+    });
+    await leftOfViewer();
+    /* kept through a reload */
+    await page.reload();
+    await page.locator('[data-viewer-pane]').waitFor();
+    await leftOfViewer();
   });
 });
 
@@ -323,50 +396,51 @@ test('each conversation keeps its own Cut layout, and a new one opens in the sav
     const pick = async (id) => { const layout = await openLayout(page); await layout.locator(`[data-layout-preset="${id}"]`).click(); await closeLayout(page); await shape(id); };
     const talk = (id) => page.evaluate(id => window.testConversation(id), id);
     await shape('standard');
-    await pick('portrait-right');
+    await pick('vertical');
     /* a conversation never shown opens as the layout just in front, then keeps its own */
     await talk('c2');
-    await shape('portrait-right');
+    await shape('vertical');
     await pick('standard');
     await talk('c1');
-    await shape('portrait-right');
+    await shape('vertical');
     /* a layout saved is the one new ones open in, the first one marked so */
     let layout = await openLayout(page);
     await layout.getByRole('button', { name: 'Save current layout', exact: true }).click();
     await layout.getByRole('textbox', { name: 'Layout name' }).fill('Vertical');
     await layout.getByRole('button', { name: 'Save', exact: true }).click();
     assert.equal(await layout.locator('[data-saved-layout="Vertical"] [data-start-layout]').count(), 1);
-    assert.equal(await layout.getByRole('button', { name: 'Vertical', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await layout.locator('[data-saved-layout="Vertical"]').getByRole('button', { name: 'Vertical', exact: true }).getAttribute('aria-pressed'), 'true');
     await closeLayout(page);
     await talk('c2');
     await shape('standard');
     await talk('c3');
-    await shape('portrait-right');
+    await shape('vertical');
     /* not marked: a new one opens as the one in front */
     await talk('c2');
     layout = await openLayout(page);
     await layout.getByRole('button', { name: 'Options for Vertical' }).click();
-    await layout.getByRole('button', { name: "Don't use for new ones", exact: true }).click();
+    await page.getByRole('menuitem', { name: "Don't use for new ones", exact: true }).click();
     assert.equal(await layout.locator('[data-start-layout]').count(), 0);
     await closeLayout(page);
     await talk('c4');
     await shape('standard');
     /* a saved one put on the conversation shown */
     layout = await openLayout(page);
-    await layout.getByRole('button', { name: 'Vertical', exact: true }).click();
+    await layout.locator('[data-saved-layout="Vertical"]').getByRole('button', { name: 'Vertical', exact: true }).click();
     await closeLayout(page);
-    await shape('portrait-right');
+    await shape('vertical');
     /* kept: the page opened again shows c1 as it was left, and c2 */
     await page.reload();
     await page.locator('[data-workbench-tab="cut"][aria-selected="true"]').waitFor();
     /* the viewer a full-height column beside the timeline, not above it */
     await page.waitForFunction(() => document.querySelector('[data-workspace-timeline]')?.getBoundingClientRect().height > 0);
-    await shape('portrait-right');
+    await shape('vertical');
     await talk('c2');
     await shape('standard');
     const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('openfilm.workspace.contexts.v1')));
     assert.deepEqual(Object.keys(kept.contexts).map(key => key.split('#')[1]).sort(), ['c1', 'c2', 'c3', 'c4']);
-  }, { conversations: true });
+  /* Cut the person's startup editor: each new conversation opens on it (none set, on the new tab) */
+  }, { conversations: true, start: 'cut' });
 });
 
 test('each timeline keeps its own Cut layout, one never shown opening as the one in front', { timeout: 60_000 }, async () => {
@@ -380,12 +454,12 @@ test('each timeline keeps its own Cut layout, one never shown opening as the one
     const pick = async (id) => { const layout = await openLayout(page); await layout.locator(`[data-layout-preset="${id}"]`).click(); await closeLayout(page); await shape(id); };
     const show = async (name) => { await tabs.getByRole('tab', { name, exact: true }).click(); await tabs.getByRole('tab', { name, selected: true }).waitFor(); };
     await shape('standard');
-    await pick('portrait-left');
+    await pick('vertical');
     await show('Vertical');
-    await shape('portrait-left');
+    await shape('vertical');
     await pick('standard');
     await show('Timeline 01');
-    await shape('portrait-left');
+    await shape('vertical');
     await show('Vertical');
     await shape('standard');
   }, { timelines: ['Vertical'] });
@@ -459,8 +533,8 @@ test('auto-save is set from version history and persists when it is reopened', {
 
 test('export progress stays in the title bar as the workspace changes', { timeout: 60_000 }, async () => {
   await withWorkspace(async page => {
-    await page.route('**/api/plugins/film/projects/*/exports?view=queue', route => route.fulfill({ json: { exports: [{
-      id: 'active', label: 'Wide export', kind: 'video', status: 'running', phase: 'rendering',
+    await page.route('**/api/plugins/film/projects/*/exports?view=history', route => route.fulfill({ json: { exports: [{
+      id: 'active', label: 'Wide export', kind: 'video', at: Date.now(), status: 'running', phase: 'rendering',
       progress: 0.42, phaseProgress: 0.42, framesDone: 42, framesTotal: 100, rate: 30, etaMs: 2000, encoder: 'h264', outputs: [],
     }] } }));
     await page.reload();
@@ -521,25 +595,20 @@ test('Canvas hides layout and version history while keeping saved layouts', { ti
 
 test('named layouts keep split trees through updates, rename, undo deletion, import and export', { timeout:60_000 },async()=>{
   await withWorkspace(async page=>{
-    await page.route('**/api/plugins', async route => {
-      const response = await route.fetch();
-      const body = await response.json();
-      const plugins = body.plugins.map(plugin => plugin.id === 'cut' ? { ...plugin, fixedLayout: false } : plugin);
-      await route.fulfill({ response, json: { ...body, plugins } });
-    });
-    await page.reload();
     await beginEdit(page);
     await editor(page).getByRole('button',{name:'Done',exact:true}).click();
     const layout=await openLayout(page);
     await layout.getByRole('button',{name:'Save current layout',exact:true}).click();
     await layout.getByRole('textbox',{name:'Layout name'}).fill('My edit');await layout.getByRole('button',{name:'Save',exact:true}).click();
     assert.equal(await layout.getByRole('button',{name:'My edit',exact:true}).getAttribute('aria-pressed'),'true');
-    await layout.getByRole('button',{name:'Options for My edit'}).click();await layout.getByRole('button',{name:'Rename',exact:true}).click();
+    /* each one's own (rename, delete) behind its ⋯ or a right click, the list's (import, export) behind the list's */
+    await layout.getByRole('button',{name:'Options for My edit'}).click();await page.getByRole('menuitem',{name:'Rename',exact:true}).click();
     await layout.getByRole('textbox',{name:'Layout name'}).fill('Cutting');await layout.getByRole('button',{name:'Save',exact:true}).click();
-    const download=page.waitForEvent('download');await layout.getByRole('button',{name:'Export',exact:true}).click();const exported=await download;
-    await layout.getByRole('button',{name:'Options for Cutting'}).click();await layout.getByRole('button',{name:'Delete',exact:true}).click();
+    await layout.getByRole('button',{name:'Import or export layouts'}).click();
+    const download=page.waitForEvent('download');await page.getByRole('menuitem',{name:'Export layouts…',exact:true}).click();const exported=await download;
+    await layout.locator('[data-saved-layout="Cutting"]').click({button:'right'});await page.getByRole('menuitem',{name:'Delete',exact:true}).click();
     await layout.getByRole('button',{name:'Undo delete',exact:true}).click();
-    await layout.getByRole('button',{name:'Restore default layout',exact:true}).click();await layout.getByRole('button',{name:'Cutting',exact:true}).click();
+    await layout.locator('[data-layout-preset="standard"]').click();await layout.getByRole('button',{name:'Cutting',exact:true}).click();
     assert.equal(await layout.getByRole('button',{name:'Cutting',exact:true}).getAttribute('aria-pressed'),'true');
     await layout.locator('input[type=file]').setInputFiles(await exported.path());
     assert.equal(await layout.getByRole('button',{name:'Cutting',exact:true}).count(),1);

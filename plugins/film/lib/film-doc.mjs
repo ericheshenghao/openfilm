@@ -37,6 +37,14 @@ const TRIM_EPS = 1e-6;
 /* film.html's seconds are written to the millisecond, and Studio's timeline counts a file's length in whole
    milliseconds rounded down: a trim one millisecond past a file's length is its end */
 const PAST_END_EPS = 0.001 + TRIM_EPS;
+/* A container end, a browser's playable duration and a cut on the frame grid can be slightly
+   apart. Allow up to 50 ms of source time (a 24 fps frame plus rounding), only at the out
+   point of a clip that actually starts inside the file. Never move the next cut. */
+export const MEDIA_END_TOLERANCE = 0.05 + TRIM_EPS;
+export class MediaTrimError extends RangeError {}
+// A browser seek and its retries can advance by up to two milliseconds.
+const SEEK_MARGIN = 0.0021;
+export const lastMediaSeek = (from, end) => Math.max(from, end - SEEK_MARGIN);
 
 /**
  * What a sound is for: `sfx`, `music` and `voice` by a folder it is in (where openfilm media get saves them:
@@ -253,10 +261,22 @@ function readClip(raw, where, problems) {
     return null;
   }
   const before = problems.length;
-  /* times are kept to the millisecond (SPEC), in place like the ids (fillClipIds): what is written back is what was
-     read. Finer is noise no frame shows, and clips that touch would overlap by it */
-  if (typeof raw.at === 'number' && isFinite(raw.at)) raw.at = toMs(raw.at);
-  if (Array.isArray(raw.time)) raw.time = raw.time.map((v) => (typeof v === 'number' && isFinite(v) ? toMs(v) : v));
+  const rate = frameCutRate(raw);
+  if (macFrameCuts && rate && (kind === 'video' || kind === 'sound')) {
+    raw = { ...raw };
+    if (raw.at !== undefined) raw.at = markedTime(raw.at, rate);
+    if (Array.isArray(raw.time) && raw.time.every(Number.isFinite)) {
+      const times = raw.time.map((v) => markedTime(v, rate));
+      // Never turn an intentional sliver into an empty range or repair an invalid range.
+      if (times.length === 1 || (times.length === 2 && raw.time[1] > raw.time[0] && times[1] > times[0])) raw.time = times;
+    }
+  } else if (!rate) {
+    if (typeof raw.at === 'number' && isFinite(raw.at)) raw.at = toMs(raw.at);
+    if (Array.isArray(raw.time)) {
+      const seconds = kind === 'video' || kind === 'sound' ? (n) => explicitMediaFrame(n) ?? toMs(n) : toMs;
+      raw.time = raw.time.map((v) => (typeof v === 'number' && isFinite(v) ? seconds(v) : v));
+    }
+  }
   if (raw.at !== undefined && typeof raw.at !== 'number') {
     problems.push(`${at}at has to be a number of seconds from the film's start: work out the number before writing it.`);
     return null;
@@ -321,6 +341,24 @@ function readClip(raw, where, problems) {
 
 /** Seconds, to the millisecond. @param {number} s */
 const toMs = (s) => Math.round(s * 1000) / 1000 || 0;
+// Standard video clocks whose timestamps can be written in a media fragment without a project frame marker.
+const SOURCE_CLOCKS = [
+  [24, 1], [25, 1], [30, 1], [48, 1], [50, 1], [60, 1], [100, 1], [120, 1],
+  [24000, 1001], [30000, 1001], [48000, 1001], [60000, 1001], [120000, 1001],
+];
+
+/** An explicitly written physical frame time, either exact or rounded to the nearest nanosecond.
+ * Ordinary millisecond cuts keep their side of the boundary. @param {number} value */
+function explicitMediaFrame(value) {
+  if (value === toMs(value) || value < 0) return null;
+  for (const [numerator, denominator] of SOURCE_CLOCKS) {
+    const tick = Math.round(value * numerator / denominator);
+    const seconds = tick * denominator / numerator;
+    if (value === seconds || value === Number(seconds.toFixed(9))) return seconds;
+  }
+  return null;
+}
+
 /** A level of a volume's point, to a ten-thousandth (a hundredth of a dB at the file's own level). @param {number} v */
 const roundLevel = (v) => Math.round(v * 1e4) / 1e4 || 0;
 
@@ -473,7 +511,7 @@ function readCaptions(raw, where, problems) {
   if (!isObject(raw)) { problems.push(`${where}: a caption track is a <track kind="captions" src="captions/….vtt">.`); return null; }
   const extra = Object.keys(raw).filter((k) => !CAPTION_FIELDS.includes(k));
   if (extra.length) { problems.push(`${where}: a caption track's <track> takes kind, src, srclang and label: ${extra.join(' · ')}`); return null; }
-  if (typeof raw.src !== 'string' || !/\.vtt$/i.test(raw.src.split(/[?#]/, 1)[0])) { problems.push(`${where}: a caption track's src is a WebVTT file (captions/….vtt).`); return null; }
+  if (typeof raw.src !== 'string' || !/\.vtt$/i.test(ADDRESS.test(raw.src) ? raw.src.split(/[?#]/, 1)[0] : raw.src)) { problems.push(`${where}: a caption track's src is a WebVTT file (captions/….vtt).`); return null; }
   const kind = raw.kind ?? 'captions';
   if (!CAPTION_KINDS.includes(kind)) { problems.push(`${where}: a caption track's kind is captions or subtitles.`); return null; }
   for (const k of ['srclang', 'label']) if (raw[k] !== undefined && typeof raw[k] !== 'string') { problems.push(`${where}: ${k} is text.`); return null; }
@@ -499,11 +537,56 @@ export function clipSpeed(clip) {
   return isFinite(v) && v >= SPEED_MIN && v <= SPEED_MAX ? v : 1;
 }
 
-/** A trimmed clip whose entire span is outside the source ranges being drawn. */
+/** The frame grid of a clip split by the editor. Other clips retain their original timebase. */
+export function frameCutRate(clip) {
+  return validCutRate(clip.attrs?.['data-openfilm-frame-cut']);
+}
+
+function validCutRate(value) {
+  const rate = Number(value);
+  return Number.isFinite(rate) && rate >= 1 && rate <= 120 ? rate : 0;
+}
+
+// Generated Mac edits can spell 2/30 as 0.0666666667. At the exact seek time
+// the old clip has ended, but the next one has yet to start. Recover only
+// decimal spellings on the declared frame grid, including a truncated last digit.
+const macFrameCuts = globalThis.process?.platform
+  ? globalThis.process.platform === 'darwin' : /^Mac/.test(globalThis.navigator?.platform ?? '');
+
+function markedTime(value, rate) {
+  if (!Number.isFinite(value) || value <= 0) return value;
+  const frame = Math.round(value * rate) / rate;
+  if (frame === value || frame === 0 || !Number.isFinite(frame)) return value;
+  return value === Number(frame.toFixed(9)) || value === Number(frame.toFixed(10)) ||
+    value === Math.floor(frame * 1e10) / 1e10 ? frame : value;
+}
+
+/** Adding a trim to a nonzero source in point and subtracting it again can leave a frame boundary one ULP late. */
+export function clipEnd(clip, length) {
+  const at = clip.at ?? 0;
+  const end = at + length;
+  const rate = frameCutRate(clip);
+  // An ordinary millisecond trim can also end on a display sample. Compute the
+  // authored end in integer milliseconds so a one-frame gap stays blank.
+  if (!rate && clip.time?.length === 2 && clipSpeed(clip) === 1) {
+    const [from, to] = clip.time;
+    if (length === to - from && [at, from, to].every((v) => Number.isSafeInteger(Math.round(v * 1000)) && Math.round(v * 1000) / 1000 === v)) {
+      return (Math.round(at * 1000) + Math.round(to * 1000) - Math.round(from * 1000)) / 1000;
+    }
+  }
+  if (!rate || !Number.isFinite(end)) return end;
+  const frame = Math.round(end * rate) / rate;
+  const sourceTime = Math.max(...(clip.time ?? [0])) / clipSpeed(clip);
+  const tolerance = 4 * Number.EPSILON * Math.max(1, end, sourceTime);
+  return Math.abs(frame - end) <= tolerance ? frame : end;
+}
+
+/** A clip starting after every selection needs no duration to rule it out. */
 export function clipOutsideRanges(clip, ranges) {
-  if (!ranges?.length || clip.time?.length !== 2) return false;
+  if (!ranges?.length) return false;
   const start = clip.at ?? 0;
-  const end = start + (clip.time[1] - clip.time[0]) / clipSpeed(clip);
+  if (clip.time?.length !== 2) return ranges.every(([, to]) => start >= to);
+  const end = clipEnd(clip, (clip.time[1] - clip.time[0]) / clipSpeed(clip));
   return ranges.every(([from, to]) => start >= to || end <= from);
 }
 
@@ -515,8 +598,8 @@ export function clipOutsideRanges(clip, ranges) {
  * for a page without a duration, which has no end either: its `time` is its length too.
  *
  * Returns `{ from, to, speed, length }`: the source seconds [from, to) and the film seconds the clip takes,
- * `(to − from) / speed`. A web page may run past its own end (it holds its last frame); a file may not. Throws, with
- * the clip named by `where`, when the trim is impossible.
+ * `(to − from) / speed`. A page can hold its last frame. For small file duration discrepancies
+ * `lastSeek` limits seeks without shortening the edit. A larger error names the clip.
  */
 export function clipSpan(clip, native, where = 'clip') {
   const kind = kindOf(clip);
@@ -540,13 +623,15 @@ export function clipSpan(clip, native, where = 'clip') {
   }
   const to = time[1] ?? native;
   if (from < -TRIM_EPS) throw new Error(`${where}: #t=${from},… starts below 0 (#t= is a part of the file, within [0, its length]).`);
-  if (to + TRIM_EPS < from) throw new Error(`${where}: #t=${from},${to} has to end after it starts.`);
+  let lastSeek;
   if (kind !== 'page' && isFinite(native) && native > 0) {
-    if (to > native + PAST_END_EPS) throw new Error(`${where}: #t=${from},${to} ends past the file's length of ${native} s (#t= is a part of the file, within [0, its length]).`);
-    if (from > native + PAST_END_EPS) throw new Error(`${where}: #t=${from},${to} starts past the file's length of ${native} s (#t= is a part of the file, within [0, its length]).`);
+    if (from >= native && !(from === to && from <= native + PAST_END_EPS)) throw Object.assign(new MediaTrimError(`${where}: #t=${from},${to} starts past the file's length of ${native} s (#t= is a part of the file, within [0, its length]).`), { filmTrimPastEndClip: clip.id });
+    if (to > native + MEDIA_END_TOLERANCE) throw Object.assign(new MediaTrimError(`${where}: #t=${from},${to} ends past the file's length of ${native} s (#t= is a part of the file, within [0, its length]).`), { filmTrimPastEndClip: clip.id });
+    if (to > native && from < native) lastSeek = lastMediaSeek(from, native);
   }
+  if (to + TRIM_EPS < from) throw new Error(`${where}: #t=${from},${to} has to end after it starts.`);
   const speed = clipSpeed(clip);
-  return { from, to, speed, length: (to - from) / speed };
+  return { from, to, speed, length: (to - from) / speed, ...(lastSeek != null ? { lastSeek } : {}) };
 }
 
 /**
@@ -555,8 +640,8 @@ export function clipSpan(clip, native, where = 'clip') {
  */
 export function sourceAt(span, localSec, clip, native) {
   /* A backward seek starts just inside the previous frame. The host and seek retries can add up to 2 ms. */
-  if (clip.reverse) return Math.max(span.from, span.to - localSec * span.speed - 0.0021);
-  const t = span.from + localSec * span.speed;
+  const t = clip.reverse ? Math.max(span.from, span.to - localSec * span.speed - SEEK_MARGIN) : span.from + localSec * span.speed;
+  if (span.lastSeek != null) return Math.min(t, span.lastSeek);
   return kindOf(clip) === 'page' && isFinite(native) ? Math.max(0, Math.min(t, native - 1e-3)) : t;
 }
 
@@ -1061,7 +1146,10 @@ function clipOfTag(tag, where, problems) {
         const time = parts.filter((p) => p.startsWith('t='));
         const track = parts.filter((p) => p.startsWith('track='));
         const m = time.length === 1 ? /^t=([^,]*)(?:,(.*))?$/.exec(time[0]) : null;
-        const from = m ? fragmentSeconds(m[1]) : NaN;
+        // Fixed-scale decimal writers may serialize a zero in-point as 0E-10.
+        const scaledZero = macFrameCuts && m && /^0(?:\.0+)?[eE]-\d+$/.test(m[1]) && (kind === 'video' || kind === 'sound')
+          && validCutRate(tag.attrs.findLast((a) => a.name === 'data-openfilm-frame-cut')?.value);
+        const from = scaledZero ? 0 : m ? fragmentSeconds(m[1]) : NaN;
         const to = m && m[2] !== undefined ? fragmentSeconds(m[2]) : undefined;
         const n = track.length === 1 ? /^track=(\d{1,3})$/.exec(track[0]) : null;
         const known = time.length + track.length === parts.length && time.length <= 1 && track.length <= 1;
@@ -1130,8 +1218,9 @@ function clipOfTag(tag, where, problems) {
 /**
  * Read a film.html: the value it says (clips named, see readFilm), checked, or every problem in it, each with the
  * line it is on. `layout` is where each part of the value is in the text, for filmHtml to write over.
+ * @param {string} text @param {Map<string, number>} [sourceStarts] source trim starts as written, keyed by the validated clip IDs
  */
-export function readFilmFile(text) {
+export function readFilmFile(text, sourceStarts) {
   const marks = markup(text);
   const problems = [];
   const lineAt = lineFinder(text);
@@ -1235,7 +1324,7 @@ export function readFilmFile(text) {
     if (m.type === 'open' && m.name === 'track') {
       /* a caption track: its one <track> (SPEC §1 Captions); readFilm says what is wrong with it */
       const raw = {};
-      for (const a of m.attrs) raw[a.name] = a.value;
+      for (const a of m.attrs) raw[a.name] = a.name === 'src' ? srcPath(a.value) : a.value;
       if (track.raw.captions) problems.push(`${at(m)}: a caption track holds one <track>.`);
       else track.raw.captions = raw;
       pending = [];
@@ -1271,7 +1360,10 @@ export function readFilmFile(text) {
   layout.tail = pending;
   const value = { stage: stage ?? { ...DEFAULT_STAGE }, tracks, ...(Object.keys(keyframes).length ? { keyframes } : {}) };
   if (problems.length) return { value: null, doc: null, problems, layout: null };
+  // A physical media render can sample on the source clock before the editor rounds unmarked trims to milliseconds.
+  const written = sourceStarts && tracks.flatMap((track) => track.clips.filter((clip) => clip.time?.length).map((clip) => [clip, clip.time[0]]));
   const read = readFilm(value);
+  if (read.doc && written) for (const [clip, start] of written) sourceStarts.set(clip.id, start);
   /* the value's places (tracks[1].clips[0]) said as the file's lines */
   const said = read.problems.map((p) => p.replace(/\btracks\[(\d+)\](?:\.clips\[(\d+)\])?(?: "[^"]*")?/g, (all, t, c) => {
     const place = lines[Number(t)];
@@ -1295,9 +1387,10 @@ export function clipTag(clip) {
   const kind = kindOf(clip);
   const tag = TAG_OF_KIND[kind];
   const t = clip.time;
-  const num = (n) => String(Number(n.toFixed(3)));
+  const num = (n) => frameCutRate(clip) ? String(n) : String(Number(n.toFixed(3)));
+  const seconds = !frameCutRate(clip) && (kind === 'video' || kind === 'sound') ? (n) => String(explicitMediaFrame(n) ?? num(n)) : num;
   const fragment = [
-    ...(t ? [t.length === 2 ? `t=${num(t[0])},${num(t[1])}` : `t=${num(t[0])}`] : []),
+    ...(t ? [t.length === 2 ? `t=${seconds(t[0])},${seconds(t[1])}` : `t=${seconds(t[0])}`] : []),
     ...(kind === 'sound' && clip.stream > 1 ? [`track=${clip.stream}`] : []),
   ];
   const src = srcHref(clip.src) + (fragment.length ? `#${fragment.join('&')}` : '');

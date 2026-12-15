@@ -6,7 +6,7 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import { FrameError, launch, SOFTWARE_GL } from './host.mjs';
 import { LOUDNESS_SLACK, TRUE_PEAK } from './loudness.mjs';
 import { FILM_FILE, filmHtml, kindOf, readFilmFile } from './film-doc.mjs';
-import { hasAlpha } from 'openfilm/kernel/seekable';
+import { hasAlpha, streamTag } from 'openfilm/kernel/seekable';
 import { blockDiff, checkSound, cutText, fileOf, ffmpeg, filmSound, fmt, hash, homeFor, locate, mix, open, outDir, parseTarget, SAME_LIMIT, shown, shuffled, soundIndex, spread, UsageError } from './shared.mjs';
 import { MOMENT_FRAMES, momentTimes, sheetTimes } from './samples.mjs';
 import { watch } from './watch.mjs';
@@ -281,6 +281,13 @@ export async function look(args, opts = {}) {
   }
 
   function finish() {
+    /* a frame drawn again because its drawing asked for something it had not loaded: said, so the page's author loads
+       it in ready instead of the check passing in silence */
+    if (film.redrawn?.length) {
+      const times = [...new Set(film.redrawn.map((r) => r.t))].sort((a, b) => a - b);
+      const what = [film.redrawn.some((r) => r.font) && 'a font', film.redrawn.some((r) => r.file) && 'a file'].filter(Boolean).join(' and ');
+      warnings.push(`drawn again at ${times.slice(0, 5).map(fmt).join(', ')}${times.length > 5 ? ' …' : ''}: its drawing asked for ${what} it had not loaded; load it in ready`);
+    }
     for (const p of film.problems) errors.push(`${p.kind === 'request' ? 'request' : 'page'}: ${p.message}`);
     const n = heard ? heard.length : m.sounds.length;
     const head = `film  ${m.width}×${m.height} · ${m.duration != null ? fmt(m.duration) : 'no duration'} · ${n} sound${n === 1 ? '' : 's'}`;
@@ -609,10 +616,11 @@ async function lookMedia(target, at, range, opts, moments = []) {
   const file = resolve(target);
   if (!existsSync(file) || !statSync(file).isFile()) throw new UsageError(`${target}: no such file`);
   const dir = outDir(homeFor(dirname(file)), 'look');
-  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,duration,nb_frames:stream_tags=alpha_mode', '-of', 'json', file], { encoding: 'utf8', windowsHide: true });
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,pix_fmt,width,height,avg_frame_rate,r_frame_rate,duration,nb_frames:stream_disposition=attached_pic:stream_tags=alpha_mode', '-of', 'json', file], { encoding: 'utf8', windowsHide: true });
   let info;
   try { info = JSON.parse(probe.stdout); } catch { return { ok: false, lines: [`✗ ${target}: ffprobe cannot read it`], files: [] }; }
-  const video = (info.streams ?? []).find((x) => x.codec_type === 'video');
+  /* a song's cover is no picture (host.mjs mediaFacts) */
+  const video = (info.streams ?? []).find((x) => x.codec_type === 'video' && !x.disposition?.attached_pic);
   const audio = (info.streams ?? []).some((x) => x.codec_type === 'audio');
   const still = /\.(png|jpe?g|webp|gif)$/i.test(file);
   const dur = still ? 0 : Number(info.format?.duration ?? 0);
@@ -622,7 +630,7 @@ async function lookMedia(target, at, range, opts, moments = []) {
   const fps = video ? rate(video.avg_frame_rate) ?? rate(video.r_frame_rate) : null;
   const name = basename(file, extname(file));
   const head = `${basename(file)}  ${video ? `${w}×${h}` : 'sound only'}${dur ? ` · ${fmt(dur)}` : ''}${fps && !still ? ` · ${Number(fps.toFixed(3))} fps` : ''}${audio ? ' · with sound' : ''}`;
-  const libvpx = video?.tags?.alpha_mode === '1' && LIBVPX[video.codec_name];
+  const libvpx = streamTag(video, 'alpha_mode') === '1' && LIBVPX[video.codec_name];
   const decode = libvpx && hasDecoder(libvpx) ? ['-c:v', libvpx] : [];
   const grab = (t, thumbnail = false) => {
     const out = join(dir, `.${name}-${fmt(t)}.png`);

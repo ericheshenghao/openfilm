@@ -27,6 +27,8 @@ From the root:
 | `pnpm build` | Studio's editor and the desktop app's window |
 | `pnpm audit:public` | what must not be in a public repository: secrets (gitleaks), home folders, paths out of the repository, prose in another language than English outside the translations, dependencies outside this workspace |
 | `pnpm check:pack` | packs `openfilm` as npm would get it, lists its files and checks them |
+| `pnpm check:local` | local tests, type checks, public audit, Git history scan and package checks (requires gitleaks) |
+| `pnpm pr` | open a pull request using GitHub CLI and select the other desktop system for CI |
 | `pnpm changeset` | adds a changeset to your pull request (below, Releases) |
 
 `pnpm --filter <package> <script>` runs one package's script; the packages are `openfilm`, `@openfilm/shared` and
@@ -129,12 +131,22 @@ for something new; `major` only by agreement), and write a line for the changelo
 file it writes in `.changeset/`. A change to tests, docs or CI alone needs none (`pnpm changeset --empty` says so).
 Each line in the changelog links its pull request and thanks its author.
 
-All the packages share one version. When changesets reach `main`, the release workflow opens a "Version packages"
-pull request that bumps it and writes the changelogs; merging it publishes `openfilm` to npm (with provenance, from CI
-only). Then a maintainer pushes the tag `v<version>`: the desktop workflow builds the app, signs and notarizes it, and
-puts the release whole into OpenFilm's downloads bucket. Nobody gets it until a maintainer publishes it to a channel
-(beta, or stable, possibly to a share of installs first); the website's download links and the apps' update checks
-follow what each channel names.
+All the packages share one version, and a maintainer releases it from their own computer:
+
+1. A release pull request runs `pnpm changeset version` (with `GITHUB_TOKEN` set, for the changelog's links), which
+   bumps the packages and writes the changelogs, and gives the version its entry in
+   `packages/openfilm/studio/ui/src/lib/whats-new.ts`. It is merged once `pnpm check:local` passes.
+2. `pnpm changeset publish` publishes `openfilm` to npm from that commit, with two-factor authentication.
+3. The desktop app is built on an Apple silicon Mac with `pnpm --filter @openfilm/desktop release --official`, adding
+   `--arch=x64` for Intel Macs (both signed and notarized), `--platform=win --arch=x64` for Windows and
+   `--platform=linux --arch=x64` for Linux (`.deb` and AppImage). `apps/desktop/scripts/upload-release.mjs` puts the
+   release whole into OpenFilm's downloads bucket.
+4. Nobody gets it until a maintainer publishes it to a channel (beta, or stable, possibly to a share of installs
+   first). The website's download links and the apps' update checks follow what each channel names.
+5. The tag `v<version>` on that commit records the release. The **release** and **desktop** workflows run only by
+   hand, as fallbacks.
+
+A version is released once: whatever is merged after it goes into the next version.
 
 ### Versions
 
@@ -207,19 +219,14 @@ that you are taking it, and open one before starting a large change, so nobody d
 ### Which services are built in
 
 A built-in provider reads as a service OpenFilm vouches for: people hand it their keys, their prompts and their
-footage. So we hold one standard for every one:
+footage. So only one kind is built in:
 
-- **An internationally known company, or a leading name in its field**, offering **its own** service (its own models,
-  its own index, its own voices). These can be proposed directly.
-- **Any other service** is welcome to show it belongs: open an issue first, before writing code, with material on
-  - **scale**: the requests it serves, the customers or products that rely on it;
-  - **stability**: its uptime, how long it has run, how it announces changes and retires models;
-  - **privacy and security**: what it keeps of a request, for how long, where, and who can see it (its policy,
-    links to it).
+- **A major company, or a well-known name in its field**, offering **its own** service (its own models, its own
+  index, its own voices). It can be proposed directly, with a pull request.
 
-  We look at it with you, and say yes or no with the reason before you spend time on a pull request.
-- **A service that resells or routes other companies' models** is not built in, however good its API: those models
-  reach OpenFilm through their makers, or through a provider that is already built in.
+No other service is built in, whatever material comes with it, and we don't review proposals for one. Neither is a
+service that resells or routes other companies' models, however good its API: those models reach OpenFilm through
+their makers, or through a provider that is already built in.
 
 Every service, built in or not, works with OpenFilm today through **Settings › Services › Custom services**: any
 HTTP service with its address, a key if it has one, and a few words about it; the agent calls it from there, and the
@@ -254,9 +261,20 @@ showed. When a service changes and its provider breaks, whoever added it is aske
 
 ## Pull requests
 
-Keep each one to one change, with a test when it fixes a bug. `pnpm test` and `pnpm typecheck` must pass on macOS,
-Windows and Linux (CI runs all three, and all three must pass), and `pnpm audit:public` must find nothing. A
-maintainer reviews every pull request, and may ask for changes. It is squash-merged, so its title becomes the
+Keep each PR to one change, with a test when it fixes a bug. Run `pnpm typecheck`, `pnpm test` and
+`pnpm audit:public` locally. Use `pnpm check:local` for the full set including the package and Git history.
+
+After pushing your branch, run `pnpm pr --title "…" --body "…"` with GitHub CLI signed in. Add `--draft` for work
+in progress or `--base <branch>` for a stacked PR. On macOS this selects Windows tests. On Windows (including WSL)
+it checks **Developed on Windows** in the PR description to select macOS tests. When opening a PR on GitHub,
+check that box yourself if you use Windows. PRs without the marker default to Windows tests.
+
+CI runs on opening, reopening, marking ready or pushing to a ready PR. It skips drafts and documentation-only
+changes. If you switch computers, update the checkbox before pushing. To test a branch on demand, run **ci** in
+Actions and choose Windows or macOS. The **agents** compatibility check is also manual. Merging into `main`
+requires a PR and resolved conversations. Cloud tests are advisory.
+
+A maintainer reviews every pull request, and may ask for changes. It is squash-merged, so its title becomes the
 commit's: name the part and the change, as the history does (`Studio: …`, `CLI: …`, `Desktop: …`). Add a changeset
 when the change ships (above, Releases).
 

@@ -11,7 +11,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream, createWriteStream, existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
-import { copyFile, cp, link, lstat, mkdir, readFile, readdir, readlink, rename, rm, stat, statfs, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { copyFile, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, statfs, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -519,8 +519,9 @@ function sameEntry(/** @type {string} */ a, /** @type {string} */ b) {
 /**
  * Point what the project's documents use of `from` (a file, or a folder and what is in it) at `to`: each plugin on
  * points its own (plugin-hooks.mjs repointInPlugins; the film library, its clips' src). Returns how many uses moved.
+ * `by: 'studio'`: Studio found the file there by itself, not a move the person made.
  */
-export const repoint = (/** @type {string} */ root, /** @type {string} */ from, /** @type {string} */ to) => repointInPlugins(root, from, to);
+export const repoint = (/** @type {string} */ root, /** @type {string} */ from, /** @type {string} */ to, /** @type {{ by?: 'studio' }} */ o = {}) => repointInPlugins(root, from, to, undefined, o);
 
 /**
  * A video's sound as a file of its own beside it (an editor's "extract audio"): its first sound stream as it is, in
@@ -547,6 +548,40 @@ export async function extractAudio(root, rel) {
   return posix(relative(root, out));
 }
 
+/** AVCHD transport streams have no file-wide keyframe index. A seek may first decode a later GOP.
+ * Accept a picture only after seeing one on or before the playhead, and move the seek back when necessary.
+ * @param {string} file @param {number} seconds @param {string} output */
+async function freezeTransportFrame(file, seconds, output) {
+  const info = await new Promise((resolve, reject) => execFile('ffprobe',
+    ['-v', 'error', '-show_entries', 'format=start_time,duration', '-of', 'json', file], { timeout: 15_000, windowsHide: true },
+    (error, stdout) => error ? reject(error) : resolve(stdout)));
+  const { format } = JSON.parse(String(info));
+  if (seconds >= Number.parseFloat(format?.duration)) return;
+  const target = (Number.parseFloat(format?.start_time) || 0) + seconds;
+  const deadline = Date.now() + 60_000;
+  let preroll = 0;
+  for (;;) {
+    const seek = Math.max(0, seconds - preroll);
+    // trim bounds a missed seek. With no preceding frame, select emits nothing and fps cannot fill the gap.
+    const guard = seek ? `trim=end=${target + 1},select='if(isnan(prev_selected_t),lte(t,${target + 1e-7}),1)',` : '';
+    // The Cut canvas sizes still images by their pixel dimensions. Bake the camera's display
+    // aspect into the PNG so that freezing anamorphic footage preserves the original framing.
+    const squarePixels = "scale=w='max(1,round(iw*if(gt(sar,0),sar,1)))':h=ih,setsar=1";
+    const filter = `${guard}fps=1000:start_time=${target}:round=up:eof_action=pass,${squarePixels}`;
+    const timeoutMs = deadline - Date.now();
+    if (timeoutMs <= 0) throw new Error('taking the frame did not finish within 60 s');
+    try {
+      await ffmpeg(['-xerror', '-copyts', '-noaccurate_seek', '-ss', String(seek), '-i', file, '-vf', filter,
+        '-frames:v', '1', '-an', '-update', '1', '-atomic_writing', '1', output], { timeoutMs, what: 'taking the frame' }).done;
+    } catch (error) {
+      // Some cameras point a mid-GOP seek into a partial slice. Retry decoder errors from a prior GOP only.
+      if (!seek || !(error instanceof Error) || !/error while decoding|decoding error|invalid data found when processing input|corrupt decoded frame/i.test(error.message)) throw error;
+    }
+    if (existsSync(output) || seek === 0) return;
+    preroll = preroll ? preroll * 4 : 1;
+  }
+}
+
 /**
  * A frame of a video made a still beside it, full size, as PNG: `<name>-frame-<seconds>s.png` (`-2`… when taken), the
  * frame at `ms` of the file's own time. What the timeline's "Freeze frame" puts on the film.
@@ -558,13 +593,41 @@ export async function freezeFrame(root, rel, ms) {
   if (!(Number.isFinite(ms) && ms >= 0)) throw new FileError('which moment? ms from 0', 400);
   const stem = basename(abs, extname(abs));
   const secs = String(Math.round(ms) / 1000).replace('.', '_');
-  let out = join(dirname(abs), `${stem}-frame-${secs}s.png`);
-  for (let n = 2; existsSync(out); n++) out = join(dirname(abs), `${stem}-frame-${secs}s-${n}.png`);
-  const own = inside(root, posix(relative(root, out)));
-  /* seeking before the input lands on the frame itself (ffmpeg decodes from the keyframe before it) */
-  await ffmpeg(['-ss', String(ms / 1000), '-i', abs, '-frames:v', '1', '-an', '-update', '1', own], { timeoutMs: 60_000, what: 'taking the frame' }).done;
-  if (!existsSync(own)) throw new FileError(`${basename(rel)} has no frame at ${Math.round(ms) / 1000} s`, 422);
-  return posix(relative(root, out));
+  const folder = dirname(abs);
+  const temporary = await mkdtemp(join(folder, '.openfilm-frame-'));
+  const frame = join(temporary, 'frame.png');
+  try {
+    if (process.platform === 'darwin' && /\.(?:mts|m2ts|m2t)$/i.test(abs)) {
+      await freezeTransportFrame(abs, ms / 1000, frame);
+    } else {
+      // Retain the pictures between the preceding keyframe and the playhead. At tick zero,
+      // rounding presentation times up selects the last picture already on screen.
+      await ffmpeg(['-noaccurate_seek', '-ss', String(ms / 1000), '-i', abs,
+        '-vf', 'fps=1000:start_time=0:round=up:eof_action=pass', '-frames:v', '1', '-an', '-update', '1', frame],
+      { timeoutMs: 60_000, what: 'taking the frame' }).done;
+    }
+    if (!existsSync(frame)) throw new FileError(`${basename(rel)} has no frame at ${Math.round(ms) / 1000} s`, 422);
+    // Two timeline actions can finish the same frame at once. Publish the completed PNG under
+    // an unused name, including on external volumes that do not support hard links.
+    for (let n = 1; ; n++) {
+      const name = `${stem}-frame-${secs}s${n === 1 ? '' : '-' + n}.png`;
+      const result = posix(relative(root, join(folder, name)));
+      const destination = inside(root, result);
+      try {
+        try {
+          await link(frame, destination);
+        } catch (error) {
+          if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EMLINK', 'EINVAL'].includes(String(/** @type {NodeJS.ErrnoException} */ (error).code))) throw error;
+          await copyFile(frame, destination, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+        }
+        return result;
+      } catch (error) {
+        if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'EEXIST') throw error;
+      }
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -682,11 +745,11 @@ export async function bringIn(root, into, paths, mode, { anywhere = false, platf
   /** @type {string[]} */
   const landed = [];
   /** A link to `from` in the folder, or the one already there. */
-  const linkIn = (/** @type {string} */ from, /** @type {import('node:fs').Stats} */ info, /** @type {string} */ name) => {
-    /* the person picked it: theirs to read, whichever link leads there */
-    addLinkedPlaces([from]);
-    return queuedImport(dir, async () => {
-      const saved = mediaReferences(root).find((ref) => ref.to === from && dirname(join(root, ref.name)) === dir && referenceSource(root, join(root, ref.name)));
+  const linkIn = async (/** @type {string} */ from, /** @type {import('node:fs').Stats} */ info, /** @type {string} */ name) => {
+    /* Project references need permission before lookup. Saved reads links from disk, even in a folder named assets. */
+    if (!anywhere) addLinkedPlaces([from]);
+    const linked = await queuedImport(dir, async () => {
+      const saved = !anywhere && mediaReferences(root).find((ref) => ref.to === from && dirname(join(root, ref.name)) === dir && referenceSource(root, join(root, ref.name)));
       if (saved) return saved.name;
       const same = (await readdir(dir)).find((n) => {
         const at = join(dir, n);
@@ -699,27 +762,33 @@ export async function bringIn(root, into, paths, mode, { anywhere = false, platf
       catch (e) {
         const code = /** @type {NodeJS.ErrnoException} */ (e).code;
         if (platform !== 'win32' || !LINK_REFUSED.includes(code ?? '')) throw e;
-        /* outside assets/ (Saved, whose listing reads what is on disk) a link can't be kept as a reference: null, and
-           it comes in as a file of its own instead */
-        if (!rel.startsWith('assets/')) return null;
+        /* Only a project can keep a link in its metadata. Automatic imports can fall back to copying. */
+        if (anywhere || !rel.startsWith('assets/')) return null;
         changeMediaReferences(root, (entries) => [...entries, { name: rel, to: from, directory: info.isDirectory(), added: Date.now() }]);
       }
       return rel;
     });
+    if (anywhere && linked) addLinkedPlaces([from]);
+    return linked;
   };
   for (const path of paths) {
     if (typeof path !== 'string' || !isAbsolute(path)) throw new FileError('a full path, please');
     const from = realpathSync.native(path);
     const info = await stat(from);
+    if (info.isDirectory()) {
+      const child = relative(from, realpathSync.native(dir));
+      if (!child || (!isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep))) {
+        throw new FileError('a folder cannot go inside itself');
+      }
+    }
     const cleaned = cleanName(sourceName ? sourceName(path) : basename(from));
     const name = platform === 'win32' ? cleaned.replace(/[. ]+$/, '') : cleaned;
     if (!name || name.startsWith('.')) throw new FileError(`${basename(from)} can't be named here`);
-    /* a link Windows refused where no reference can stand in for it: it comes in as `auto` brings what it can't link */
-    let refused = false;
     if (mode === 'link') {
       const rel = await linkIn(from, info, name);
-      if (rel) { landed.push(rel); continue; }
-      refused = true;
+      if (!rel) throw new FileError(`Windows could not create a link to “${name}” in this library. No copy was made. Check link permissions or choose Copy instead.`, 403);
+      landed.push(rel);
+      continue;
     }
     /* under a hidden name until it is all there: the pane never shows half a file */
     const part = join(dir, `.${process.pid}.${Date.now()}${++imports}.importing`);
@@ -732,7 +801,7 @@ export async function bringIn(root, into, paths, mode, { anywhere = false, platf
           await removeFile(part, { recursive: true, force: true });
           if (!info.isDirectory()) { try { await sameFile(from, part); free = true; } catch { /* another disk, or one with no second names */ } }
         }
-        const rel = !free && !refused && await atLeast(from, big) ? await linkIn(from, info, name) : null;
+        const rel = !free && await atLeast(from, big) ? await linkIn(from, info, name) : null;
         if (rel) {
           landed.push(rel);
           onLinked?.(rel);

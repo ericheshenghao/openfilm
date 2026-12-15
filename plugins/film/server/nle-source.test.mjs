@@ -6,9 +6,10 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { planNleTimeline, xmemlDocument } from './nle.mjs';
+import { planNleTimeline, probeSource, xmemlDocument } from './nle.mjs';
 import { fcpxmlDocument } from './fcpxml.mjs';
 import { otioDocument } from './otio.mjs';
+import { OPEN_IN_BLENDER } from './otio-blender.mjs';
 
 /** Every object of an OTIO document, depth first. @param {any} node */
 const walk = (node) => [node].concat(Array.isArray(node) ? node.flatMap(walk)
@@ -24,6 +25,77 @@ const sound = { id: 'sound', src: picture.src, path: picture.path, at: 1, from: 
   role: 'footage', picture: 'shot', facts, track: 0 };
 const sourcePlan = (options = {}, p = picture) => planNleTimeline({ stage: { w: 160, h: 90 }, duration: 4, pictures: [p], sounds: [sound] },
   { title: 'Source', fps: 30, audio: 'clips', media: 'link', mediaDir: '/out/media', footage: 'source', ...options });
+
+function tailPlan({ duration, from, to = duration, speed = 1, fps = 30, sourceFps = 30 }) {
+  const media = { src: 'take.mp4', path: '/p/take.mp4', facts: { ...facts, duration, fps: sourceFps }, at: 0, from, speed };
+  const end = (to - from) / speed;
+  return planNleTimeline({ stage: { w: 160, h: 90 }, duration: end, pictures: [{ ...picture, ...media, end }],
+    sounds: [{ ...sound, ...media, to }] },
+  { title: 'Tail', fps, audio: 'clips', audioTracks: 'source', media: 'copy', mediaDir: '/out/media', footage: 'auto', editable: true });
+}
+
+test('a slow last frame keeps both the picture and its recording on the original timeline cuts', () => {
+  for (const [duration, from, speed, frames] of [[73.955011, 73.944, 0.1, 3], [1, 0.983, 0.25, 2], [1, 0.99, 0.5, 1]]) {
+    const plan = tailPlan({ duration, from, speed });
+    assert.equal(plan.durationFrames, frames);
+    assert.equal(plan.video.length, 1);
+    assert.equal(plan.audio.length, 1);
+    for (const track of [...plan.video, ...plan.audio]) {
+      const [clip] = track.clips;
+      assert.deepEqual([clip.start, clip.end], [0, frames]);
+      assert.ok(clip.in < clip.out && clip.out <= plan.files[0].durationFrames);
+    }
+    assert.match(fcpxmlDocument(plan), new RegExp('duration="' + frames + '/30s"'));
+    for (const app of ['jianying', 'capcut']) {
+      const { info } = jianyingDraft(plan, { app, name: 'Tail', root: '/out', folder: '/out/Tail' });
+      assert.equal(info.tracks.length, 1);
+      const [segment] = info.tracks[0].segments;
+      assert.equal(segment.volume, sound.volume);
+      assert.equal(segment.target_timerange.duration, Math.round(frames * 1e6 / 30));
+      const source = segment.source_timerange;
+      assert.equal(source.start, Math.round(from * 1e6));
+      assert.ok(source.duration > 0 && source.start + source.duration <= Math.round(duration * 1e6));
+    }
+  }
+});
+
+test('a 60 fps cut in the final 24 fps frame has a playable source range in XML and OTIO', () => {
+  const plan = tailPlan({ duration: 1, from: 0.983, fps: 60, sourceFps: 24 });
+  const cuts = [...xmemlDocument(plan).matchAll(/<in>(\d+)<\/in>\s*<out>(\d+)<\/out>/g)];
+  assert.ok(cuts.length >= 2);
+  for (const cut of cuts) assert.deepEqual(cut.slice(1), ['23', '24']);
+  for (const track of otioDocument(plan).tracks.children) {
+    const [clip] = track.children;
+    assert.equal(clip.source_range.start_time.value, 23);
+    const { duration } = clip.source_range;
+    assert.equal(duration.value / duration.rate, 1 / 60);
+  }
+});
+
+test('the original source length does not grow when converted through a slower edit rate', () => {
+  const plan = tailPlan({ duration: 3 / 60, from: 0, fps: 30, sourceFps: 60 });
+  const xml = xmemlDocument(plan);
+  assert.match(xml, /<end>2<\/end>\s*<in>0<\/in>\s*<out>3<\/out>/);
+  assert.match(xml, /<file [^>]*>[\s\S]*?<duration>3<\/duration>/);
+  for (const track of otioDocument(plan).tracks.children) {
+    const [clip] = track.children;
+    assert.equal(clip.media_references.MAIN.available_range.duration.value, 3);
+    assert.equal(clip.source_range.duration.value, 3);
+  }
+});
+
+test('an accepted tail keeps its timeline edge without extending the source or inventing a cut past EOF', () => {
+  const plan = tailPlan({ duration: 1, from: 0, to: 1.05, fps: 60 });
+  assert.equal(plan.files[0].durationFrames, 60);
+  for (const track of [...plan.video, ...plan.audio]) {
+    const [clip] = track.clips;
+    assert.deepEqual([clip.end, clip.out], [63, 60]);
+  }
+  for (const from of [1, 1.01]) {
+    const invalid = tailPlan({ duration: 1, from, to: 1.05, fps: 60 });
+    assert.deepEqual([invalid.video, invalid.audio], [[], []]);
+  }
+});
 
 test('original mode keeps plain retimed video as one complete source, without rendering or transcoding', () => {
   for (const media of ['link', 'copy']) {
@@ -54,6 +126,26 @@ test('FCPXML retimes original video and its paired sound once, with unrelated co
   assert.match(xml, /<audio[^>]*offset="60\/30s" start="60\/30s" duration="180\/30s"/);
   assert.equal((xml.match(/<timeMap /g) ?? []).length, 1, 'paired sound inherits the picture retime');
   assert.match(xml, /<title[^>]*offset="90\/30s"/);
+});
+
+test("a song with its cover picture in it is a sound in every editor's project", { timeout: 60_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'of-nle-cover-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cover = join(root, 'cover.png');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=64x64', '-frames:v', '1', cover]);
+  for (const [name, codec, job] of [['song.mp3', 'libmp3lame', 'copy'], ['song.m4a', 'aac', 'copy'], ['song.flac', 'flac', 'transcode']]) {
+    const path = join(root, name);
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=d=1', '-i', cover, '-map', '0', '-map', '1', '-c:a', codec, '-c:v', 'mjpeg', '-disposition:v:0', 'attached_pic', path]);
+    const found = await probeSource(path);
+    assert.deepEqual([found.hasVideo, found.hasAudio, found.w, found.h], [false, true, undefined, undefined], name);
+    const plan = planNleTimeline({ stage: { w: 160, h: 90 }, duration: 1, pictures: [],
+      sounds: [{ id: 'music', src: name, path, at: 0, from: 0, to: 1, speed: 1, volume: 1, enabled: true, role: 'music', facts: found }] },
+    { title: 'Song', fps: 30, audio: 'clips', media: 'copy', mediaDir: '/out/media' });
+    assert.deepEqual([plan.files.length, plan.files[0].job.kind, plan.files[0].video], [1, job, undefined], name);
+    assert.doesNotMatch(fcpxmlDocument(plan), /hasVideo/, name);
+    const { info } = jianyingDraft(plan, { name: 'Song', folder: '/out', root: '/' });
+    assert.deepEqual([info.materials.videos.length, info.materials.audios.length], [0, 1], name);
+  }
 });
 
 test('pages still render in original mode; the existing render mode retains its behavior', () => {
@@ -183,6 +275,7 @@ test('actual XML, FCPXML and drafts link originals or copy byte-identical comple
     await writeFile(join(root, 'film.html'), filmHtml({ stage: { w: 160, h: 90 }, tracks: [{ clips: [
       { id: 'shot', src: 'assets/Camera Original.mp4', at: 1, time: [2, 8], speed: 2,
         box: { x: 10, y: 10, w: 140, h: 70 } },
+      { id: 'tail', src: 'assets/Camera Original.mp4', at: 4, time: [11.9, 12.012] },
     ] }] }));
     const digest = async (file) => createHash('sha256').update(await readFile(file)).digest('hex');
     const hash = await digest(original);
@@ -199,6 +292,12 @@ test('actual XML, FCPXML and drafts link originals or copy byte-identical comple
       }
       assert.equal(done.status, 'done', done.error);
       const text = await readFile(done.out, 'utf8');
+      const moveNote = join(dirname(done.out), 'Moving the draft.txt');
+      if (format === 'capcut' && media === 'copy') {
+        const note = await readFile(moveNote, 'utf8');
+        assert.match(note, /manually relink them to the copies in media/);
+        assert.ok(note.includes('手动重新链接到 media'));
+      } else assert.ok(!(await readdir(dirname(done.out))).includes('Moving the draft.txt'));
       const sources = done.outputs.filter((file) => /\.mp4$/i.test(file));
       assert.ok(!done.outputs.some((file) => /\.(mov|wav)$/i.test(file)), 'no clip rendering or audio segmentation');
       if (media === 'copy') {
@@ -220,19 +319,31 @@ test('actual XML, FCPXML and drafts link originals or copy byte-identical comple
       }
       if (format === 'jianying' || format === 'capcut') {
         const draft = JSON.parse(text);
-        const clip = draft.tracks.find((track) => track.type === 'video').segments[0];
+        const [clip, tail] = draft.tracks.find((track) => track.type === 'video').segments;
+        assert.deepEqual(tail.source_timerange, { start: 11_900_000, duration: 100_000 });
+        assert.deepEqual(tail.target_timerange, { start: 4_000_000, duration: 100_000 });
         assert.deepEqual(clip.source_timerange, { start: 2_000_000, duration: 6_000_000 });
         assert.equal(clip.speed, 2);
         assert.equal(draft.materials.videos[0].duration, 12_000_000);
       } else if (format === 'otio') {
+        const launcher = join(dirname(done.out), OPEN_IN_BLENDER);
+        assert.equal(done.outputs.includes(launcher), process.platform === 'darwin' && media === 'copy');
+        if (done.outputs.includes(launcher)) {
+          execFileSync('/bin/sh', ['-n', launcher]);
+          assert.match(await readFile(join(dirname(done.out), 'notes.txt'), 'utf8'), /Open in Blender\.command/);
+        }
         const doc = JSON.parse(text);
         const clip = walk(doc).find((n) => n?.OTIO_SCHEMA === 'Clip.2');
+        const tail = walk(doc).find((n) => n?.OTIO_SCHEMA === 'Clip.2' && n.name === 'tail');
+        assert.deepEqual([tail.source_range.start_time.value, tail.source_range.duration.value], [357, 3]);
         /* the 2× clip plays six seconds of its file in three on the timeline: three seconds long, from two in */
         assert.deepEqual([clip.source_range.start_time.value, clip.source_range.duration.value], [60, 90]);
         assert.equal(clip.effects[0].time_scalar, 2);
         assert.equal(walk(doc).find((n) => n?.OTIO_SCHEMA === 'ExternalReference.1').available_range.duration.value, 360);
       } else {
         assert.match(text, format === 'xml' ? /<duration>360<\/duration>/ : /duration="360\/30s"/);
+        assert.match(text, format === 'xml' ? /<name>tail<\/name>[\s\S]*?<in>357<\/in>\s*<out>360<\/out>/
+          : /<clip [^>]*name="tail"[^>]*start="357\/30s" duration="3\/30s"/);
       }
     }
     assert.equal(await digest(original), hash, 'export never alters the original');
@@ -242,5 +353,97 @@ test('actual XML, FCPXML and drafts link originals or copy byte-identical comple
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
     await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
+const blender = process.env.OPENFILM_TEST_BLENDER;
+test('a copied OTIO opened in Blender 5.3 repeats trimmed source frames at twice the movie rate', {
+  skip: process.platform !== 'darwin' || !ffmpeg || !blender,
+  timeout: 120_000,
+}, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'openfilm-blender-rate-'));
+  try {
+    const movie = join(root, 'grays.mov');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=64x48:r=30',
+      '-vf', 'geq=lum=16+24*N:cb=128:cr=128', '-frames:v', '8', '-threads', '1',
+      '-c:v', 'prores_ks', '-pix_fmt', 'yuv422p10le', movie]);
+    const source = { ...picture, id: 'grays', src: 'grays.mov', path: movie, at: 0, end: 4 / 30,
+      from: 2 / 30, speed: 1, facts: { w: 64, h: 48, duration: 8 / 30, fps: 30, hasVideo: true, hasAudio: false } };
+    const helper = fileURLToPath(new URL('./otio-blender.py', import.meta.url));
+    const levels = [];
+    for (const fps of [30, 60]) {
+      const directory = join(root, String(fps));
+      await mkdir(directory);
+      const plan = planNleTimeline({ stage: { w: 64, h: 48 }, duration: 4 / 30, pictures: [source], sounds: [] },
+        { title: 'Grays', fps, audio: 'clips', audioTracks: 'source', media: 'copy', mediaDir: join(directory, 'media'), footage: 'source' });
+      await mkdir(join(directory, 'media'));
+      await writeFile(plan.files[0].path, await readFile(movie));
+      const document = join(directory, 'grays.otio');
+      await writeFile(document, JSON.stringify(otioDocument(plan, { mediaBase: directory })));
+      const render = [
+        'import bpy',
+        'scene = bpy.context.scene',
+        'scene.render.image_settings.file_format = "PNG"',
+        'scene.render.filepath = ' + JSON.stringify(join(directory, 'frame-')),
+        'bpy.ops.render.render(animation=True, scene=scene.name)',
+      ].join('\n');
+      execFileSync(blender, ['--background', '--factory-startup', '--disable-autoexec', '--threads', '2',
+        '--python-exit-code', '1', '--python', helper, '--python-expr', render, '--', document], {
+        cwd: directory, env: { ...process.env, BLENDER_USER_CONFIG: join(root, 'config') }, stdio: 'pipe',
+      });
+      levels.push([...execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-start_number', '0',
+        '-i', join(directory, 'frame-%04d.png'), '-vf', 'scale=1:1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])]);
+    }
+    assert.equal(new Set(levels[0]).size, 4, 'four distinct native frames in the nonzero cut');
+    assert.deepEqual(levels[1], levels[0].flatMap((level) => [level, level]));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('the copied Blender OTIO package keeps the trimmed physical CFR frames at 25 and 24000/1001', {
+  skip: process.platform !== 'darwin' || !ffmpeg || !blender,
+  timeout: 120_000,
+}, async () => {
+  const { confirmBlenderMovieClocks } = await import('./otio-blender.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'openfilm-blender-source-clock-'));
+  try {
+    const movie = join(root, 'coded.mov');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'nullsrc=s=96x64:r=30',
+      '-vf', "geq=lum='32+180*mod(floor(N/pow(2,floor(X/16))),2)':cb=128:cr=128",
+      '-frames:v', '60', '-threads', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', movie]);
+    const source = { ...picture, id: 'coded', src: 'coded.mov', path: movie, at: 0, end: 1, from: 0.2, speed: 1,
+      facts: { w: 96, h: 64, duration: 2, fps: 30, hasVideo: true, hasAudio: false } };
+    const helper = fileURLToPath(new URL('./otio-blender.py', import.meta.url));
+    for (const fps of [25, 23.976]) {
+      const folder = join(root, String(fps));
+      await mkdir(join(folder, 'media'), { recursive: true });
+      const plan = planNleTimeline({ stage: { w: 96, h: 64 }, duration: 1, pictures: [source], sounds: [] },
+        { title: 'Coded', fps, audio: 'clips', audioTracks: 'source', media: 'copy', footage: 'source', mediaDir: join(folder, 'media') });
+      await writeFile(plan.files[0].path, await readFile(movie));
+      const doc = otioDocument(plan, { mediaBase: folder });
+      await confirmBlenderMovieClocks(doc, folder, new AbortController().signal);
+      const ref = doc.tracks.children[0].children[0].media_references.MAIN;
+      assert.equal(ref.metadata.openfilm?.constant_30_fps?.frames, 60, 'copied 30 fps file has verified packet timestamps');
+      const file = join(folder, 'coded.otio');
+      await writeFile(file, JSON.stringify(doc));
+      const render = ['import bpy', 'scene = bpy.context.scene', 'scene.render.image_settings.file_format = "PNG"',
+        'scene.render.filepath = ' + JSON.stringify(join(folder, 'mark-')),
+        'bpy.ops.render.render(animation=True, scene=scene.name)'].join('\n');
+      execFileSync(blender, ['--background', '--factory-startup', '--disable-autoexec', '--threads', '2',
+        '--python-exit-code', '1', '--python', helper, '--python-expr', render, '--', file], {
+        cwd: folder, env: { ...process.env, BLENDER_USER_CONFIG: join(root, 'config') }, stdio: 'pipe',
+      });
+      const bytes = execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-start_number', '0', '-i', join(folder, 'mark-%04d.png'),
+        '-vf', 'scale=6:1:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-']);
+      const values = [];
+      for (let i = 0; i < bytes.length; i += 6) {
+        values.push([...bytes.subarray(i, i + 6)].reduce((word, gray, bit) => word + ((gray >= 125 ? 1 : 0) << bit), 0));
+      }
+      const rate = fps === 25 ? 25 : 24_000 / 1_001;
+      assert.deepEqual(values, Array.from({ length: Math.round(rate) }, (_, index) => 6 + Math.floor(30 * index / rate)));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

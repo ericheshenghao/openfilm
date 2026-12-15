@@ -5,9 +5,44 @@
  * `openfilm doctor` open it too.
  */
 import { randomUUID } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { guard } from './browser-memory.mjs';
 import { engineArgs } from './engine.mjs';
+
+// Studio and its export queue share this module in the desktop utility process.
+// Only the Mac desktop starts this gate, from its first browser probe through any
+// installation. Once the probe launches, exports do not wait for browser cleanup.
+/** @type {{ events: EventEmitter, timeout: AbortSignal } | null} */
+let installing = null;
+
+export function beginHeadlessInstallation() {
+  // A stalled download gets one deadline shared by the entire export queue.
+  const pending = { events: new EventEmitter(), timeout: AbortSignal.timeout(120000) };
+  installing = pending;
+  /** @param {string | null} error */
+  return (error) => {
+    if (installing === pending) installing = null;
+    pending.events.emit('finished', error);
+  };
+}
+
+/** @param {AbortSignal} signal */
+export async function waitForHeadlessInstallation(signal) {
+  signal.throwIfAborted();
+  if (!installing) return;
+  const { events, timeout } = installing;
+  let message;
+  try {
+    [message] = await once(events, 'finished', { signal: AbortSignal.any([signal, timeout]) });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (timeout.aborted) throw new Error('Chromium is still downloading. Retry when the download finishes.');
+    throw error;
+  }
+  signal.throwIfAborted();
+  if (message !== null) throw new Error(`Chromium: ${message}`);
+}
 
 /**
  * A browser for pages: Playwright's headless shell by default. It draws the same pixels as the full Chromium (WebGL
@@ -52,7 +87,9 @@ export async function launch({ headed = false, channel = headed ? 'chromium' : n
   };
   /* a Mac's GPU through Metal (without it, SwiftShader on the CPU), the stronger one on a Mac with two, as the preview
      asks; on Windows and Linux the first of their ways that draws (WINDOWS_WAYS, LINUX_WAYS) */
+  const angle = process.env.OPENFILM_ANGLE;
   const browser = extra.some((a) => a.startsWith('--use-angle')) ? await open([])
+    : angle && /^(d3d11|d3d9|gl|gles|metal|vulkan|swiftshader|default)$/.test(angle) ? await open([`--use-angle=${angle}`])
     : process.platform === 'darwin' ? await open(['--use-angle=metal', '--force_high_performance_gpu'])
     : process.platform === 'win32' ? await onWindows(open)
     : process.platform === 'linux' ? await onLinux(open)

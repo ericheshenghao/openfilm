@@ -193,7 +193,7 @@
       "const": true
     },
     "fixedLayout": {
-      "description": "Uses the workbench's declared panel positions: its panels are never rearranged by hand. Its layout menu offers them as declared, laid out for vertical films, and the saved layouts; panels can still be shown, hidden and resized.",
+      "description": "Uses the workbench's declared panel positions: its panels are never rearranged by hand. Its layout menu offers them as declared, laid out for vertical films, and the saved layouts; panels can still be shown, hidden and resized. OpenFilm's Canvas says so.",
       "const": true
     },
     "history": {
@@ -1084,6 +1084,10 @@
           "default": {
             "description": "openfilm <plugin> with no action named runs it.",
             "const": true
+          },
+          "where": {
+            "description": "terminal: only an agent in a terminal has it; in the app the person does it in Studio, and an agent there has no such command.",
+            "const": "terminal"
           }
         },
         "additionalProperties": false

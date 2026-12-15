@@ -1,0 +1,32 @@
+/* Runs with macOS system frameworks only. ImageIO joins HEIC tiles. Apply camera orientation after decoding. */
+ObjC.import('Foundation');
+ObjC.import('ImageIO');
+ObjC.import('CoreGraphics');
+function run(args) {
+  const input = $.CGImageSourceCreateWithURL($.NSURL.fileURLWithPath(args[0]), $());
+  if (!input || Number($.CGImageSourceGetCount(input)) !== 1) throw Error('Expected a single HEIC picture.');
+  const index = $.CGImageSourceGetPrimaryImageIndex(input);
+  const info = ObjC.deepUnwrap(ObjC.castRefToObject($.CGImageSourceCopyPropertiesAtIndex(input, index, $())));
+  if (!info || !info.PixelWidth || !info.PixelHeight) throw Error('Unable to read HEIC dimensions.');
+  // Decode before rotating so 4:2:0 color samples are expanded on the camera's original pixel grid.
+  const image = $.CGImageSourceCreateImageAtIndex(input, index, $({ kCGImageSourceShouldCacheImmediately: true }));
+  const w = $.CGImageGetWidth(image), h = $.CGImageGetHeight(image);
+  // EXIF orientation expressed in Core Graphics coordinates (origin at bottom left).
+  const orientation = Number(info.Orientation || 1);
+  const transforms = {
+    2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
+    5: [0, -1, -1, 0, h, w], 6: [0, -1, 1, 0, 0, w], 7: [0, 1, 1, 0, 0, 0], 8: [0, 1, -1, 0, h, 0],
+  };
+  const transform = transforms[orientation];
+  const swapped = transform && orientation >= 5;
+  const width = swapped ? h : w, height = swapped ? w : h;
+  if (!width || !height) throw Error('Unable to decode the primary HEIC picture.');
+  const color = $.CGColorSpaceCreateWithName($.kCGColorSpaceSRGB);
+  const bitmap = $.CGBitmapContextCreate(null, width, height, 8, width * 4, color, $.kCGImageAlphaPremultipliedLast);
+  if (!bitmap || !$.CGBitmapContextGetWidth(bitmap)) throw Error('Unable to allocate the HEIC picture.');
+  if (transform) $.CGContextConcatCTM(bitmap, $.CGAffineTransformMake(...transform));
+  $.CGContextDrawImage(bitmap, $.CGRectMake(0, 0, w, h), image);
+  const target = $.CGImageDestinationCreateWithURL($.NSURL.fileURLWithPath(args[1]), $('public.png'), 1, $());
+  $.CGImageDestinationAddImage(target, $.CGBitmapContextCreateImage(bitmap), $());
+  if (!$.CGImageDestinationFinalize(target)) throw Error('Unable to save the decoded HEIC picture.');
+}

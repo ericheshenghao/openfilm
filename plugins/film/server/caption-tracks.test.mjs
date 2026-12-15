@@ -10,6 +10,7 @@ import { captionTrackRoutes, subtitleStyleVtt, subtitlesVtt } from './caption-tr
 import { FILM_SUBTITLE_DEFAULT, FILM_SUBTITLE_LOOKS } from './film-subtitle.mjs';
 import { HttpError, json } from 'openfilm/kernel/server/http';
 import { noteFor, noteSaid } from './person-edits.mjs';
+import { settleProjectFilm } from './film.mjs';
 
 function project(tracks, files = {}) {
   const root = mkdtempSync(join(tmpdir(), 'of-caption-tracks-'));
@@ -130,22 +131,24 @@ test('the captions of what is said: put on top once something is said, written a
   const file = () => readVtt(readFileSync(join(root, 'captions', 'Captions.vtt'), 'utf8'));
   const cut = (at) => writeFileSync(join(root, 'film.html'), readFileSync(join(root, 'film.html'), 'utf8').replace(/<audio id="vo"[^>]*>/, `<audio id="vo" src="assets/vo.mp3" at="${at}">`));
   try {
-    /* an agent at work before Studio wrote */
+    /* an agent at work before Studio wrote, Studio having read the film (an agent that asked then is told what the
+       person changed since: Studio's own track is none of theirs) */
+    await settleProjectFilm(root);
     assert.equal(noteFor(root, 'pid:1'), null);
     assert.deepEqual(await sync(), { made: 'captions/Captions.vtt' });
     assert.match(readFileSync(join(root, 'film.html'), 'utf8'), /<section>\s*<track kind="captions" src="captions\/Captions\.vtt" label="Captions"/, 'on top of the film');
     /* Studio's own write: each agent is told once, in its next command or message */
     const told = (agent) => { const n = noteFor(root, agent); if (n) noteSaid(n.id); return n?.line ?? null; };
-    assert.equal(told('pid:1'), 'Studio added a caption track of what is said to film.html: captions/Captions.vtt.');
+    assert.equal(told('pid:1'), "Done by OpenFilm itself, not by the person nor by you: OpenFilm's automatic captions added a caption track of what is said to film.html: captions/Captions.vtt. If you mention it to the person, say OpenFilm did it automatically.");
     assert.equal(told('pid:1'), null, 'once');
-    assert.match(told('app:chat'), /Studio added a caption track/, 'another agent too');
+    assert.match(told('app:chat'), /automatic captions added a caption track/, 'another agent too');
     assert.equal(file().cues[0].text, 'Hello there');
     assert.match(file().styles[0], /color: #ffe14d/, 'in the look the subtitles had');
     assert.deepEqual(await sync(), {}, 'nothing changed: nothing written');
     /* the voice moved: its captions with it */
     cut(3);
     assert.deepEqual(await sync(), { updated: 'captions/Captions.vtt' });
-    assert.equal(told('pid:1'), 'Studio wrote captions/Captions.vtt again to match what is said in the film now.');
+    assert.equal(told('pid:1'), "Done by OpenFilm itself, not by the person nor by you: OpenFilm's automatic captions wrote captions/Captions.vtt again to match what is said in the film now. If you mention it to the person, say OpenFilm did it automatically.");
     assert.deepEqual(file().cues.map((c) => [c.start, c.end]), [[3, 5]]);
     /* a caption changed by hand: the track is the person's, another cut leaves it */
     writeFileSync(join(root, 'captions', 'Captions.vtt'), readFileSync(join(root, 'captions', 'Captions.vtt'), 'utf8').replace('Hello there', 'Hello, there'));
@@ -166,9 +169,82 @@ test('the captions of what is said: put on top once something is said, written a
   } finally { other.close(); }
 });
 
+test('a film with a caption track of its own gets no second one of what is said, even one another tool wrote', async () => {
+  /* an outside transcriber rewrote captions/字幕.vtt without Studio's note: the film's track is still its captions */
+  const root = project([{ captions: { src: 'captions/字幕.vtt', kind: 'captions', label: '字幕' }, clips: [] }, { clips: [{ id: 'vo', src: 'assets/vo.mp3' }] }], {
+    'assets/vo.mp3': 'x',
+    'assets/vo.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello there\n',
+    'captions/字幕.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n你好\n',
+  });
+  const { base, close } = await serve(root);
+  try {
+    const before = readFileSync(join(root, 'film.html'), 'utf8');
+    const got = await fetch(`${base}/caption-tracks/sync`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: 'Captions' }) }).then((r) => r.json());
+    assert.deepEqual(got, {});
+    assert.equal(readFileSync(join(root, 'film.html'), 'utf8'), before, 'film.html as it was: one caption track');
+    assert.equal(existsSync(join(root, 'captions', 'Captions.vtt')), false);
+    assert.equal(readFileSync(join(root, 'captions', '字幕.vtt'), 'utf8'), 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n你好\n', 'its words left alone');
+  } finally { close(); }
+});
+
+test('opening a track from a stored subtitle look keeps the legacy display, both languages and overlapping lines, and keeps a hand edit', async () => {
+  const { subtitleLayout, SUBTITLE_LAYOUT_NOTE, writeVtt } = await import('../lib/captions.mjs');
+  const { filmSubtitleAt, filmSubtitleFrameHtml } = await import('./film-subtitle.mjs');
+  const transcript = 'WEBVTT\n\n00:00:00.250 --> 00:00:01.000\nONE 中文\n\n00:00:00.750 --> 00:00:01.500\nTWO 🎬\n';
+  const root = project([{ clips: [{ id: 'vo', src: 'assets/vo.wav' }] }], {
+    'assets/vo.wav': 'fixture', 'assets/vo.vtt': transcript,
+    '.openfilm/subtitles.json': JSON.stringify({ pos: { x: .5, y: .75 }, font: { sizePct: 6 }, language: 'en', bilingual: true, fadeMs: 125 }),
+  });
+  const { base, close } = await serve(root);
+  const sync = () => fetch(`${base}/caption-tracks/sync`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.json());
+  const styleFile = join(root, '.openfilm/subtitles.json');
+  const before = readFileSync(styleFile, 'utf8');
+  try {
+    const { made } = await sync();
+    const file = join(root, made), read = () => readVtt(readFileSync(file, 'utf8'));
+    const vtt = read(), layout = await subtitleLayout(vtt);
+    assert.equal(layout.style.fadeMs, 125);
+    assert.equal(layout.style.language, 'en');
+    assert.equal(layout.cues.length, 2);
+    assert.equal(filmSubtitleAt(layout.cues, 749).text, 'ONE 中文');
+    assert.equal(filmSubtitleAt(layout.cues, 750).text, 'TWO 🎬');
+    assert.equal(filmSubtitleAt(layout.cues, 1500), null);
+    assert.match(filmSubtitleFrameHtml(layout.cues, layout.style, { w: 640, h: 360 }, 875), /font-size:22px/);
+    // A previously auto-migrated file upgrades only when its ordinary content is identical.
+    writeFileSync(file, writeVtt({ ...vtt, notes: vtt.notes.filter((n) => !n.startsWith(SUBTITLE_LAYOUT_NOTE)) }));
+    assert.deepEqual(await sync(), { updated: made });
+    assert.ok(await subtitleLayout(read()));
+    const custom = readFileSync(file, 'utf8').replace('color: #ffffff', 'color: #007700').replace('region:main align:center', 'line:12% align:left');
+    writeFileSync(file, custom);
+    assert.equal(await subtitleLayout(read()), null);
+    assert.deepEqual(await sync(), {});
+    assert.equal(readFileSync(file, 'utf8'), custom);
+    assert.equal(readFileSync(styleFile, 'utf8'), before);
+    assert.equal(await subtitleLayout(readVtt(transcript)), null, 'ordinary WebVTT keeps its simultaneous cues');
+  } finally { close(); }
+});
+
+test('legacy rendering metadata preserves bilingual projected words, exact karaoke durations and a speaker without duplicating translations', async () => {
+  const { subtitleLayout, subtitleLayoutNote, writeVtt } = await import('../lib/captions.mjs');
+  const { filmSubtitleShown, filmSubtitleFrameHtml } = await import('./film-subtitle.mjs');
+  const style = { ...FILM_SUBTITLE_DEFAULT, language: 'en', bilingual: true, karaoke: { mode: 'box', color: '#ddac01' }, fadeMs: 125 };
+  const first = { text: '中文', speaker: '李', startMs: 250, durMs: 500, alt: { en: 'Test' } };
+  const second = { text: '无译文', speaker: '李', startMs: 750, durMs: 1000, words: [{ text: '无', startMs: 798, durMs: 110 }] };
+  const projected = filmSubtitleShown([first, second], style);
+  const vtt = readVtt(subtitlesVtt(projected, style));
+  vtt.notes.push(await subtitleLayoutNote(vtt, style, projected));
+  const actual = await subtitleLayout(readVtt(writeVtt(vtt)));
+  assert.deepEqual(actual.cues.map((c) => c.text), ['中文\nTest', '无译文']);
+  assert.equal(actual.cues[0].speaker, '李');
+  assert.deepEqual(actual.cues[1].words, second.words);
+  for (const t of [250, 300, 500, 750, 799, 908, 1200]) {
+    const size = { w: 360, h: 640 };
+    assert.equal(filmSubtitleFrameHtml(actual.cues, actual.style, size, t), filmSubtitleFrameHtml([first, second], style, size, t));
+  }
+});
 test('the editing manual says Studio adds the caption track of what is said by itself, unasked', () => {
   const manual = readFileSync(new URL('../skills/film/SKILL.md', import.meta.url), 'utf8');
-  assert.match(manual, /Studio adds a caption track of them to film\.html by itself/);
+  assert.match(manual, /Studio adds a caption track of them to film\.html by itself, unless the film has a caption track already/);
   assert.doesNotMatch(manual, /When the person asks for captions/);
 });
 

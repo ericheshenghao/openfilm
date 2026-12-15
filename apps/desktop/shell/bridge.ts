@@ -15,6 +15,7 @@ import { linkIntoPart, referenceIntoPart, referenceOutOfPart } from 'openfilm/st
 import { answerPartTabs, partTabs, setPartAim, setRunningTurns, showPart, type PartAimBy, type PartTabsAsk, type PartTabsShown, type PartTurn } from 'openfilm/studio-ui/lib/part-tabs.ts';
 import { typedAddress } from '../src/browser-policy.mjs';
 import { macInset, windowsInset } from '../src/titlebar.mjs';
+import { windowRect } from '../src/page-zoom.mjs';
 import { DESKTOP_TITLEBAR_HEIGHT, workspaceChatWidth } from 'openfilm/studio-ui/lib/workspaces.ts';
 import type { CommunityItem, HostAgent, HostAsk, ConversationManagerSlot, HostConversationEdit, HostConversationList, HostProjectConversations, HostProject as Project, HostUpdate, HostUpdateState, HostWorkbench, HostWorkbenchWindow, Reference, ReferenceSelection, StudioCommand, StudioHost, StudioReferences } from 'openfilm/studio-ui/lib/host.ts';
 
@@ -29,7 +30,8 @@ interface Native {
   revealPath(path: string): Promise<void>;
   pickFolder(options?: { title?: string; button?: string; at?: string }): Promise<string | null>;
   pickFiles(options?: { title?: string; button?: string }): Promise<string[]>;
-  capture(rect: { x: number; y: number; width: number; height: number }): Promise<string | null>;
+  /* base64: a JPEG, or a PNG with `lossless` */
+  capture(rect: { x: number; y: number; width: number; height: number }, how?: { lossless?: boolean }): Promise<string | null>;
   agents: NonNullable<StudioHost['agents']>;
   /* the connectors (src/connectors.mjs) */
   connectors: NonNullable<StudioHost['connectors']>;
@@ -37,6 +39,7 @@ interface Native {
   conversations: Required<Pick<NonNullable<StudioHost['conversations']>, 'list' | 'listMany'>> & {
     /* `message`: a new conversation's first message, sent by its chat as it opens */
     open(projectId: string, sessionId: string | null, message?: string): Promise<unknown>;
+    switching(): void;
     onSelect(listener: Listener<{projectId: string; sessionId: string | null; message?: string}>): Stop;
     edit(projectId: string, sessionId: string, edit: HostConversationEdit): Promise<boolean>;
     onEdit(listener: Listener<{projectId: string; sessionId: string; edit: HostConversationEdit}>): Stop;
@@ -353,7 +356,7 @@ function tellTurns() {
 }
 project.on(() => tellTurns());
 /* where the chat's agent is (lib/part-tabs setPartAim), on the chat's project's tabs while the chat is open */
-let aimOfChat: { named: readonly string[]; by: PartAimBy; last?: readonly string[] } | null = null;
+let aimOfChat: { by: PartAimBy; last?: readonly string[] } | null = null;
 function tellAim() {
   const own = project.get();
   /* an editor's own window: as the main window's chat said it (only while it is open) */
@@ -449,7 +452,7 @@ const asks = signal<HostAsk[]>([]);
 let answerAsk: (id: string, allow: boolean, feedback?: string) => void = () => {};
 
 /* ── Settings → Developer (kept by the app): Studio switches it, the chat shows each turn's log and changes by it ── */
-interface AppPrefs { developer: boolean; changes: boolean; notify?: boolean; tray?: boolean }
+interface AppPrefs { developer: boolean; changes: boolean; notify?: boolean; notifyExports?: boolean; tray?: boolean }
 const developerOf = (prefs: AppPrefs) => ({ logs: prefs.developer === true, changes: prefs.changes !== false });
 const developer = {
   get: async () => developerOf(await native.prefs.get()),
@@ -461,11 +464,14 @@ const developer = {
 };
 
 /* ── Settings → Advanced (kept by the app): the system's notifications of a turn done, stopped or waiting ── */
-const notifications = {
-  get: async () => (await native.prefs.get()).notify === true,
-  set: (on: boolean) => native.prefs.set({ notify: on }),
-  onChange: (listener: Listener<boolean>) => native.prefs.onChange((prefs) => listener(prefs.notify === true)),
-};
+function notificationPreference(key: 'notify' | 'notifyExports') {
+  return {
+    get: async () => (await native.prefs.get())[key] === true,
+    set: (on: boolean) => native.prefs.set({ [key]: on }),
+    onChange: (listener: Listener<boolean>) => native.prefs.onChange((prefs) => listener(prefs[key] === true)),
+  };
+}
+const notifications = notificationPreference('notify');
 
 /* ── Settings › General (kept by the app, Windows only): × puts the window in the notification area (src/tray.mjs) ── */
 const tray = {
@@ -554,12 +560,18 @@ export const host: StudioHost = {
   /* after any reference still being pictured, so one closed at once is not put back after */
   unrefer: (reference) => { pictured = pictured.then(() => unrefer.set(toChat(reference))); },
   /* a part of the window as it is on screen, the overlays that ask to step aside hidden meanwhile (withPicture's way) */
-  capture: async (rect) => {
+  capture: async (rect, how) => {
     document.documentElement.toggleAttribute('data-capturing', true);
     try {
       await nextFrame();
-      const jpeg = await native.capture(rect).catch(() => null);
-      return jpeg ? `data:image/jpeg;base64,${jpeg}` : null;
+      const lossless = how?.lossless === true;
+      const data = await native.capture(rect, lossless ? { lossless } : undefined).catch(() => null);
+      if (!data) return null;
+      /* what the app took (main.mjs: the rect in the window's px, its edges rounded), in the page's px again */
+      const z = native.zoomFactor();
+      const w = windowRect(rect, z);
+      how?.taken?.({ x: w.x / z, y: w.y / z, width: w.width / z, height: w.height / z });
+      return `data:image/${lossless ? 'png' : 'jpeg'};base64,${data}`;
     } finally {
       document.documentElement.toggleAttribute('data-capturing', false);
     }
@@ -620,6 +632,7 @@ export const host: StudioHost = {
   asks: { show: (list, answer) => { answerAsk = answer; asks.set(list); } },
   developer,
   notifications,
+  ...(native.platform === 'darwin' ? { exportNotifications: notificationPreference('notifyExports') } : {}),
   ...(native.platform === 'win32' ? { tray } : {}),
   update,
   folders: { pick: native.pickFolder, pickFiles: native.pickFiles, pathOf: native.pathForFile },
@@ -754,6 +767,7 @@ const ready = hello.then((h) => {
   onTheme: theme.on,
   onLanguage: language.on,
   onProject: (listener: Listener<Project>) => project.on((p) => { if (p) listener(p); }),
+  switchingConversation: native.conversations.switching,
   publishConversations: publishConversations,
   conversationManagerSlot: managerSlot.get,
   onConversationManagerSlot: managerSlot.on,
@@ -810,7 +824,7 @@ const ready = hello.then((h) => {
   /* the turns running now, each by the folder of its project */
   setTurnsRunning(list: ReadonlyArray<PartTurn & { project: string }>) { turnsRunning = list; tellTurns(); },
   /* the chat's conversation and its agent, and the parts the message being written names: the tabs say where it is */
-  setPartAim(aim: { named: readonly string[]; by: PartAimBy; last?: readonly string[] } | null) { aimOfChat = aim; tellAim(); },
+  setPartAim(aim: { by: PartAimBy; last?: readonly string[] } | null) { aimOfChat = aim; tellAim(); },
   /* what a tab asks of the chat (undo a turn, show its conversation, name the part), while the chat takes it */
   onPartAsk: (listener: Listener<PartTabsAsk>) => {
     partAsker = listener;

@@ -28,6 +28,19 @@ const timeline = {
   ],
 };
 
+test('media-rep resolves bundled media beside the document after a move and preserves outside originals', () => {
+  const folder = join(tmpdir(), '工程 & 旧'), moved = join(tmpdir(), '迁移 #1'), media = "样片 50% & #1.mov";
+  const paths = [join(folder, 'media', media), join(folder + ' 2', media), join(folder, 'linked', 'still.png')];
+  const plan = { ...timeline, files: timeline.files.map((f, i) => ({ ...f, path: paths[i], job: { kind: i === 2 ? 'link' : 'copy' } })) };
+  for (const input of [plan, [{ timeline: plan }]]) {
+    const xml = fcpxmlDocument(input, { mediaBase: folder });
+    const urls = [...xml.matchAll(/<media-rep[^>]*src="([^"]+)"/g)].map((m) => m[1].replaceAll('&amp;', '&'));
+    assert.ok(urls[0].startsWith('./media/'));
+    assert.deepEqual(urls.map((url) => fileURLToPath(new URL(url, pathToFileURL(join(moved, 'Film.fcpxml'))))),
+      [join(moved, 'media', media), paths[1], paths[2]]);
+  }
+});
+
 test('continuous main-track pictures occupy the primary storyline instead of connecting to a gap', () => {
   const xml = fcpxmlDocument({ ...timeline, video: [
     { enabled: true, clips: [
@@ -148,6 +161,23 @@ test('subtitle titles on an audio-only timeline omit empty cues and end at the n
   assert.equal((xml.match(/<title /g) ?? []).length, 2);
   assert.match(xml, /<gap[^>]*>\s*<title ref="subtitle-title" name="First" lane="1" offset="0\/25s" start="0s" duration="25\/25s"/);
   assert.match(xml, /name="Second" lane="1" offset="25\/25s" start="0s" duration="25\/25s"/);
+});
+
+test('connections at cuts use the next source or gap, even when tracks visit frames out of order', () => {
+  const [main, layer] = timeline.video;
+  const next = { ...main.clips[0], name: 'next', start: 60, end: 80, in: 7, out: 27 };
+  const points = [89, 80, 79, 60, 59, 15, 14, 0];
+  const clips = points.map((start) => ({
+    ...layer.clips[0], name: 'at-' + start, start, end: start + 1, out: 1,
+  }));
+  const xml = fcpxmlDocument({ ...timeline, video: [{ ...main, clips: [next, ...main.clips] }, { ...layer, clips }] });
+  const offsets = [...xml.matchAll(/name="at-(\d+)" lane="1" offset="(\d+)\/30000s"/g)]
+    .map((m) => [Number(m[1]), Number(m[2]) / 1001]).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(offsets, [[0, 0], [14, 14], [15, 30], [59, 74], [60, 7], [79, 26], [80, 0], [89, 9]]);
+  for (const start of [-1, 90]) {
+    const bad = { ...layer, clips: [{ ...layer.clips[0], start, end: start + 1, out: 1 }] };
+    assert.throws(() => fcpxmlDocument({ ...timeline, video: [main, bad] }), /no primary storyline segment/);
+  }
 });
 
 test('invalid plans fail instead of silently attaching a connection to an unrelated primary clip', () => {

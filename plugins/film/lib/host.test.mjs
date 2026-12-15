@@ -11,6 +11,68 @@ import { join } from 'node:path';
 import { drawingOf, drawsTiles, FilmPage, firstWay, launch, LINUX_WAYS, listenLocal, presentsVideo, serve, WINDOWS_WAYS } from './host.mjs';
 import { locate } from './shared.mjs';
 
+test('a queued Mac timeline receives its frozen text on the first response', { skip: process.platform !== 'darwin' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'of-frozen-timeline-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const frozen = '<!-- 字幕与作者的 </script> 标记 --><section></section>';
+  const updated = '<section><!-- edited after submission --></section>';
+  const nested = '<section><!-- separate timeline --></section>';
+  mkdirSync(join(root, 'timelines', 'part'), { recursive: true });
+  writeFileSync(join(root, 'film.html'), updated);
+  writeFileSync(join(root, 'timelines', 'part', 'film.html'), nested);
+
+  const queued = await serve(root, { timeline: frozen });
+  const live = await serve(root);
+  t.after(() => Promise.all([queued.close(), live.close()]));
+  const read = async (/** @type {string} */ url) => {
+    const response = await fetch(url);
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  const page = await read(queued.url + '/film.html');
+  const embedded = page.match(/window\.filmHost\.frozenTimeline=(.*?)<\/script>/s);
+  assert.ok(embedded);
+  assert.equal(JSON.parse(embedded[1]), frozen);
+  assert.equal(await read(queued.url + '/film.html?film-host=0'), frozen);
+  assert.equal(await read(live.url + '/film.html?film-host=0'), updated);
+  assert.doesNotMatch(await read(live.url + '/film.html'), /window\.filmHost\.frozenTimeline=/);
+  assert.equal(await read(queued.url + '/timelines/part/film.html?film-host=0'), nested);
+  assert.doesNotMatch(await read(queued.url + '/timelines/part/film.html'), /window\.filmHost\.frozenTimeline=/);
+});
+
+test('a timeline frame error identifies the actual clip and the requested timeline second', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-page-frame-error-'));
+  const scene = `<script>window.__filmFailedPage=()=>({clip:'wrong',source:'one/title.html'});window.film={duration:4,frame(t){if(t>=1.5)throw Error('clip "wrong" (other.html): failed')}}</script>`;
+  mkdirSync(join(root, 'one')); mkdirSync(join(root, 'two'));
+  writeFileSync(join(root, 'one/title.html'), '<script>window.film={duration:4,frame(){}}</script>');
+  writeFileSync(join(root, 'two/title.html'), scene);
+  writeFileSync(join(root, 'film.html'), '<section><iframe id="intro" src="one/title.html#t=0,2"></iframe><iframe id="片段-B" src="two/title.html#t=1,3" at="2"></iframe></section>');
+  const site = await serve(root);
+  let browser;
+  try {
+    browser = await launch();
+    const timeline = await FilmPage.open(browser, site.url, 'film.html');
+    await timeline.seek(2.25);
+    await assert.rejects(timeline.seek(2.5), error => {
+      assert.deepEqual(error.pageFrameFailure, { clip: '片段-B', source: 'two/title.html', time: 2.5 });
+      assert.match(error.message, /at its 1.5s/);
+      return true;
+    });
+    await timeline.close();
+    const alone = await FilmPage.open(browser, site.url, 'two/title.html');
+    await assert.rejects(alone.seek(2), error => {
+      assert.equal(error.pageFrameFailure, undefined);
+      assert.match(error.message, /wrong/);
+      return true;
+    });
+    await alone.close();
+  } finally {
+    await browser?.close();
+    await site.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('analysis fingerprints distinguish replaced media even when its name, size and modified date match', async () => {
   const root = mkdtempSync(join(tmpdir(), 'of-media-identity-')), file = join(root,'v.mp4');
   writeFileSync(file, 'first'); const site = await serve(root);
@@ -21,6 +83,40 @@ test('analysis fingerprints distinguish replaced media even when its name, size 
     const replacement = join(root,'next.mp4'); writeFileSync(replacement,'other'); fs.utimesSync(replacement,atime,mtime); fs.renameSync(replacement,file);
     assert.notEqual(await identity(),original);
   } finally { await site.close(); rmSync(root,{recursive:true,force:true}); }
+});
+
+test('Windows frame clock and media facts recheck a junction even when the source has already been probed', {
+  skip: process.platform !== 'win32',
+}, async t => {
+  try { execFileSync('ffprobe', ['-version'], { stdio: 'ignore', windowsHide: true }); }
+  catch { return t.skip('no ffprobe'); }
+  const dir = mkdtempSync(join(tmpdir(), 'of-clock-links-'));
+  const home = process.env.OPENFILM_HOME;
+  process.env.OPENFILM_HOME = join(dir, 'home');
+  const root = join(dir, 'project'), link = join(root, 'assets', 'reel');
+  const local = join(root, 'local'), away = join(dir, 'outside');
+  let site;
+  t.after(async () => {
+    await site?.close();
+    if (home === undefined) delete process.env.OPENFILM_HOME;
+    else process.env.OPENFILM_HOME = home;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  mkdirSync(join(root, 'assets'), { recursive: true });
+  for (const folder of [local, away]) {
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'take.y4m'), 'YUV4MPEG2 W2 H2 F25:1 Ip A1:1 C420jpeg\nFRAME\n000000');
+  }
+  symlinkSync(local, link, 'junction');
+  site = await serve(root);
+  const ask = route => fetch(`${site.url}/__film/${route}?of=assets/reel/take.y4m`).then(r => r.json());
+  const probe = () => Promise.all([ask('frame-duration'), ask('media-facts')]);
+  const [clock, facts] = await probe();
+  assert.equal(clock.seconds, .04);
+  assert.deepEqual([facts.w, facts.h], [2, 2]);
+  fs.unlinkSync(link);
+  symlinkSync(away, link, 'junction');
+  assert.deepEqual(await probe(), [{ seconds: null }, null]);
 });
 
 test('cancelled media requests close their files so the project can be renamed', { timeout: 10000 }, async (t) => {
@@ -598,6 +694,22 @@ const flakyCapture = (fails, error) => {
   return page;
 };
 
+test('a revealed video with a seek listener gets a fresh picture without seeking again', async () => {
+  const page = flakyCapture(0, '');
+  page.pageReveals = true;
+  page.unobservedReveals = async () => false;
+  page.cdp.send = async () => ({ data: Buffer.from(++page.asked === 1 ? 'stale' : 'visible').toString('base64') });
+  page.page.evaluate = async (task) => {
+    assert.doesNotMatch(String(task), /__filmRefreshPageReveals/);
+    page.waited++;
+  };
+  assert.equal(String(await page.capture()), 'visible');
+  assert.equal(page.asked, 2);
+  assert.equal(String(await page.capture()), 'visible');
+  assert.equal(page.asked, 3);
+  assert.equal(page.waited, 1);
+});
+
 test('a frame whose picture Chromium could not give is asked for again after two frames', async () => {
   const empty = 'cdpSession.send: Protocol error (Page.captureScreenshot): Unable to capture screenshot';
   const page = flakyCapture(2, empty);
@@ -612,4 +724,44 @@ test('a frame whose picture Chromium could not give is asked for again after two
   const other = flakyCapture(1, 'cdpSession.send: Target closed');
   await assert.rejects(other.capture(), /Target closed/);
   assert.equal(other.asked, 1);
+});
+
+test('empty Mac and Windows capture replies retry the current composited frame and stop at the existing bound', { skip: !['darwin', 'win32'].includes(process.platform) }, async () => {
+  for (const empties of [0, 1, 3, 4]) {
+    const frame = flakyCapture(0, '');
+    frame.cdp.send = async () => ({ data: ++frame.asked <= empties ? '' : Buffer.from('image').toString('base64') });
+    if (empties < 4) assert.equal(String(await frame.capture()), 'image');
+    else await assert.rejects(frame.capture(), /Unable to capture screenshot/);
+    assert.equal(frame.asked, Math.min(empties + 1, 4));
+    assert.equal(frame.waited, Math.min(empties, 3));
+  }
+});
+
+test('media preparation sees the same requester as byte range substitution', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'of-media-reference-')));
+  writeFileSync(join(root, 'cut.mp4'), 'abcdefgh');
+  const prepared = [], served = [];
+  const site = await serve(root, {
+    prepare: (file, query, source, referer) => { prepared.push(referer); return Promise.resolve(); },
+    swap: (file, query, source, referer) => { served.push(referer); return null; },
+  });
+  try {
+    const sources = [site.url + '/film.html?x=1', site.url + '/child.html', undefined];
+    for (const referer of sources) {
+      const res = await fetch(site.url + '/cut.mp4', { headers: { range: 'bytes=1-3', ...(referer ? { referer } : {}) } });
+      assert.equal(res.status, 206);
+      assert.equal(await res.text(), 'bcd');
+    }
+    assert.deepEqual(prepared, sources);
+    assert.deepEqual(served, sources);
+    for (const flag of ['film-facts', 'of-original']) {
+      const res = await fetch(site.url + '/cut.mp4?' + flag);
+      await res.arrayBuffer();
+    }
+    assert.deepEqual(prepared, sources);
+    assert.deepEqual(served, sources);
+  } finally {
+    await site.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -22,6 +22,8 @@ const crossings = (file, start) => {
 
 test('multi-range video joins only selected frames, with matching sound and retimed sidecar captions', { skip: !hasFfmpeg, timeout: 120_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'openfilm-ranges-'));
+  const testHome = process.env.OPENFILM_HOME;
+  process.env.OPENFILM_HOME = join(root, 'state');
   const queue = createExports({ captions: async () => ({ cues: [{ startMs: 0, durMs: 500, text: 'Early' }, { startMs: 500, durMs: 700, text: 'Late' }], style: {} }) });
   try {
     writeFileSync(join(root, 'page.html'), '<!doctype html><body style="margin:0"><script>window.film={width:320,height:180,duration:1.2,frame(t){document.body.style.background=t<.5?"#e02020":"#2040e0"}}</script>');
@@ -64,11 +66,13 @@ test('multi-range video joins only selected frames, with matching sound and reti
     assert.match(readFileSync(clamped.outputs.find((file) => file.endsWith('.srt')), 'utf8'), /00:00:00,200 --> 00:00:00,300\nEarly/);
   } finally {
     await queue.stopAll();
+    if (testHome === undefined) delete process.env.OPENFILM_HOME;
+    else process.env.OPENFILM_HOME = testHome;
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('a selection can export when a trimmed clip outside it is offline', { skip: !hasFfmpeg, timeout: 30_000 }, async () => {
+test('a selection can export with offline clips outside it, including later clips without an out point', { skip: !hasFfmpeg, timeout: 30_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'openfilm-range-offline-'));
   const previousHome = process.env.OPENFILM_HOME;
   process.env.OPENFILM_HOME = join(root, 'state');
@@ -77,6 +81,8 @@ test('a selection can export when a trimmed clip outside it is offline', { skip:
     writeFileSync(join(root, 'card.html'), '<body style="background:lime"><script>window.film={duration:1,frame(){}}</script>');
     writeFileSync(join(root, 'film.html'), filmHtml({ stage: { w: 320, h: 180 }, tracks: [
       { clips: [{ src: 'card.html', id: 'card', time: [0, 1] }, { src: 'offline.html', id: 'offline', at: 1, time: [0, 1] }] },
+      { clips: [{ src: 'late.mp4', id: 'late', at: 1 }, { src: 'later.html', id: 'later', at: 2 }] },
+      { clips: [{ src: 'late.wav', id: 'music', time: [1], at: 1 }] },
       { hidden: true, clips: [{ src: 'hidden.html', id: 'hidden' }] },
       { hidden: true, clips: [], captions: { src: 'hidden.vtt', kind: 'captions' } },
     ] }));

@@ -10,7 +10,7 @@ import * as React from 'react';
 import { DOCK_GAP, DockPaneDivider, PaneDivider } from '@/components/PaneDivider';
 import { inAppWindow } from '@/lib/workbench-windows';
 import { centerOf, type BlockSpec } from '@/lib/workspaces';
-import { attached, blockKey, drawingStore, putInSlot, scopeOf, shownBlocks } from '@/studio/blocks';
+import { attached, blockKey, blockScope, drawingStore, putInSlot, scopeOf, shownBlocks } from '@/studio/blocks';
 import type { useProjectFrame } from './ProjectFrame';
 
 /** How the arrangement among the panels is hidden while something else is shown over it (a workbench kept in a box of its own, a plugin's surface, the notice that none is on): what its blocks draw on top of themselves (the edit's marks on its picture) is not seen through. */
@@ -28,8 +28,12 @@ export function Arrangement({ frame }: { frame: ReturnType<typeof useProjectFram
   const drawable = drawnIn(spec);
   /* the blocks of this page's project: each project's page kept in the window has its own places (studio/blocks) */
   const scope = frame.projectId;
-  /* a workbench that names no project draws its block in the page's one place, as before */
-  const scopeFor = (block: BlockSpec) => (drawing.has(blockKey(block.owner, block.id, scope)) || !drawing.has(blockKey(block.owner, block.id)) ? scope : '');
+  /* and of the conversation in front: each conversation's element draws in places of its own, those of the ones kept
+     behind it waiting out of sight (studio/blocks blockScope), so only the one in front is in the slots; a workbench
+     that names no conversation draws in the project's places, one that names no project in the page's one place, as
+     before */
+  const own = blockScope(scope, frame.conversation);
+  const scopeFor = (block: BlockSpec) => [own, scope, ''].find((s) => drawing.has(blockKey(block.owner, block.id, s))) ?? own;
   const keyOf = (block: BlockSpec) => blockKey(block.owner, block.id, scopeFor(block));
   const anyDrawn = Boolean(loaded) && !failure && spec.blocks.some((block) => drawing.has(keyOf(block)));
   const there = spec.blocks.filter((block) => drawing.has(keyOf(block)) && drawable(block.key) && amongDrawn[block.key]?.shown);
@@ -117,7 +121,7 @@ export function Arrangement({ frame }: { frame: ReturnType<typeof useProjectFram
   /* a block and its seam, the seam on the main block's side of it as they are drawn */
   const withSeam = (block: BlockSpec, style: React.CSSProperties) => (before(block) ? [slot(block, style), seam(block)] : [seam(block), slot(block, style)]);
   return (
-    <section ref={colRef} inert={!shown} aria-hidden={!shown} className="relative flex min-h-0 min-w-0 flex-col bg-[var(--dock-line)]"
+    <section ref={colRef} inert={!shown} aria-hidden={!shown} data-host-panel="" className="relative flex min-h-0 min-w-0 flex-col bg-[var(--dock-line)]"
       style={{ gridArea: 'main', paddingTop: inAppWindow() ? 0 : DOCK_GAP, ...places.among, ...(shown ? null : HIDDEN) }}>
       <div ref={rowRef} className="relative flex min-h-0 min-w-0 flex-1 flex-row" style={{ order: 2 * tops.length }}>
         {spec.blocks.filter((block) => block === center || beside.includes(block)).flatMap((block) => (!isThere(block) ? []

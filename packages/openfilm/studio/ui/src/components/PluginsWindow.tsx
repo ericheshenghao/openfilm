@@ -26,6 +26,7 @@ import { LargeDialog, LargeDialogGroup, LargeDialogPlace, LargeDialogSearch } fr
 import { PluginsPane, QuickSearch } from './library/PluginsPane';
 import { CommunityFrame, StoreTools, usePublishItems, type CommunityMenuItem } from './CommunityFrame';
 import { orderedHomeSections } from '@/lib/community-featured';
+import { useCommunityIndexEra, watchCommunity } from '@/lib/community-live';
 import { seenFeatured, sourcesApi } from '@/lib/project-sources';
 
 /* the side's marks: thin lines in the text's own colour, as a file browser's side draws its places */
@@ -33,7 +34,11 @@ const ICON = { size: 18, strokeWidth: 1.6 } as const;
 
 export function PluginsWindow({ projectId, onWorkbenchOn, onShowWorkbench }: { projectId: string | null; onWorkbenchOn?: (plugin: Plugin) => void; /** an editor's Open */ onShowWorkbench?: (plugin: Plugin) => void }) {
   const t = useT();
-  const { open, line, page, query: asked, sub } = usePluginsWindow();
+  const placeState = usePluginsWindow();
+  const { open, line, page, query: asked, sub } = placeState;
+  // A repeated sidebar click also produces a new navigation state.
+  React.useEffect(() => placeState.open && !placeState.page ? watchCommunity() : undefined, [placeState]);
+  const indexEra = useCommunityIndexEra();
   const language = useLanguage();
   const account = useCurrentAccount();
   /* the desktop window draws it as a page right of its sidebar (lib/side-page), else it is a window of its own */
@@ -45,7 +50,7 @@ export function PluginsWindow({ projectId, onWorkbenchOn, onShowWorkbench }: { p
     let live = true;
     void sourcesApi.featured().then((f) => { if (live) setHomeOrder(f.homeOrder); });
     return () => { live = false; };
-  }, [open]);
+  }, [open, indexEra]);
   const [query, setQuery] = React.useState('');
   const [menu, setMenu] = React.useState<{ x: number; y: number; items: ContextMenuEntry[] } | null>(null);
   /* the name of the page shown (a pack's, a film's), the way's last word */
@@ -61,8 +66,9 @@ export function PluginsWindow({ projectId, onWorkbenchOn, onShowWorkbench }: { p
   const [menuOpen, setMenuOpen] = React.useState(false);
   const results = useCommunitySearch(open ? (host && menuOpen ? query : committed).trim() : '');
   /* a store's search (River, 2026-12-07: no search or Publish in the window's top bar, they belong to each page): in the
-     plugins', skills', assets' and creators' stores a field of the store's own page narrows that store as it is typed,
-     let go when another store is shown */
+     plugins', skills', assets' and creators' stores a field of the store's own page (library/StoreSearch) shows the
+     store's matches as it is typed and narrows the store to them on Enter or 查看全部结果 (River, 2026-12-08), let go
+     when another store is shown */
   const storePlace = line === 'assets' || line.startsWith('kind:') ? 'assets' : line;
   const [storeQuery, setStoreQuery] = React.useState('');
   React.useEffect(() => { setStoreQuery(''); }, [storePlace]);
@@ -97,7 +103,7 @@ export function PluginsWindow({ projectId, onWorkbenchOn, onShowWorkbench }: { p
   /* the stores whose page has a search of its own (the films' is the films page's) */
   const ownPage = line === 'me' || line === 'studio' || line === 'publish' || line === 'write' || line.startsWith('write:') || line.startsWith('film-publish:') || line.startsWith('code-publish:') || line.startsWith('pack-publish:');
   const storeWord = ownPage ? undefined : ({ plugins: 'stores.searchPlugins', skills: 'stores.searchSkills', assets: 'stores.searchAssets', creators: 'stores.searchCreators' } as Record<string, string>)[storePlace];
-  /* what is typed is looked for in the store itself: from a sort of the skills or of the assets, back to its front */
+  /* what was asked for is looked for in the store itself: from a sort of the skills or of the assets, back to its front */
   const onStoreSearch = (value: string) => {
     setStoreQuery(value);
     if (value.trim() && ((storePlace === 'skills' && sub) || line.startsWith('kind:'))) showPluginsLine(storePlace as PluginsLine);
@@ -139,7 +145,7 @@ export function PluginsWindow({ projectId, onWorkbenchOn, onShowWorkbench }: { p
        creator studio is entered from the profile, so it hangs under it: 个人主页 › 创作者中心 › 作品 › a work */
     const own = line === 'me' || line === 'studio' || line === 'publish' || line.startsWith('write:') || line.startsWith('film-publish:') || line.startsWith('code-publish:') || line.startsWith('pack-publish:') ? t('communityHome.profile') : null;
     const studioWay = line.startsWith('write:') ? [{ label: t('studio.title'), onPick: () => showPluginsLine('studio') }, { label: t('studio.works'), onPick: () => showPluginsLine('publish') }, { label: t('works.choose_lesson') }]
-      : line.startsWith('film-publish:') ? [{ label: t('studio.title'), onPick: () => showPluginsLine('studio') }, { label: t('publishGuide.publish_film') }]
+      : line.startsWith('film-publish:') ? [{ label: t('studio.title'), onPick: () => showPluginsLine('studio') }, ...(line.startsWith('film-publish:@') ? [{ label: t('studio.works'), onPick: () => showPluginsLine('publish') }, { label: t('filmPublish.editTitle') }] : [{ label: t('publishGuide.publish_film') }])]
       : line.startsWith('code-publish:') ? [{ label: t('studio.title'), onPick: () => showPluginsLine('studio') }, { label: t('publish.titleCode') }]
       : line.startsWith('pack-publish:') ? [{ label: t('studio.title'), onPick: () => showPluginsLine('studio') }, { label: t('publish.titlePack') }]
       : line === 'studio' || line === 'publish' ? [

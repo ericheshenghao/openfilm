@@ -14,10 +14,14 @@ export declare function mixGraph(clips: MixClip[], duration: number): { inputs: 
 export declare const COMMAND_ROOM: number;
 export declare function filterScriptOption(): Promise<string>;
 export declare function kill(proc: import('node:child_process').ChildProcess): void;
+export declare function renameWithRetry(part: string, out: string, signal?: AbortSignal, opts?: { rename?: (from: string, to: string) => void; delayMs?: number }): Promise<void>;
 export declare function ffmpeg(args: string[], opts?: { input?: boolean; timeoutMs?: number; what?: string; cwd?: string; signal?: AbortSignal; onFrames?: (frames: number) => void }): { proc: import('node:child_process').ChildProcess; done: Promise<void> };
 export declare function outDir(root: string, sub: string): string;
 export declare function hash(buf: Buffer): string;
 export declare function knowAudioChannels(files: (string | { file: string; stream?: number })[], signal?: AbortSignal): Promise<void>;
+export declare function warmWindowsStorage(): Promise<void>;
+/** Pass the canonical path or the file's stat.dev to account for junctions. */
+export declare function windowsStorage(file: string, dev?: number): { kind: 'ssd' | 'hdd' | 'network' | 'unknown'; device: string };
 export declare function checkSound<T extends { src: string }>(sound: T): T;
 export declare function shown(path: string): string;
 export declare const fmt: (t: number) => string;

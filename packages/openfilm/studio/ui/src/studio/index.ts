@@ -26,7 +26,7 @@ import { readReference, type Reference, type ReferenceCard, type ReferenceImage,
 import { OWN_KIND_OWNER, referenceOf } from '@/lib/own-references';
 import type { MediaSources, WorkspaceResource } from '@/lib/workspace-resources';
 import type { ImportProgress } from '@/components/MediaPool';
-import type { SettingsSection } from '@/components/settings/SettingsModal';
+import type { SettingsPlace, SettingsSection } from '@/components/settings/SettingsModal';
 import { pluginApi, type PluginApi } from '@/lib/plugin-api';
 import { frames, frameStore } from '@/shell/frame';
 import { OPEN_SETTINGS_EVENT } from '@/components/settings/use-settings';
@@ -180,8 +180,8 @@ export function toast(message: string, options: { error?: boolean } = {}): void 
   if (options.error) shown?.showError(message); else shown?.show(message);
 }
 
-/** Open OpenFilm's Settings, on one of its sections (`models`: the services that make media). */
-export function openSettings(section: SettingsSection = 'general'): void {
+/** Open OpenFilm's Settings, on one of its sections (`models`: the services that make media; `storage`: General's Storage page). */
+export function openSettings(section: SettingsPlace = 'general'): void {
   const frame = frameStore.get();
   /* a project's page: its frame's Settings; the home (its Community): the page's own, told by an event (use-settings) */
   if (frame) frame.setSettingsOpen(section);
@@ -429,7 +429,7 @@ export {
 export { keepPages, openProject, showProjectHere } from '@/lib/navigate';
 /* a project's parts as tabs (a film's timelines): which is in front, what an agent's turn does to them (lib/part-tabs) */
 export {
-  askChat, partsSwapped, setPartTabs, showPart, type PartAgentMark, type PartAim, type PartAimBy, type PartTab, type PartTabShown, type PartTabState, type PartTabWords, type PartTabsShown, type PartTurn,
+  askChat, holdPart, partsSwapped, setPartTabs, showPart, type PartAgentMark, type PartAim, type PartAimBy, type PartTab, type PartTabShown, type PartTabState, type PartTabWords, type PartTabsShown, type PartTurn,
 } from '@/lib/part-tabs';
 /* what the parts' record watches and says with: the turns' writes as Studio's journal tells them, and the page's toast */
 connectPartTabs({
@@ -447,10 +447,11 @@ export const pickFolder = api.pickFolder;
  * The project's frame as the shell lays it out (`Frame`), and what a workbench tells it (`Wiring`, published with
  * openfilm/studio/react `usePublishWiring`): its picture's reload, the files it uses, its top bar, its blocks' sizes,
  * and what the library's panes do with it. A block's place and size (`BlockPlace`, `DockRect`, `BlockRoom`,
- * `BlockSizer`) and the blocks attached to it (`attachedBlocks`, `blockKey`).
+ * `BlockSizer`) and the blocks attached to it (`attachedBlocks`, `blockKey`), of a project's page and the conversation
+ * whose element draws them (`blockScope`).
  */
 export type { Frame, Wiring } from '@/shell/frame';
-export { attachedBlocks, blockKey } from './blocks';
+export { attachedBlocks, blockKey, blockScope } from './blocks';
 export type { BlockPlace } from '@/lib/workspaces';
 export type { DockRect } from '@/lib/workspace-dock';
 export type { BlockRoom, BlockSizer } from '@/lib/workspace-preview';
@@ -494,7 +495,7 @@ export { partNow, partsAll, provideParts, usePart, onParts, type PartName, type 
 export { projectCalls, chromiumBased } from './base';
 export { libraryBox, isClipMotion, fromLibrary, type Grade, type LibraryNames } from '@/lib/library';
 export * from '@/lib/key-press';
-export { fileRef, stillUrl } from '@/lib/file-refs';
+export { fileRef, frameUrl, stillUrl } from '@/lib/file-refs';
 export { referenceOf } from '@/lib/own-references';
 export { useSavedLooks, type SavedLook } from '@/lib/saved-looks';
 export { PLAIN } from '@/lib/plain-picture';

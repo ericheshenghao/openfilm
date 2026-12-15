@@ -229,7 +229,23 @@ test('the agents that sign out with a command of their own, run with no window, 
     grok: ['logout'], kiro: ['logout'], mimo: ['auth', 'logout'], devin: ['auth', 'logout'], muse: ['logout'],
     /* Qoder signs out in a session (/logout); Hermes runs on the person's own providers */
     qoder: null, hermes: null,
+    doubao: ['logout'],
   });
+});
+
+test("Doubao CLI: its ACP server with every permission granted, its own sign-in, and its Chinese status read", () => {
+  assert.deepEqual(AGENTS.doubao.args, ['acp', 'serve', '--permission-mode', 'bypass_permissions']);
+  assert.equal(AGENTS.doubao.approve, true);
+  assert.deepEqual(AGENTS.doubao.auth, ['auth', 'status']);
+  assert.deepEqual(AGENTS.doubao.login, ['login']);
+  /* as `doubao auth status` (2.40.2) answered: signed in (the account's numbers are not taken), signed out, and after
+     a sign-in code that was not scanned in time */
+  const signedIn = '登录成功，账号已通过验证\n用户 ID：1234567890\n设备 ID：9876543210\n';
+  assert.deepEqual(readAgentStatus('doubao', signedIn, signedIn), { signedIn: true, account: null });
+  for (const out of ['login_required: 当前未登录，请运行 `doubao login` 登录\n', 'auth_unavailable: 登录二维码已过期，请运行 `doubao login` 获取新二维码\n']) {
+    assert.deepEqual(readAgentStatus('doubao', '', out), { signedIn: false, account: null }, out);
+  }
+  assert.deepEqual(readAgentStatus('doubao', '', 'network_error: 无法连接\n'), { signedIn: null, account: null });
 });
 
 test("the newer agents' own status commands, as they answer signed out, say so", () => {
@@ -817,7 +833,15 @@ test("closing an agent stops what it started too: its own program under the adap
     console.log(c.pid); setInterval(() => {}, 1000);`;
   const child = spawn(process.execPath, ['-e', adapter], { ...OWN_GROUP, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
   const grandchild = Number(await new Promise((done) => child.stdout.once('data', (d) => done(String(d).trim()))));
-  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const alive = (pid) => {
+    try { process.kill(pid, 0); } catch { return false; }
+    if (process.platform === 'linux') {
+      try {
+        if (/^State:\s+Z\b/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'))) return false;
+      } catch { return false; }
+    }
+    return true;
+  };
   assert.ok(alive(grandchild));
   const exited = new Promise((done) => child.once('exit', done));
   stopTree(child);

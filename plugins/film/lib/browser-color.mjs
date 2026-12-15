@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sharedHome } from 'openfilm/kernel/locations';
-import { encoders } from 'openfilm/kernel/encoders';
+import { appleSoftwareHevc10, encoders, usesAppleSoftwareHevc10 } from 'openfilm/kernel/encoders';
 import { guessedColors } from 'openfilm/kernel/seekable';
 import { hash } from './shared.mjs';
 
@@ -99,12 +99,22 @@ export function lookFilter(css) {
 /** Where tables are kept: OpenFilm's shared cache, for every project. */
 export const looksDir = () => join(sharedHome(), 'cache', 'looks');
 
+/** These Windows charts are lossless stills. Their first picture also supplies the sample at one second.
+ * @param {Kind} kind */
+function staticChart(kind) {
+  if (process.platform !== 'win32' || kind.source !== 'video') return false;
+  if (kind.codec === 'hevc' && kind.depth === 10) return true;
+  if (kind.depth !== 8 || !['hevc', 'vp9'].includes(kind.codec)) return false;
+  return ['bt709', 'smpte170m'].includes(kind.matrix) && (!kind.primaries || kind.primaries === kind.matrix)
+    && (!kind.transfer || kind.transfer === 'bt709' || kind.transfer === 'smpte170m');
+}
+
 /**
  * The patches of a kind as the frame of a file the browser plays (a video's frames, or a PNG for a still), in `dir`;
  * null when this ffmpeg cannot write that codec.
- * @param {Kind} kind @param {string} dir @returns {Promise<{ name: string, w: number, h: number } | null>}
+ * @param {Kind} kind @param {string} dir @param {boolean} [apple10] @returns {Promise<{ name: string, w: number, h: number } | null>}
  */
-async function patches(kind, dir) {
+export async function patches(kind, dir, apple10 = false) {
   const rows = Math.ceil(SIDE ** 3 / COLUMNS);
   const w = COLUMNS * PATCH, h = rows * PATCH;
   const level = (/** @type {number} */ i) => i / (SIDE - 1);
@@ -154,7 +164,7 @@ async function patches(kind, dir) {
      (lossless H.264 is a profile the Mac's decoder does not take), each patch one flat block; AV1 by SVT-AV1 or libaom
      (CRF 1 is not lossless); VP9 by libvpx, in WebM, which says its colors. Null when this ffmpeg has no such encoder:
      that footage is drawn by the browser, as before it was learned */
-  const vui = kind.codec === 'hevc' ? ['-c:v', 'libx265', '-x265-params', ['lossless=1', 'log-level=error', kind.primaries && `colorprim=${kind.primaries}`,
+  const vui = apple10 ? [...appleSoftwareHevc10, ...said, '-tag:v', 'hvc1'] : kind.codec === 'hevc' ? ['-c:v', 'libx265', '-x265-params', ['lossless=1', 'log-level=error', kind.primaries && `colorprim=${kind.primaries}`,
     kind.transfer && `transfer=${kind.transfer}`, `colormatrix=${kind.matrix}`, `range=${kind.range === 'tv' ? 'limited' : 'full'}`].filter(Boolean).join(':'), '-tag:v', 'hvc1']
     : kind.codec === 'h264' ? ['-c:v', 'libx264', '-profile:v', 'high', '-qp', '1', '-preset', 'veryslow', ...said]
       : kind.codec === 'av1' ? (have.has('libsvtav1') ? ['-c:v', 'libsvtav1', '-preset', '8', '-svtav1-params', 'lossless=1', ...said]
@@ -162,7 +172,18 @@ async function patches(kind, dir) {
         : kind.codec === 'vp9' && have.has('libvpx-vp9') ? ['-c:v', 'libvpx-vp9', '-lossless', '1', '-row-mt', '1', ...said] : null;
   if (!vui) return null;
   const name = kind.codec === 'vp9' ? 'patches.webm' : 'patches.mp4';
-  await run(['-f', 'rawvideo', '-pix_fmt', pix, '-s', `${w}x${h}`, '-r', '30', '-i', 'pipe:0', '-vf', `setparams=${tags},loop=59:1:0`, ...vui, '-pix_fmt', pix, join(dir, name)], raw);
+  // Keep the two-second duration while encoding only two copies of a static chart.
+  const fast = !apple10 && staticChart(kind);
+  const patchFps = apple10 || fast || kind.codec === 'h264' ? 1 : 30;
+  await run(['-f', 'rawvideo', '-pix_fmt', pix, '-s', `${w}x${h}`, '-r', String(patchFps), '-i', 'pipe:0', '-vf', `setparams=${tags},loop=${2 * patchFps - 1}:1:0`,
+    ...vui, ...(fast && kind.codec === 'hevc' ? ['-preset', 'ultrafast'] : []), '-pix_fmt', apple10 ? 'p010le' : pix, join(dir, name)], raw);
+  if (apple10 || fast) {
+    // The LUT entries assume exact input codes. Check the decoded picture at the time used by the sampler.
+    // Request the full-range 8-bit planes as such. A limited-range conversion would change the patch codes.
+    const decodedPix = !wide && kind.range === 'pc' ? 'yuvj420p' : pix;
+    const decoded = await run([...(apple10 ? ['-ss', '1'] : []), '-i', join(dir, name), '-frames:v', '1', '-pix_fmt', decodedPix, '-f', 'rawvideo', 'pipe:1']);
+    if (!decoded.equals(raw)) return null;
+  }
   return { name, w, h };
 }
 
@@ -184,23 +205,28 @@ function run(args, input) {
  * @returns {Promise<string | null>}
  */
 export async function learnedLook(browser, kind, filter, { renderer = '' } = {}) {
-  const key = hash(Buffer.from(JSON.stringify([VERSION, browser.version(), process.platform, process.arch, renderer, kind, filter])));
+  const apple10 = process.platform === 'darwin' && kind.source === 'video' && kind.codec === 'hevc' && kind.depth === 10
+    && kind.matrix === 'bt2020nc' && kind.transfer === 'arib-std-b67' && kind.primaries === 'bt2020' && kind.range === 'tv'
+    && await usesAppleSoftwareHevc10(await encoders());
+  const key = hash(Buffer.from(JSON.stringify([apple10 ? 3 : VERSION, browser.version(), process.platform, process.arch, renderer, kind, filter])));
   const name = `${key}.cube`;
   const dir = looksDir();
   if (existsSync(join(dir, name))) return name;
   const learning = (learn[key] ??= (async () => {
     const work = mkdtempSync(join(tmpdir(), 'openfilm-look-'));
     try {
-      const written = await patches(kind, work);
+      const written = await patches(kind, work, apple10);
       if (!written) return null;
       const { name: media, w, h } = written;
       const tag = kind.source === 'image' ? `<img id="p" src="${media}"` : `<video id="p" src="${media}" muted preload="auto"`;
+      // Seeking within a static first picture can wait a second for a presentation that never changes.
+      const seek = kind.source === 'video' && kind.codec !== 'h264' && !staticChart(kind);
       writeFileSync(join(work, 'page.html'), `<!doctype html><html><body style="margin:0;background:#000">${tag} style="display:block;width:${w}px;height:${h}px;object-fit:fill;filter:${filter || 'none'}">
 <script>
 const p = document.getElementById('p');
 window.film = { duration: 1, width: ${w}, height: ${h},
   ready: p.tagName === 'IMG' ? p.decode() : new Promise((r) => (p.readyState >= 2 ? r() : p.addEventListener('loadeddata', r, { once: true }))),
-  frame(t) { if (p.tagName === 'VIDEO') p.currentTime = t; } };
+  frame(t) { ${seek ? 'p.currentTime = t;' : ''} } };
 </script></body></html>`);
       const { FilmPage, serve } = await import('./host.mjs');
       const site = await serve(work);

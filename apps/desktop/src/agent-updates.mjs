@@ -8,7 +8,7 @@ export const UPDATE_PACKAGES = Object.freeze({
   codex: '@openai/codex', claude: '@anthropic-ai/claude-code', copilot: '@github/copilot',
   opencode: '@opencode/cli', codebuddy: '@tencent-ai/codebuddy-code', qwen: '@qwen-code/qwen-code',
   kimi: '@moonshot-ai/kimi-code', minimax: '@minimax-ai/code',
-  qoder: '@qoder-ai/qodercli', grok: '@xai-official/grok', mimo: '@mimo-ai/cli',
+  qoder: '@qoder-ai/qodercli', grok: '@xai-official/grok', mimo: '@mimo-ai/cli', doubao: '@bytedance/doubao-cli',
 });
 const DAY = 24 * 60 * 60_000;
 const version = (text) => /\b(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/.exec(String(text ?? ''))?.[1] ?? null;
@@ -42,7 +42,19 @@ export function agentUpdatePlan(agent, { win = process.platform === 'win32', rea
   let real;
   try { real = realpath(agent.path); } catch { return { kind: 'link', url }; }
   // Bundled copies must be updated by their owning desktop app, never by installing another global CLI.
-  if (/\.app[\\/]Contents[\\/]|[\\/]Claude[\\/]claude-code[\\/]|[\\/]WindowsApps[\\/]|[\\/]resources[\\/]/i.test(real)) return { kind: 'link', url, managed: true };
+  const managedWindowsCopy = win && (
+    (id === 'codex' && /[\\/]OpenAI[\\/]Codex[\\/]bin[\\/]/i.test(real))
+    || (id === 'opencode' && /[\\/]ai\.opencode\.desktop[\\/]cli[\\/]/i.test(real))
+    || (id === 'copilot' && /[\\/]github-copilot-sdk[\\/](?:cli|runtime)[\\/]/i.test(real))
+  );
+  if (managedWindowsCopy || /\.app[\\/]Contents[\\/]|[\\/]Claude[\\/]claude-code[\\/]|[\\/]WindowsApps[\\/]|[\\/]resources[\\/]/i.test(real)) return { kind: 'link', url, managed: true };
+  /* Doubao CLI: its own `doubao update`, as its maker says (it asks to stop the instances still running, and keeps the
+     download it checked), started as the program found or, where that is the script npm's shim runs (Windows), as
+     the shim beside npm's node_modules */
+  if (id === 'doubao') {
+    const shim = win && /\.c?js$/i.test(agent.path) && /[\\/]node_modules[\\/]/i.test(real) ? child(real.replace(/[\\/]node_modules[\\/].*$/i, ''), 'doubao.cmd') : agent.path;
+    return { kind: 'command', command: `${win ? '& ' : ''}${quote(shim, win)} update` };
+  }
   const parts = real.split(/[\\/]/);
   const cask = parts.indexOf('Caskroom'), cellar = parts.indexOf('Cellar');
   const brew = cask >= 0 ? parts[cask + 1] : cellar >= 0 ? parts[cellar + 1] : null;
