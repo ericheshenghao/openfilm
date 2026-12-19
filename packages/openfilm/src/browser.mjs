@@ -226,7 +226,7 @@ export async function drawsTiles(browser, html = TILES_PAGE) {
       ({ data } = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 1920, height: 1080, scale: 1 }, fromSurface: true, optimizeForSpeed: true }));
     }
     const [mark, below] = await page.evaluate(async (base64) => {
-      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      const bytes = Uint8Array.fromBase64(base64);
       const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
       const ctx = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(1, 1).getContext('2d'));
       return [520, 805].map((y) => {
@@ -299,8 +299,11 @@ export const LINUX_WAYS = [
 export function firstWay(ways, { renderer = rendererOf, presents = presentsVideo, tiles = drawsTiles } = {}) {
   /** @type {Promise<Way> | null} what every browser after the first is opened with */
   let chosen = null;
-  /* the first of the ways still tried: past those whose videos a film never saw (videoNotShown) */
+  /* the first of the ways still tried: past those whose videos a film never saw (videoNotShown), or whose graphics
+     stopped answering (graphicsStuck) */
   let from = 0;
+  /** @type {{renderer: string, version: string, at: number} | undefined} */
+  let verified;
   /** @param {(angle: string[]) => Promise<import('playwright-core').Browser>} open */
   const pick = async (open) => {
     if (chosen) return open((await chosen).args);
@@ -308,7 +311,7 @@ export function firstWay(ways, { renderer = rendererOf, presents = presentsVideo
     let choose = () => {};
     chosen = new Promise((r) => { choose = r; });
     const read = (/** @type {import('playwright-core').Browser} */ b) => inTime(renderer(b), 30_000, 'no renderer').catch(() => 'none');
-    const shows = (/** @type {import('playwright-core').Browser} */ b) => inTime(presents(b), 30_000, '').catch(() => true);
+    const shows = (/** @type {import('playwright-core').Browser} */ b) => inTime(presents(b), 30_000, '').catch(() => null);
     const draws = (/** @type {import('playwright-core').Browser} */ b) => inTime(tiles(b), 30_000, '').catch(() => false);
     /** backends (their `--use-angle`) that reached no GPU, or drew tiles wrong on it */
     const noGpu = new Set(), wrongTiles = new Set();
@@ -327,21 +330,38 @@ export function firstWay(ways, { renderer = rendererOf, presents = presentsVideo
         await browser?.close().catch(() => {});
         continue;
       }
-      if (!await shows(browser)) {
+      // A freshly launched Studio has already tested this exact D3D11
+      // backend. Always read the worker's actual adapter before reuse.
+      const version = way === ways[0] && way.tiles ? browser.version?.() : undefined;
+      if (version && verified && verified.renderer === gpu && verified.version === version
+          && Date.now() >= verified.at && Date.now() - verified.at <= 60_000) {
+        choose(way);
+        return browser;
+      }
+      // The video and tile tests use independent contexts. Run them on
+      // the same adapter concurrently, preserving decoder fallback order.
+      const [videoOK, tilesOK] = await Promise.all([shows(browser), way.tiles ? draws(browser) : true]);
+      if (videoOK === false) {
         await browser.close().catch(() => {});
         continue;
       }
-      if (way.tiles && !await draws(browser)) {
+      if (!tilesOK) {
         wrongTiles.add(backend);
         await browser.close().catch(() => {});
         continue;
       }
+      // A timed-out video test is inconclusive. As before allow this
+      // launch to try the film, but never pass that result to a child.
+      if (version && videoOK) verified = { version, renderer: gpu, at: Date.now() };
       choose(way);
       return browser;
     }
     choose(last);
     return open(last.args);
   };
+  pick.verified = () => verified;
+  /** @param {typeof verified} result */
+  pick.inherit = result => { if (!chosen && !from) verified = result; };
   /**
    * A film's video frames were never seen in browsers whose way decodes them on the GPU, though its check passed
    * (footage it does not tell, as the check's clips do): the browsers opened from now on take the ways after it, the
@@ -351,17 +371,48 @@ export function firstWay(ways, { renderer = rendererOf, presents = presentsVideo
     const was = chosen && await chosen;
     if (!was || !was.gpu || was.args.includes(DECODED)) return false;
     from = ways.indexOf(was) + 1;
+    verified = undefined;
+    chosen = null;
+    return true;
+  };
+  /**
+   * A page in a browser of the way taken never said which chip draws it (FilmPage.gpu): its graphics stopped answering,
+   * the GPU process or its driver. The browsers opened from now on take the ways after it: the same backend with videos
+   * decoded on the CPU first, then the next backend, then the CPU. Whether they draw another way. `drawing`: the
+   * switches of the browser whose page it was (drawingOf); one opened a way they are past already (another render's
+   * page, stuck at the same time) moves them no further.
+   * @param {string[]} [drawing]
+   */
+  pick.graphicsStuck = async (drawing = []) => {
+    const was = chosen && await chosen;
+    const its = drawing.length ? ways.findIndex((w) => w.args.every((a) => drawing.includes(a))
+      && drawing.includes(DECODED) === w.args.includes(DECODED)) : -1;
+    if (its >= 0 && its < (was ? ways.indexOf(was) : from)) return true;
+    if (!was || !was.gpu) return false;
+    from = ways.indexOf(was) + 1;
     chosen = null;
     return true;
   };
   return pick;
 }
 const onWindows = firstWay(WINDOWS_WAYS);
+// Only IPC between Studio and its short-lived renderer. No persistent
+// cache or launch switches are accepted from the project.
+export const verifiedWindowsBrowser = onWindows.verified;
+export const inheritWindowsBrowser = onWindows.inherit;
 const onLinux = firstWay(LINUX_WAYS);
 
 /** A film's video frames were never seen (FilmPage.seek): on Windows and Linux, browsers opened from now on show video another way. */
 export const videoNotShown = () => (process.platform === 'win32' ? onWindows.videoNotShown()
   : process.platform === 'linux' ? onLinux.videoNotShown() : Promise.resolve(false));
+
+/**
+ * A page's graphics stopped answering (FilmPage.gpu): on Windows and Linux, browsers opened from now on draw another
+ * way. `drawing`: its browser's switches (drawingOf).
+ * @param {string[]} [drawing]
+ */
+export const graphicsStuck = (drawing) => (process.platform === 'win32' ? onWindows.graphicsStuck(drawing)
+  : process.platform === 'linux' ? onLinux.graphicsStuck(drawing) : Promise.resolve(false));
 
 /** Every browser launch() opened and that is still open. */
 const LIVE = new Set();

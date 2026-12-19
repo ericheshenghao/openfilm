@@ -32,19 +32,27 @@ export interface PageFrameFailure { clip: string; source: string; time: number }
 export declare class PageFrameError extends FrameError { localVideoTimedOut: boolean; pageFrameFailure?: PageFrameFailure }
 /** A film whose video frames this browser never showed, drawn again in browsers that show video another way. */
 export declare class VideoNotShown extends FrameError {}
+/** A page that never said which chip draws it: its browser's graphics stopped answering. `another`: browsers opened from now on draw another way. */
+export declare class GraphicsStuck extends FrameError { code: 'EXPORT_GRAPHICS_STUCK'; another: boolean }
 export declare class PagePlanningTimeout extends FrameError {}
 export declare function watchPagePlanning<T>(page: Page, work: Promise<T>, ms?: number): Promise<T>;
 /** A film's video frames were never seen: on Windows, browsers opened from now on show video another way. Whether they will. */
 export declare function videoNotShown(): Promise<boolean>;
+/** A page's graphics stopped answering: on Windows and Linux, browsers opened from now on draw another way. Whether they will. */
+export declare function graphicsStuck(drawing?: string[]): Promise<boolean>;
 /** A page's facts once ready: its length (null: it has no end), and its viewport (its own size, or 1920 × 1080 when it says none). */
 /** `sized`: the page sets its own width and height (without, it is laid out at its clip's size or the stage's). */
 export interface FilmMeta { duration: number | null; width: number; height: number; sized: boolean; sounds: FilmSound[] }
 /** One sound of the film as the built-in timeline plays it: `src` a path on the film's origin, placed at film second `at`, its source seconds [from, to). */
 /** `stream`: which of its file's sounds, from 1 (film.html's #track=); the first without one. */
 export interface FilmSound { clip: string; src: string; audioOnly?: boolean; stream?: number; at: number; from: number; to?: number; volume: number; speed: number; reverse?: boolean; fade?: [number, number]; levels?: [number, number][] }
+/** Opaque measurements tied to a frozen film's private server, entry and pixel ratio. */
+declare const measured: unique symbol;
+export interface MeasuredPages { readonly [measured]: true }
+export declare function measuredPages(film: FilmPage): Promise<MeasuredPages | null>;
 export declare class FilmPage {
   readonly scale: number;
-  static open(browser: Browser, origin: string, entry: string, opts?: { pageObserver?: () => void; scale?: number; size?: { w: number; h: number } | null; transparent?: boolean; black?: boolean; pictureOnly?: boolean; overlayFrom?: Page | null; readyMs?: number; offline?: boolean; network?: PageNetwork; waitMs?: number; onVideoNotShown?: () => Promise<boolean> }): Promise<FilmPage>;
+  static open(browser: Browser, origin: string, entry: string, opts?: { pageObserver?: () => void; scale?: number; size?: { w: number; h: number } | null; transparent?: boolean; black?: boolean; pictureOnly?: boolean; overlayFrom?: Page | null; pageFacts?: MeasuredPages | null; readyMs?: number; offline?: boolean; network?: PageNetwork; waitMs?: number; onVideoNotShown?: () => Promise<boolean> }): Promise<FilmPage>;
   page: Page;
   meta: FilmMeta;
   problems: Array<{ kind: string; message: string }>;
@@ -54,15 +62,17 @@ export declare class FilmPage {
    * into the frame (0 of 1), `preview` for a quick look rather than the film's own picture. A frame that stops getting
    * further (`filmHost.progress()`) fails after `timeoutMs`.
    */
-  seek(t: number, opts?: { timeoutMs?: number; sample?: number; samples?: number; preview?: boolean }): Promise<void>;
+  seek(t: number, opts?: { timeoutMs?: number; sample?: number; samples?: number; preview?: boolean; surface?: import('playwright-core').JSHandle }): Promise<void>;
   capture(opts?: { format?: 'png' | 'jpeg' | 'webp'; quality?: number; width?: number }): Promise<Buffer>;
   /** What the page leaves unpainted from now on: clear (a capture keeps it transparent), else black. */
   ground(clear: boolean): Promise<void>;
+  /** The chip that draws the page, as its driver names it; GraphicsStuck when the page cannot say in `ms` (30 s). */
+  gpu(opts?: { ms?: number }): Promise<string>;
   close(): Promise<void>;
 }
 /** Serves one request for the files of `root` at `path`; false when the path leaves the folder. */
-/** A video graded by LUT files (SPEC.md `--of-lut`): its graded copy's key once made, `making` while it is, null: played as it is. */
-export type Grade = (file: string, luts: string[], time: [number, number] | null) => { key: string, from?: number } | { making: true } | null | Promise<{ key: string, from?: number } | { making: true } | null>;
+/** A video graded by LUT files (SPEC.md `--of-lut`) and steadied (`--of-stabilize`): its graded copy's key once made, `making` while it is (how far along, `progress`), null: played as it is. */
+export type Grade = (file: string, luts: string[], time: [number, number] | null, steady?: { strength: number; crop: boolean } | null) => { key: string, from?: number } | { making: true, progress?: number } | null | Promise<{ key: string, from?: number } | { making: true, progress?: number } | null>;
 export declare function folderFiles(root: string, opts?: { inject?: string; timelineInject?: string; staleRevisionPage?: string; headers?: Record<string, string>; prepare?: PrepareMedia; swap?: (file: string, query?: URLSearchParams) => string | null; grade?: Grade; noFilm?: string }): (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, path: string, query?: URLSearchParams) => boolean;
 /** A video's or sound's length (s), picture size (0 for a sound) and whether it has a sound, as ffprobe reads them; null when it cannot tell. */
 export declare function mediaFacts(file: string): Promise<{ duration: number; w: number; h: number; audio?: boolean } | null>;

@@ -6,7 +6,7 @@
  * The host fills a `MediaListing` from Studio's API (`GET files`, plus `media?what=probe` for lengths and sizes) with
  * `mediaListingOf`, and turns the pane's callbacks into `PUT/PATCH/DELETE files` and `POST folders`.
  */
-import { clipKind, soundOnly } from '../../../../src/media-kind.mjs';
+import { clipKind, macHeic, soundOnly } from '../../../../src/media-kind.mjs';
 import { mediaFetch } from './media-queue.ts';
 import type { RecycleRefusal } from './recycle.ts';
 
@@ -115,6 +115,11 @@ export interface MediaSources {
   videoCopy?(file: WorkspaceResource): string;
   /** A small picture of a video (or still), when there is one; undefined: none (a still then shows itself). */
   poster?(file: WorkspaceResource): string | undefined;
+  /**
+   * A still at its full size as the film shows it, when a browser does not draw the file's own bytes (a HEIC photo,
+   * which the film's server makes a picture of). Undefined: the file itself is drawn.
+   */
+  still?(file: WorkspaceResource): string | undefined;
   /** A sound's waveform, JSON `{ peaks: number[] }` with peaks 0..1 (a 503 is asked again: still being written). */
   wave(file: WorkspaceResource): string;
   /** A web page's own poster (its middle frame); undefined falls back to the timeline's frame, then an icon. */
@@ -188,6 +193,11 @@ export function resourceKindOf(path: string, facts?: MediaFacts | null): Workspa
   const kind = clipKind(path.slice(path.lastIndexOf('/') + 1));
   if (soundOnly(path, facts)) return 'audio';
   return kind === 'still' ? 'image' : kind === 'sound' ? 'audio' : kind === 'page' ? 'mg' : kind === 'video' ? 'video' : 'other';
+}
+
+/** Whether Studio's poster is the picture of this file: a video's, or a Mac HEIC photo's, which a browser cannot draw. */
+export function usesStudioPoster(file: WorkspaceResource): boolean {
+  return file.kind === 'video' || (file.kind === 'image' && macHeic(file.path));
 }
 
 /**

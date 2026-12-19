@@ -3,7 +3,8 @@
  * upload's details (River, 2026-12-06, picking design A of two: "用A"). At the left, what is written of it, in cards:
  *   - its details: its title and its 简介 (each with how much is written; the 简介 no longer than a card holds, the
  *     rest said in the 说明), as a video site's title and description;
- *   - its cover: the project's, which its card shows, or a picture put in its place (library/FilmCoverPicker);
+ *   - its cover: the project's, which its card shows, or a frame of the film or a picture put in its place
+ *     (library/FilmCoverPicker);
  *   - More, folded until opened, holding all that need not be filled (River, 2026-12-06: to make publishing simpler,
  *     what is optional goes in More, folded at first): first its description (its README.md: library/FilmReadmeEditor; first in More),
  *     its chapters (library/FilmChapters, set with or without its render), the article it goes with, its tags, its
@@ -17,8 +18,8 @@
  * in the background. Preview shows its page as it will
  * read; published, the page is its own page, under review.
  *
- * The draft (its words, tags, languages, chapters) is kept on this computer, by project, until it is published, once
- * the person has written in it.
+ * The draft (its words, tags, languages, chapters, the collection it goes in) is kept on this computer, by project,
+ * until it is published, once the person has written in it.
  *
  * A film shared before is edited here too (作品管理's 编辑, FilmEditPage), with no project to begin with: what is written
  * of it, its cover and its chapters are changed, and its video stays as the Community plays it (sent as its words alone:
@@ -47,15 +48,16 @@ import { showPluginsLine } from '@/lib/plugins-window';
 import { makerName } from '@/lib/library';
 import { sizeOf, useFilms, type FilmChapter, type FilmExample } from '@/lib/film-pages';
 import { WORDS_LANGUAGES, filmWordsLanguage } from '@/lib/film-language';
+import { librariesSaid } from '@/lib/web-libraries';
 import { useMyWorks } from './MyWorks';
 import { PickFilm } from './PublishFlows';
-import { FILM_PROBLEM, useSaid, useSharing, useWho } from './CommunityShare';
+import { useFilmSaid, useSharing, useWho } from './CommunityShare';
 import { PublishGo, PublishSteps, lockedWhile } from './PublishProgress';
 import { MakerMark } from './CommunityHome';
 import { FilmPage } from './FilmPage';
 import { AddToCollection, putInCollection } from './FilmCollections';
 import { FilmPlayer, type FilmPlayerHandle } from './FilmPlayer';
-import { FilmCoverPicker, useFilmCover } from './FilmCoverPicker';
+import { FilmCoverPicker, useFilmCover, type CoverFrames } from './FilmCoverPicker';
 import { FilmModelField } from './FilmModelField';
 import { ChaptersDialog, ChaptersLine } from './FilmChapters';
 import { ArticleLink, ReadmeText, ReadmeWindow, useFilmReadme } from './FilmReadmeEditor';
@@ -83,6 +85,9 @@ interface FilmDraft {
   poster?: string;
   /** a film edited: the project picked to replace its video (none: kept as the Community plays it) */
   project?: string;
+  /** the collection of theirs it goes in once published (library/FilmCollections AddToCollection): a collection's id,
+   *  `new:<title>` a new one; none: none. Kept with the rest, so a draft opened again has it (#712) */
+  collection?: string;
 }
 const BLANK: FilmDraft = { title: '', about: '', tags: '', words: '', spoken: 'same', chapters: null, notes: '', chosen: {}, models: [] };
 /* kept by project for a film published, by the film for one edited (`@<owner>/<name>`: a project's id never begins with @) */
@@ -125,7 +130,7 @@ const sentAt = (owner: string, name: string) => `openfilm.film-sent:${owner}/${n
 function readSent(owner: string, name: string): Partial<FilmDraft> | null {
   try { const raw = JSON.parse(localStorage.getItem(sentAt(owner, name)) ?? 'null') as unknown; return raw && typeof raw === 'object' ? raw as Partial<FilmDraft> : null; } catch { return null; }
 }
-function keepSent(owner: string, name: string, draft: FilmDraft) { try { localStorage.setItem(sentAt(owner, name), JSON.stringify({ ...draft, notes: '', poster: undefined, project: undefined })); } catch { /* not kept */ } }
+function keepSent(owner: string, name: string, draft: FilmDraft) { try { localStorage.setItem(sentAt(owner, name), JSON.stringify({ ...draft, notes: '', poster: undefined, project: undefined, collection: undefined })); } catch { /* not kept */ } }
 /** A film's words as the Community lists it, as a draft: its chapters only when they are not its timeline's as it is now. */
 function listedDraft(f: FilmExample, timeline: readonly FilmChapter[]): Partial<FilmDraft> {
   const words = f.language ?? '';
@@ -230,8 +235,7 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
   const language = useLanguage();
   const toast = useToast();
   const filmShare = usePart('community.film');
-  const plain = useSaid();
-  const said = (code: string | null | undefined, message: string) => (code && FILM_PROBLEM[code] ? t(`assetDrawer.${FILM_PROBLEM[code]}`).replace('{file}', () => message.split(' ')[0] ?? '') : plain(code, message));
+  const said = useFilmSaid();
   const you = useWho();
   const sharing = useSharing(said, { line: editing ? `film-publish:@${editing.owner}/${editing.name}` : `film-publish:${projectId}` });
   const me = you.who?.profile?.name ?? null;
@@ -266,6 +270,14 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
     window.addEventListener('focus', seen);
     return () => { stop(); window.clearTimeout(soon); document.removeEventListener('visibilitychange', seen); window.removeEventListener('focus', seen); };
   }, [projectId]);
+  /* whether it opens for one who makes it their own is looked at as the page opens (it runs while the person writes):
+     read again until it is done */
+  const checking = film?.check?.state === 'checking';
+  React.useEffect(() => {
+    if (!checking) return undefined;
+    const id = window.setTimeout(() => { if (!quiet.current) setRead((n) => n + 1); }, 1500);
+    return () => window.clearTimeout(id);
+  }, [checking, film]);
 
   /* the draft: what was kept of it, else (a film shared before) its words as the Community has them, else its
      project's name, and the language its subtitles are written in, else English (lib/film-language). A film edited
@@ -340,8 +352,6 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [preview, setPreview] = React.useState(false);
   const [agreed, setAgreed] = React.useState(false);
-  /* the collection of theirs it goes in once published (library/FilmCollections AddToCollection): '' none */
-  const [collection, setCollection] = React.useState('');
   const [readme, setReadme] = React.useState('');
   /* its description as it is sent: its lines as written, tidied (aboutAsSent) */
   const about = aboutAsSent(d.about);
@@ -423,13 +433,26 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
   const { poster } = cover;
   /* the project's cover opened large: drawn at its own size, not the card's (a picture put in comes as it is) */
   const posterLarge = editing && d.poster ? poster : projectId ? `${poster}&w=${COVER_LARGE_W}` : poster;
+  /* whether it was put in (one that could not be is said) */
   const setCover = async (file: Blob) => {
     setCovering(true);
     try {
       if (editing) edit({ poster: await posterOf(file) });
       else if (projectId) { await api.setCover(projectId, { file }); setCoverAt(Date.now()); }
-    } catch { toast.showError(t('filmPublish.coverFailed')); } finally { setCovering(false); }
+      return true;
+    } catch { toast.showError(t('filmPublish.coverFailed')); return false; } finally { setCovering(false); }
   };
+  /* a frame of the film picked as its cover (FilmCoverPicker), put in as a picture of one's own is: of a project here,
+     its film drawn at a moment, with or without its render, from where its player is (River, 2026-12-18, #701); none
+     for a film edited with no project here, whose video is kept as listed */
+  const drawFrame = filmShare?.frame;
+  const frames: CoverFrames | null = projectId && drawFrame && duration ? {
+    duration,
+    start: () => player.current?.time() ?? 0,
+    frame: (ms, w) => drawFrame(projectId, ms, w),
+    put: setCover,
+    note: t(editing ? 'filmPublish.coverFrameFilm' : 'filmPublish.coverFrameProject'),
+  } : null;
   const pickPicture = () => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -447,13 +470,16 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
   const tags = d.tags.split(/[,，、#\s]+/).map((x) => x.trim()).filter(Boolean).slice(0, 8);
   const spoken = d.spoken === 'same' ? words : d.spoken;
 
-  /* the parts chosen, and how much goes besides its render (which has a gigabyte of its own) */
+  /* the parts chosen, and how much goes besides its render (which has a gigabyte of its own, and one larger is sent made
+     smaller: never over for it) */
   const parts: FilmPart[] = chosenIds;
   const chosenTotal = film ? film.parts.filter((p) => parts.includes(p.id)).reduce((n, p) => ({ files: n.files + p.files, bytes: n.bytes + p.bytes }), { files: 0, bytes: 0 }) : { files: 0, bytes: 0 };
   const renderBytes = render?.bytes ?? 0;
   const total = { files: chosenTotal.files, bytes: Math.max(0, chosenTotal.bytes - renderBytes) };
   const limits = film?.limits as (FilmShareable['limits'] & { renderBytes?: number }) | undefined;
-  const over = Boolean(film) && (total.bytes > (limits?.bytes ?? Infinity) || total.files > (limits?.files ?? Infinity) || renderBytes > (limits?.renderBytes ?? Infinity));
+  const over = Boolean(film) && (total.bytes > (limits?.bytes ?? Infinity) || total.files > (limits?.files ?? Infinity));
+  /* a render larger than the Community takes: sent made smaller, said so beside it (#679) */
+  const shrunk = renderBytes > (limits?.renderBytes ?? Infinity);
   /* more going than may go: 更多, where what goes is chosen, opened to say so */
   React.useEffect(() => { if (over) setMoreOpen(true); }, [over]);
   const labelOf = (id: FilmPart) => {
@@ -481,7 +507,8 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
    * is put right: who publishes it; its title; its 简介; the project (what cannot go, more than may go); its render
    * (made as it is published when there is none, so not in the way, unless one is being made now)
    */
-  type FilmCheck = { id: string; state: 'ok' | 'todo' | 'problem' | 'wait'; text: string; go?: (() => void) | undefined };
+  /* `busy`: being looked at, and not in the way meanwhile (the share waits for it itself) */
+  type FilmCheck = { id: string; state: 'ok' | 'todo' | 'problem' | 'wait' | 'busy'; text: string; go?: (() => void) | undefined };
   const shownMe = profile?.displayName || (me ? makerName(me) : '');
   const checks: FilmCheck[] = [
     !you.who ? { id: 'account', state: 'wait', text: t('filmPublish.checkAccountReading') }
@@ -501,13 +528,19 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
       : listing ? { id: 'film', state: 'ok', text: t('filmPublish.checkFilmListed') }
         : { id: 'film', state: 'todo', text: t('filmPublish.checkFilmPick'), go: onPick })
     : !film ? (filmError ? { id: 'film', state: 'problem', text: filmError } : { id: 'film', state: 'wait', text: t('filmPublish.checkFilmReading') })
-      : film.problem ? { id: 'film', state: 'problem', text: said(film.problem, film.file ?? ''), go: () => form.current?.querySelector('[data-film-problem]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
+      : film.problem ? { id: 'film', state: 'problem', text: said(film.problem, film.file ?? '', film.file ?? '', film.detail), go: () => form.current?.querySelector('[data-film-problem]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }) }
         : over ? { id: 'film', state: 'problem', text: t('filmPublish.checkOver').replace('{size}', sizeOf(total.bytes, language)).replace('{max}', sizeOf(limits?.bytes ?? 0, language)), go: goTo('parts', true) }
           : { id: 'film', state: 'ok', text: t('filmPublish.checkFilmOk') },
+    /* whether it opens for one who makes it their own (a file it needs not there is the film's problem, above): looked
+       at as the page opened, while the person writes; publishing need not wait for it, the share does */
+    ...(projectId && film && !film.problem && film.check ? [film.check.state === 'checking'
+      ? { id: 'remix', state: 'busy' as const, text: t('filmPublish.checkRemixChecking') }
+      : { id: 'remix', state: 'ok' as const, text: t('filmPublish.checkRemixOk') }] : []),
     ...(!projectId ? [] : [putting !== null ? { id: 'render', state: 'wait' as const, text: t('publish.renderPutting').replace('{n}', String(Math.round(putting * 100))) }
       : { id: 'render', state: 'ok' as const, text: t(sameVideo ? 'filmPublish.checkVideoKept' : render && !render.stale ? 'publish.checkRender' : 'publish.checkRenderLater') }]),
   ];
-  const left = checks.filter((c) => c.state !== 'ok').length;
+  const left = checks.filter((c) => c.state !== 'ok' && c.state !== 'busy').length;
+  const network = projectId && film?.check?.state === 'done' ? film.check.network : [];
   const ready = left === 0;
   /* its name in the Community: the film's it edits; a film of its own, one none of the person's films has, so that it
      never goes out as another film's next version (a project named as one shared before) */
@@ -537,7 +570,7 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
     sharing.start(asked, () => {
       clearDraft(draftKey);
       if (owner) keepSent(owner, name, sent);
-      const into = collection;
+      const into = d.collection ?? '';
       if (me && into) void putInCollection(into, `example:${me}/${name}`.toLowerCase()).catch(() => {});
     }, () => showPluginsLine('publish'));
   };
@@ -620,7 +653,7 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
             </div>
           ) : null}
           {filmError ? <p role="alert" className={styles.warn}>{filmError}</p> : null}
-          {film?.problem ? <p role="alert" className={styles.warn} data-film-problem="">{said(film.problem, film.file ?? '')}</p> : null}
+          {film?.problem ? <p role="alert" className={styles.warn} data-film-problem="">{said(film.problem, film.file ?? '', film.file ?? '', film.detail)}</p> : null}
 
           {/* its details: its title and its 简介, what every card of it shows */}
           <section className={styles.card} data-film-publish-basics="">
@@ -656,7 +689,7 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
           {/* its cover: what its card shows */}
           <section className={styles.card} data-film-publish-cover="">
             <h2>{t('filmPublish.cover')}<small>{t(keeps && !d.poster ? 'filmPublish.coverHintListed' : 'filmPublish.coverHint')}</small></h2>
-            <FilmCoverPicker cover={cover} large={posterLarge} busy={covering} onPicture={pickPicture} hint={editing ? t('filmPublish.coverUploadHintEdit') : undefined} />
+            <FilmCoverPicker cover={cover} large={posterLarge} busy={covering} onPicture={pickPicture} frames={frames} hint={editing ? t('filmPublish.coverUploadHintEdit') : undefined} />
           </section>
 
           {/* 更多: all that need not be filled, folded until opened */}
@@ -707,7 +740,7 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
                 {me ? (
                   <div className={styles.row}>
                     <span className={styles.rowName}>{t('collection.addTo')}<em>{t('filmPublish.collectionHint')}</em></span>
-                    <AddToCollection value={collection} onChange={setCollection} />
+                    <AddToCollection value={d.collection ?? ''} onChange={(collection) => edit({ collection: collection || undefined })} />
                   </div>
                 ) : null}
                 <div className={styles.row}>
@@ -816,7 +849,7 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
                 ) : (
                   <>
                     <p className={styles.statusText}>
-                      {renderState === 'ok' && render ? t('filmPublish.renderReadyShort').replace('{size}', sizeOf(render.bytes, language)).replace('{date}', new Date(renderAt).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' }))
+                      {renderState === 'ok' && render ? t(shrunk ? 'filmPublish.renderShrink' : 'filmPublish.renderReadyShort').replace('{size}', sizeOf(render.bytes, language)).replace('{date}', new Date(renderAt).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' }))
                         : exported ? t('publish.renderFound').replace('{date}', new Date(exported.at).toLocaleString(language)).replace('{size}', sizeOf(exported.bytes, language))
                           : t('filmPublish.renderLater')}
                     </p>
@@ -837,7 +870,7 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
             <h3 className={styles.checksHead}>{t('articleEditor.checks')}<small data-ready={ready || undefined}>{ready ? t('filmPublish.checksReady') : t('filmPublish.checksLeft').replace('{n}', String(left))}</small></h3>
             <ul className={styles.checks} data-film-checks="">
               {checks.map((c) => {
-                const mark = c.state === 'ok' ? <Check size={14} aria-hidden /> : c.state === 'wait' ? <Loader2 size={14} className={styles.spin} aria-hidden />
+                const mark = c.state === 'ok' ? <Check size={14} aria-hidden /> : c.state === 'wait' || c.state === 'busy' ? <Loader2 size={14} className={styles.spin} aria-hidden />
                   : c.state === 'problem' ? <CircleAlert size={14} aria-hidden /> : <Circle size={14} aria-hidden />;
                 return (
                   <li key={c.id} data-state={c.state} data-film-check={c.id}>
@@ -846,6 +879,8 @@ export function FilmPublishPage({ projectId, editing = null, suggested = null, o
                 );
               })}
             </ul>
+            {/* what it loads from other sites, said as whoever makes it their own will be told it */}
+            {network.length ? <p className={styles.note} data-film-network="">{t('filmPublish.networkNote').replace('{libs}', () => librariesSaid(network, { lib: t('filmPublish.networkLib'), site: t('filmPublish.networkSite') }, language))}</p> : null}
             {you.who && !signedIn ? <button type="button" className={page.signIn} onClick={signIn}>{t('articleEditor.signIn')}</button> : null}
             <label className={styles.agree} {...lockedWhile(sending)}><input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} /><span>{t('publish.rightsFilm')} CC BY 4.0</span></label>
             {sharing.error && !sharing.failed ? <p role="alert" className={page.error}>{sharing.error}</p> : null}

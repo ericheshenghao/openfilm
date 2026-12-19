@@ -1,11 +1,97 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
-import { canPrepareAhead, copyNeed, playbackColorTags, prepareParts, preparePreviewMatrix, readyPreviewMatrix, seekableCopies, waitSharedCopy, writeParts } from './seekable.mjs';
+import { canPrepareAhead, copyNeed, gradeKey, gradedCopies, playbackColorTags, prepareParts, preparePreviewMatrix, readyPreviewMatrix, seekableCopies, waitSharedCopy, writeParts } from './seekable.mjs';
+
+test('replacing a LUT without changing its size or mtime invalidates the grade', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'film-grade-replaced-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'clip.mp4'), lut = join(root, 'look.cube'), other = join(root, 'other.cube');
+  await writeFile(file, '');
+  await writeFile(lut, 'LUT_1D_SIZE 2\n0 0 0\n1 1 1\n');
+  await writeFile(other, 'LUT_1D_SIZE 2\n0 0 0\n1 1 0\n');
+  for (const f of [lut, other]) await utimes(f, 1_700_000_000, 1_700_000_000);
+  const original = gradeKey(file, [lut]);
+  assert.ok(original);
+  await rename(other, lut);
+  assert.ok(gradeKey(file, [lut]));
+  assert.notEqual(gradeKey(file, [lut]), original);
+});
+
+test('Windows grades share a stream probe and a staged LUT while keeping separate frame ranges', {
+  skip: process.platform !== 'win32' || ['ffmpeg', 'ffprobe'].some(tool => spawnSync(tool, ['-version'], { windowsHide: true }).status !== 0),
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'film-grade-batch-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'clip.mp4'), lut = join(root, 'look.cube');
+  await writeFile(lut, 'LUT_1D_SIZE 2\n0 0 0\n1 1 0.5\n');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x96:r=12:d=4', '-c:v', 'libx264', file], { windowsHide: true });
+  const cuts = [0, 1, 2, 3].map(from => ({ file, luts: [lut], range: { from, to: from + 1 } }));
+  const probes = t.mock.method(childProcess, 'execFile');
+  const reads = t.mock.method(fs, 'readFileSync');
+  syncBuiltinESMExports();
+  t.after(() => { probes.mock.restore(); reads.mock.restore(); syncBuiltinESMExports(); });
+  const copies = await gradedCopies(cuts, root, { fine: true });
+  assert.equal(copies.size, cuts.length);
+  assert.equal(probes.mock.calls.filter(c => c.arguments[0] === 'ffprobe').length, 1);
+  assert.equal(reads.mock.calls.filter(c => c.arguments[0] === lut).length, 2, 'one fingerprint and one staging read');
+  for (const cut of cuts) assert.ok(copies.has(gradeKey(file, [lut], true, cut.range)));
+});
+
+test('independent preview and export caches publish one graded copy for the same cut', {
+  skip: process.platform !== 'win32' || ['ffmpeg', 'ffprobe'].some(tool => spawnSync(tool, ['-version'], { windowsHide: true }).status !== 0),
+  timeout: 30_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'film-grade-shared-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'clip.mp4'), lut = join(root, 'look.cube');
+  await writeFile(lut, 'LUT_1D_SIZE 2\n0 0 0\n1 1 0.5\n');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=2', '-c:v', 'libx264', file], { windowsHide: true });
+  const preview = await import('./seekable.mjs?isolated-preview');
+  const run = t.mock.method(childProcess, 'spawn');
+  syncBuiltinESMExports();
+  t.after(() => { run.mock.restore(); syncBuiltinESMExports(); });
+  const cuts = [{ file, luts: [lut], range: { from: 0, to: 2 } }];
+  const [a, b] = await Promise.all([gradedCopies(cuts, root), preview.gradedCopies(cuts, root)]);
+  assert.equal(a.size, 1);
+  assert.deepEqual(a, b);
+  // Encoder fallback can retry the same temporary file. A second producer
+  // would instead have a separate randomized part.
+  const outputs = run.mock.calls.flatMap(c => c.arguments[0] === 'ffmpeg'
+    && c.arguments[1].some(a => a.includes('lut1d=file=')) ? [c.arguments[1].at(-1)] : []);
+  assert.equal(new Set(outputs).size, 1);
+});
+
+test('Windows grade waiters can cancel during a bounded source probe without stopping the owner', {
+  skip: process.platform !== 'win32', timeout: 3000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'film-grade-cancel-'));
+  const file = join(root, 'clip.mp4'), lut = join(root, 'look.cube');
+  await writeFile(file, '');
+  await writeFile(lut, 'LUT_1D_SIZE 2\n0 0 0\n1 1 1\n');
+  const exec = t.mock.method(childProcess, 'execFile', (_name, _args, opts, done) => {
+    opts.signal.addEventListener('abort', () => done(new Error('cancelled')), { once: true });
+  });
+  syncBuiltinESMExports();
+  t.after(async () => { exec.mock.restore(); syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); });
+  const a = new AbortController(), b = new AbortController();
+  const clips = [{ file, luts: [lut] }];
+  const owner = gradedCopies(clips, root, { signal: a.signal, failed: () => assert.fail('owner cancelled') });
+  const waiter = gradedCopies(clips, root, { signal: b.signal, failed: () => assert.fail('waiter cancelled') });
+  assert.equal(exec.mock.callCount(), 1);
+  assert.equal(exec.mock.calls[0].arguments[2].timeout, 20_000);
+  assert.equal(exec.mock.calls[0].arguments[2].signal, a.signal);
+  b.abort();
+  assert.equal((await waiter).size, 0);
+  assert.equal(a.signal.aborted, false);
+  a.abort();
+  assert.equal((await owner).size, 0);
+});
 
 test('a cancelled copy waiter detaches without stopping the owner or losing a late rejection', { timeout: 2000 }, async () => {
   const job = Promise.withResolvers();
@@ -22,6 +108,34 @@ test('a cancelled copy waiter detaches without stopping the owner or losing a la
   later.reject(new Error('failed after cancellation'));
   await new Promise(resolve => setImmediate(resolve));
   await assert.rejects(waitSharedCopy(Promise.reject(new Error('owner failed')), new AbortController().signal), /owner failed/);
+});
+
+test('Windows master copies share one worker below 4 GiB free or committable, and keep both at the boundary', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'film-copy-memory-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = ['first.mkv', 'second.mkv', 'third.mkv'].map(name => join(root, name));
+  for (const file of files) await writeFile(file, 'source');
+  let free = 0, active = 0, peak = 0;
+  const memory = t.mock.method(os, 'freemem', () => free);
+  // Hold each probe until the next turn so two workers always overlap, regardless of encoder speed.
+  const probe = t.mock.method(childProcess, 'execFile', (_tool, _args, _opts, done) => {
+    peak = Math.max(peak, ++active);
+    setImmediate(() => { active--; done(null, '{"streams":[]}'); });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { memory.mock.restore(); probe.mock.restore(); syncBuiltinESMExports(); });
+  const boundary = 4 * 2 ** 30, windows = process.platform === 'win32';
+  /* #675: 13.6 GB of RAM free while what Windows could still commit was nearly gone */
+  for (const [bytes, commit, fine, expected] of [[boundary - 1, undefined, true, windows ? 1 : 2],
+    [boundary, undefined, true, 2], [boundary - 1, undefined, false, 2],
+    [16 * 2 ** 30, boundary - 1, true, windows ? 1 : 2], [16 * 2 ** 30, boundary, true, 2], [16 * 2 ** 30, boundary - 1, false, 2]]) {
+    free = bytes;
+    peak = 0;
+    const progress = [];
+    await seekableCopies(files, root, { fine, commit, onFile: n => progress.push(n) });
+    assert.deepEqual(progress, [1, 2, 3]);
+    assert.equal(peak, expected, 'free=' + bytes + ', commit=' + commit + ', fine=' + fine);
+  }
 });
 
 test('Windows playback colour probe is time bounded and propagates owner cancellation', {

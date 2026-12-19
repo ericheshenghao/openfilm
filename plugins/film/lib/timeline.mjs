@@ -2,12 +2,13 @@
 // in host.mjs); the file's own elements are the clips: an <iframe> a web page, a <video>, an <img> a still, an
 // <audio> a sound for the mix. Where each plays and sits is what film-doc.mjs reads in the file, the same reading
 // Studio plays and exports by; how each looks is the file's own CSS. Track 0, the first <section>, is on top.
-import { MEDIA_RATE_MAX, MEDIA_RATE_MIN, MediaTrimError, registerEffects, clipEnd, clipFade, clipLevels, clipOutsideRanges, clipSpan, clipSpeed, clipTag, declarations, fadeGain, filmHead, fittedFade, keyframeBlocks, kindOf, lastMediaSeek, lutsOf, mediaPlays, pictureLutsOf, parseFilm, pictureRect, readFilmFile, sourceAt, srcHref } from './film-doc.mjs';
+import { MEDIA_RATE_MAX, MEDIA_RATE_MIN, MediaTrimError, registerEffects, clipEnd, clipFade, clipLevels, clipOutsideRanges, clipSpan, clipSpeed, clipTag, declarations, fadeGain, filmHead, fittedFade, keyframeBlocks, kindOf, lastMediaSeek, lutsOf, mediaPlays, pictureLutsOf, parseFilm, pictureRect, readFilmFile, sourceAt, srcHref, steadyOf } from './film-doc.mjs';
 import { macHeic } from './media-kind.mjs';
 import { override, restore } from './overrides.mjs';
 import { CAPTION_BASE_CSS, cueCss, cueLayout, cueNodes, cuePlain, readVtt, regionBox, subtitleLayout } from './captions.mjs';
-import { clearVideoEffects, drawVideoEffects, hideVideoEffects, suspendVideoEffects, retryVideoEffects, videoEffectsOn, videoEffectsState, setVideoPreview, clearVideoAnalysisCache } from './video-effects.mjs';
+import { captureBeautyPortrait, clearVideoEffects, drawVideoEffects, hideVideoEffects, suspendVideoEffects, retryVideoEffects, videoEffectsOn, videoEffectsState, setVideoPreview, clearVideoAnalysisCache } from './video-effects.mjs';
 import { clearVideoLut, drawVideoLut, setVideoSplit, hideVideoLut } from './video-lut.mjs';
+import { clearFill, drawFill, fillShown, fillsBlurred, hideFill } from './video-fill.mjs';
 
 /* the file as written (without what the host puts in it), read as every reader reads it. A load Studio drops while it
    reads (the film loaded again behind the picture) has the read cut: it reads again a moment later, which a page
@@ -83,6 +84,7 @@ const captionLayers = [];
 let captionBase = null;
 /** The text component's fonts and motions loading (see syncCaptions). */
 let captionText = null;
+let captionFonts = null;
 
 /** A gate that runs what is given to it when fewer than `most` of its runs are going. */
 function gate(most) {
@@ -1489,6 +1491,7 @@ function rest(c) {
   c.wakeAbort = null;
   clearVideoEffects(c);
   clearVideoLut(c);
+  clearFill(c);
   const v = c.el;
   if (!v.paused) v.pause();
   v.preload = 'none';
@@ -1557,6 +1560,8 @@ function pageWeight(c) {
  * An editor's preview is no such host: it keeps its pages as it always did.
  */
 const EXACT_HOST = Boolean(/** @type {any} */ (window).__filmExact);
+const frozenMain = EXACT_HOST && window === window.top && typeof window.filmHost?.frozenTimeline === 'string';
+const pageFacts = frozenMain && window.__filmPageFacts ? new Map(window.__filmPageFacts.map(f => [f.id, f])) : null;
 const RECOVER_PREVIEW = SKIP_MISSING && !EXACT_HOST;
 const PICTURE_ONLY = Boolean(/** @type {any} */ (window).__filmPictureOnly || window.filmHost?.pictureOnly);
 const pixelsOver1080 = () => (EXACT_HOST ? Math.max(1, (innerWidth * innerHeight * (devicePixelRatio || 1) ** 2) / (1920 * 1080)) : 1);
@@ -1607,6 +1612,13 @@ function wakePage(c) {
     if (RECOVER_PREVIEW && nestedFilm(c.row.src) && target.origin === location.origin) target.searchParams.set('film-missing', 'skip');
     const href = target.href;
     const before = el.getAttribute('src') === href ? null : el.contentDocument;
+    // Scripts can read innerWidth before reporting a different native width. Give them their
+    // original layout (filmStart) until ready, then put the settled size back before drawing.
+    const previous = c.deferredPage;
+    if (previous) {
+      el.style.width = previous.width;
+      el.style.height = previous.height;
+    }
     if (before) el.src = href;
     /* ten seconds on the real clock: a host holds performance.now() at the frame's t (FILM_CLOCK), so a frame asked
        far ahead of the one the page began opening in (an export's check of a few moments across the film) ran the
@@ -1646,6 +1658,17 @@ function wakePage(c) {
       throw error;
     }
     if (c.waking !== mine) return;
+    // A file replaced before HEAD is measured normally in load(). Once this worker has planned
+    // its frames, a different page clock must never silently move a cut or change the picture.
+    if (previous) {
+      const sized = win.film.width > 0 && win.film.height > 0;
+      if (win.document.scripts[0]?.dataset.filmPage !== previous.identity || win.film.duration !== previous.duration ||
+          sized !== Boolean(previous.own) || (sized && (win.film.width !== previous.own.w || win.film.height !== previous.own.h))) {
+        throw new Error(`clip "${c.id}" (${c.row.src}): the page changed after the film was measured`);
+      }
+      place(c, c.row.box);
+      c.deferredPage = null;
+    }
     c.seekLoading = false;
     steerFootage(win);
     c.win = win;
@@ -1663,7 +1686,7 @@ function wakePage(c) {
       window.__filmEditor.redraw?.();
     }, { capture: true });
     /* its own size, when it says one (else its clip's size, or the stage's: see settle) */
-    if (c.child.width > 0 && c.child.height > 0) c.own = { w: c.child.width, h: c.child.height };
+    if (!previous && c.child.width > 0 && c.child.height > 0) c.own = { w: c.child.width, h: c.child.height };
     /* opened for the first time after the film was up (see load): its own length and size, which the film had not
        waited for, placed by now (it shows only once drawn) and told to the editor */
     if (c.unread) {
@@ -1771,10 +1794,13 @@ function near(t, { only = false, playing = false, scrub = false, exact = false }
     const active = [];
     for (const c of clips) {
       if (c.kind !== 'video') continue;
-      if (activeAt(c, t)) active.push(c);
+      if (activeAt(c, t) && !c.surfaceBackground) active.push(c);
       else if (c.awake && !cueing.has(c)) rest(c);
     }
-    for (const c of active) wake(c, sourceAt(c.span, t - c.at, c.row));
+    /* A video coming on (out of sight a frame ago) is woken without seeking: it is made visible and waits two
+       frames before it is sought (see drawClip), so a frame presented as it turns visible is not taken for the one
+       asked for. One already in sight, or a strip sample, is woken at its time as before. */
+    for (const c of active) wake(c, window.filmHost?.stillFrames || c.seen ? sourceAt(c.span, t - c.at, c.row) : undefined);
   } else {
     // The export queue is already preparing future files. Speculative video requests would occupy every
     // connection while those copies are made, keeping even the first frame from reading its own bytes.
@@ -1973,8 +1999,8 @@ function fromFilm(src) {
  * does not grade (a plain web server) answers nothing, and the video plays as it is.
  */
 const GRADE_POLL_MS = 1000;
-/** A clip's grade as the host is asked it (its video and its LUTs, from the film's folder); null without LUTs, or for
-    a video or a LUT from another site. */
+/** A clip's grade as the host is asked it (its video and its LUTs, from the film's folder, and how it is steadied); null
+    without LUTs or a steadying, or for a video or a LUT from another site. */
 /** Whether the picture shows every video as its file is, its grade left off (an editor's before and after). */
 let ungraded = false;
 /** Where the picture is split between each video as its file is (left) and graded (right), 0–1 across; null: not. */
@@ -1982,10 +2008,13 @@ let splitAt = null;
 function gradeAsk(row) {
   if (ungraded) return null;
   const luts = lutsOf(row);
-  if (!luts.length) return null;
+  const steady = steadyOf(row);
+  if (!luts.length && !steady) return null;
   const src = url(row.src);
   if (src.origin !== location.origin) return null;
   const ask = new URLSearchParams({ of: fromFilm(src) });
+  /* steadied (SPEC.md --of-stabilize): in the same copy as its grade */
+  if (steady) { ask.set('steady', String(steady.strength)); if (!steady.crop) ask.set('steady-crop', 'none'); }
   for (const lut of luts) {
     const at = url(lut);
     if (at.origin !== location.origin) return null;
@@ -2000,11 +2029,18 @@ function gradeAsk(row) {
 const askGrade = (ask) => fetch(new URL(`__film/graded?${ask}`, location.href), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 /** @type {Map<string, Promise<string | null>>} the grades being asked now */
 const asking = new Map();
+/** @type {Map<string, { phase: 'making' | 'ready' | 'failed', progress?: number | null }>} what the host last said of each grade's copy */
+const gradeState = new Map();
+/** What the host said of a grade's copy, kept (see stage.processed). */
+function heard(ask, said) {
+  gradeState.set(ask, said?.src ? { phase: 'ready' } : said?.making ? { phase: 'making', progress: Number.isFinite(said.progress) ? said.progress : null } : { phase: 'failed' });
+}
 /** Where a graded video plays from: its graded copy (`href`, and `from`, the source second it starts at), or null (its
     own file) while there is none. */
 function gradeOf(ask) {
   if (!asking.has(ask)) {
     asking.set(ask, askGrade(ask).then((said) => {
+      heard(ask, said);
       if (said?.making) { pollGrade(ask); void liveGrade(ask); }
       return said?.src ? { href: new URL(said.src, location.href).href, from: Number(said.from) || 0 } : null;
     }).finally(() => asking.delete(ask)));
@@ -2053,6 +2089,8 @@ function liveBake(files, texts = {}, key = '') {
 /** The files a grade's ask names, as urls. */
 const askFiles = (ask) => new URLSearchParams(ask).getAll('lut').map((lut) => new URL(lut, location.href).href);
 function liveGrade(ask) {
+  /* steadied alone: nothing to draw live, the video as it is until its copy is made */
+  if (!askFiles(ask).length) return Promise.resolve(null);
   if (!liveGrades.has(ask)) {
     liveGrades.set(ask, liveBake(askFiles(ask), {}, ask).then((lut) => {
       /* the clips playing this grade's video as it is get it at the next frame drawn */
@@ -2093,6 +2131,7 @@ function pollGrade(ask) {
   polling.add(ask);
   const again = async () => {
     const said = await askGrade(ask);
+    heard(ask, said);
     if (said?.making) { setTimeout(again, GRADE_POLL_MS); return; }
     polling.delete(ask);
     if (!said?.src) return;
@@ -2402,8 +2441,11 @@ function hear() {
  * A clip's file has to be there: a missing one is said at once, by its name (not as a page that never answered).
  * Return false for a confirmed missing file when this clip can be skipped.
  */
-async function mustBeThere(src, skip = SKIP_MISSING) {
+async function mustBeThere(src, skip = SKIP_MISSING, page = null) {
   const res = await fetch(url(src), { method: 'HEAD' }).catch(() => null);
+  if (page && frozenMain && res?.ok && !res.redirected && new URL(res.url).origin === location.origin) {
+    page.pageIdentity = res.headers.get('x-openfilm-media-id');
+  }
   if (res?.status === 507 && macHeic(srcHref(src))) throw new Error('No space left on device.');
   if (!(res && res.status === 404)) return true;
   if (skip) return false;
@@ -2472,7 +2514,7 @@ async function load(row, track, ti, el) {
     if (!facts && !(await mustBeThere(row.src))) c.missing = true;
     c.native = facts?.duration ?? NaN;
     c.nw = facts?.w || stage.w; c.nh = facts?.h || stage.h;
-  } else if (!(await mustBeThere(row.src))) {
+  } else if (!(await mustBeThere(row.src, SKIP_MISSING, c))) {
     /* a page that is not there: its clip keeps its time, at the stage's size */
     c.missing = true;
     c.nw = stage.w; c.nh = stage.h;
@@ -2493,14 +2535,27 @@ async function load(row, track, ti, el) {
     c.row = row;
     c.unread = true;
   } else {
-    /* opened to read its length (the host serves it unopened, see holdPages; filmStart gives it the stage's size) */
     c.row = row;
-    await wakePage(c);
-    /* a page without a duration has no end: its clip's #t= is its length, as a still's */
-    const length = c.child?.duration;
-    c.native = Number.isFinite(length) && length > 0 ? length : undefined;
-    /* more pages than are kept open: the ones read later close again until the playhead comes near (see near) */
-    if (pagesOver()) restPage(c);
+    // A measured page starts in the same state as one that was opened and put to rest.
+    // The file, recursion, nested mix and explicit trim checks above still run in every tab.
+    const previous = pageFacts?.get(row.id);
+    if (c.pageIdentity && previous?.identity === c.pageIdentity && previous.src === row.src && previous.track === ti) {
+      c.native = previous.duration;
+      c.own = previous.own;
+      c.deferredPage = { ...previous, width: el.style.width, height: el.style.height };
+    } else {
+      /* opened to read its length (the host serves it unopened, see holdPages; filmStart gives it the stage's size) */
+      await wakePage(c);
+      /* a page without a duration has no end: its clip's #t= is its length, as a still's */
+      const length = c.child?.duration;
+      c.native = Number.isFinite(length) && length > 0 ? length : undefined;
+      if (c.pageIdentity && c.pageIdentity === c.win?.document.scripts[0]?.dataset.filmPage && c.native && row.time?.length !== 2 &&
+          (!c.own || (Number.isFinite(c.own.w) && Number.isFinite(c.own.h)))) {
+        c.pageMeasurement = { id: row.id, src: row.src, track: ti, identity: c.pageIdentity, duration: c.native, own: c.own };
+      }
+      /* more pages than are kept open: the ones read later close again until the playhead comes near (see near) */
+      if (pagesOver()) restPage(c);
+    }
   }
   settle(c, row, track, ti);
   progress++;
@@ -2677,6 +2732,7 @@ async function drawClip(c, t, live, play, turn, coming, going, scrub = false, sa
   if (on && !live && c.gradePending) await c.gradePending;
   if (!on) {
     hideVideoEffects(c);
+    hideFill(c);
     if (c.kind !== 'video') return;
     hideVideoLut(c);
     if (play && c.awake && c.at > t && c.at - play.now < CUE_AHEAD * play.rate) getReady(c, c.at - play.now, play.rate);
@@ -2685,6 +2741,11 @@ async function drawClip(c, t, live, play, turn, coming, going, scrub = false, sa
   }
   if (c.kind === 'still') {
     if (c.anim) { if (live) animate(c, t, false); else await animate(c, t, true); }
+    /* its bars filled with it blurred (video-fill.mjs): an exact frame waits for the picture */
+    if (fillsBlurred(c)) {
+      if (!live && !(c.el.complete && c.el.naturalWidth)) await c.el.decode().catch(() => {});
+      drawFill(c);
+    }
     return;
   }
   if (c.kind === 'video') {
@@ -2693,6 +2754,7 @@ async function drawClip(c, t, live, play, turn, coming, going, scrub = false, sa
       follow(c);
       void drawVideoEffects(c, c.el.currentTime, false, { playing: true });
       gradeLive(c);
+      drawFill(c);
       return;
     }
     const want = sourceAt(c.span, t - c.at, c.row);
@@ -2702,14 +2764,19 @@ async function drawClip(c, t, live, play, turn, coming, going, scrub = false, sa
       await drawVideoEffects(c, want);
       if (turn !== watched || c.lastWant !== want) return false;
       gradeLive(c);
+      drawFill(c);
       return true;
     }
     if (!c.el.paused) c.el.pause();
     c.lastWant = want;
+    // A checked, full-stage background is presented by the export canvas.
+    // It shares this exact cut/clock, without a second HTML media seek.
+    if (EXACT_HOST && c.surfaceBackground) { videoSeen.shown++; return; }
     await loaded(c);
     if (videoEffectsOn(c)) {
       await glance(c, want);
       await drawVideoEffects(c, want, true);
+      drawFill(c);
       videoSeen.shown++;
       return;
     }
@@ -2722,6 +2789,7 @@ async function drawClip(c, t, live, play, turn, coming, going, scrub = false, sa
     if (await showVideoAt(c, want, clock === undefined ? await frameOf(c) : clock, packetClocks.get(url(c.row.src).pathname), c.span)) videoSeen.shown++;
     else if (c.el.videoWidth > 0) videoSeen.unshown++;
     gradeLive(c);
+    drawFill(c);
     return;
   }
   /* a page closed while the playhead was far (see near): opened again, then drawn; one that will not open is the
@@ -2809,6 +2877,7 @@ async function syncCaptions(value) {
     document.head.append(captionBase);
     /* the library text's fonts and motions: a caption's look can be any of its looks */
     const link = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '__film/caption-text.css' });
+    captionFonts = link;
     captionText = new Promise((done) => { link.onload = done; link.onerror = done; });
     document.head.append(link);
   }
@@ -2924,6 +2993,61 @@ function cueElement(layer, cue) {
 
 /** @type {WeakMap<Element, { words: { el: Element, at: number, past: boolean | null, future: boolean | null }[], anims: Map<Animation, number>, read: boolean }>} */
 const cuesKept = new WeakMap();
+
+// A native compositor can hold a caption until the cue or a styled word changes. Read the same parsed
+// cues as drawCaptions, including those not on screen yet. A legacy subtitle uses its own clock and paint.
+function captionPlan(boundary) {
+  if (!captionLayers.length || !captionBase?.sheet || !captionFonts?.sheet) return null;
+  const sheets = new Set([captionBase.sheet, captionFonts.sheet]);
+  const tracks = [];
+  for (const { ti, src, el, css, cues, hidden, legacy } of captionLayers) {
+    if (legacy || hidden || !css.sheet) return null;
+    sheets.add(css.sheet);
+    let past = false, future = false;
+    for (const rule of css.sheet.cssRules) {
+      // Only rules confined to the cue and independent of the underlying picture. In particular a
+      // transition, CSS animation or animated image can change between two word timestamps.
+      if (!(rule instanceof CSSStyleRule) || rule.cssRules.length
+        || /(?:url|image-set|paint|random)\(/i.test(rule.style.cssText)) return null;
+      for (const property of rule.style) {
+        if (/^(?:animation-|transition-|backdrop-filter|mix-blend-mode)/.test(property)) return null;
+        if (['--in', '--out', '--loop'].includes(property) && rule.style.getPropertyValue(property).trim() !== 'none') return null;
+      }
+      const scope = `[data-film-captions="${ti}"] .cue-text`;
+      for (const selector of rule.selectorText.split(',')) {
+        const s = selector.trim();
+        if (!s.startsWith(scope) || !/^(?: ?:is\((?:[.\w-]+|\[data-cue-id="[\w-]+"\])\))?$/.test(s.slice(scope.length))) return null;
+        past ||= s.includes('.past');
+        future ||= s.includes('.future');
+      }
+    }
+    const changes = new Set();
+    if (boundary) {
+      const words = nodes => {
+        for (const n of nodes) {
+          // Exactly at a timestamp the word is neither past nor future.
+          if (n.t != null) {
+            if (future) changes.add(boundary(n.t));
+            if (past) changes.add(boundary(n.t, true));
+          }
+          if (n.type === 'tag') words(n.children);
+        }
+      };
+      let previous = -Infinity;
+      for (const cue of cues) {
+        // A backwards seek into out-of-order overlapping cues could stack the text differently.
+        if (cue.start < previous) return null;
+        previous = cue.start;
+        changes.add(boundary(cue.start));
+        changes.add(boundary(cue.end));
+        if (past || future) words(cueNodes(cue.text));
+      }
+    }
+    tracks.push({ track: ti, src, el, changes: [...changes].sort((a, b) => a - b) });
+  }
+  return { tracks, sheets };
+}
+
 /** The caption tracks at film second t: the cues on now shown, their words past and future, their animations at their own time. */
 function drawCaptions(t) {
   for (const layer of captionLayers) {
@@ -2952,6 +3076,19 @@ function drawCaptions(t) {
       layer.changedAtDraw = draws;
       el.remove();
       layer.on.delete(cue);
+    }
+    // After a backward seek an earlier cue may reappear before a surviving cue.
+    // Appending it at the end would invert their stack relative to a fresh draw.
+    if (layer.on.size && now.size > 1) {
+      let inserting = false;
+      for (const cue of now) {
+        if (!layer.on.has(cue)) inserting = true;
+        else if (inserting) {
+          layer.on.clear();
+          layer.el.replaceChildren();
+          break;
+        }
+      }
     }
     for (const cue of now) {
       let el = layer.on.get(cue);
@@ -3005,7 +3142,7 @@ window.__filmPresentedVideo = (stillPictures = [], allowImmediate = false) => {
   for (const c of clips) {
     if (c.visibilityDraw === draws) settled = false;
     if (!c.seen || c.kind === 'sound') continue;
-    if (c.moves || !plainLayer(c.el, c.kind === 'video')) return false;
+    if (c.moves || !plainLayer(c.el, c.kind === 'video') || fillShown(c)) return false;
     const previous = paintedClips.get(c.el);
     const style = c.el.style.cssText, src = c.el.currentSrc, classes = c.el.className;
     if (previous?.draw !== draws - 1 || previous.style !== style || previous.src !== src || previous.classes !== classes) same = false;
@@ -3221,6 +3358,7 @@ async function change(value, look) {
   for (const c of clips) {
     if (now.has(c)) continue;
     if (c.kind === 'video' || c.kind === 'page') rest(c);
+    else clearFill(c);
     c.node.remove();
   }
   clips.splice(0, clips.length, ...records);
@@ -3359,6 +3497,10 @@ window.__filmEditor = {
    */
   stage: {
     clips: () => clips,
+    async preciseVideoSeek(c) {
+      await frameOf(c);
+      return !!(window.filmHost?.reuseWakeFrame && !c.gradedSrc && packetClocks.get(url(c.row.src).pathname)?.windowsNtsc);
+    },
     /* `size`: a page without a size of its own laid out at another while it is shown so (a line of words pulled wider:
        it lays itself out again as it goes); none, at its clip's own again */
     place(id, box, size) {
@@ -3367,6 +3509,7 @@ window.__filmEditor = {
       if (c.kind === 'page' && !c.own) { const s = size ?? c.row.size ?? stage; c.nw = s.w; c.nh = s.h; }
       place(c, box ?? c.row.box);
       if (c.kind === 'video' && c.shown) void drawVideoEffects(c, c.lastWant ?? c.el.currentTime);
+      if ((c.kind === 'video' || c.kind === 'still') && c.shown) drawFill(c);
     },
     /** Show a clip in CSS of its own not kept yet (null: its own again), as an inspector's value is dragged. */
     look(id, css) {
@@ -3377,16 +3520,34 @@ window.__filmEditor = {
       moving(c);
       place(c, c.row.box);
       if (c.kind === 'video' && c.shown) void drawVideoEffects(c, c.lastWant ?? c.el.currentTime);
+      if ((c.kind === 'video' || c.kind === 'still') && c.shown) drawFill(c);
     },
     updated: null,
     woke: null,
+    captionPlan,
     /** The caption cues on the picture now, each with its element (`.cue`, its text in `.cue-text`), top track first. */
     captions: () => captionLayers.filter((l) => !l.hidden).sort((a, b) => a.ti - b.ti)
       .flatMap((l) => [...l.on].map(([cue, el]) => ({ track: l.ti, src: l.src, id: cue.id, locked: l.locked, el }))),
     vision: (id) => { const c = clips.find((c) => c.id === id); return c ? { ...videoEffectsState(c), ...(renderOn ? { preview: 'cached', phase: 'ready' } : {}) } : { phase: 'idle' }; },
+    /**
+     * Where a video clip's processed copy stands (its grade, its steadying: SPEC.md --of-lut, --of-stabilize): `making`
+     * (how far along, 0–1, once the host can tell), `ready`, or `failed` (it plays as it is); null when it has none.
+     * Asked of one not asked for yet (a clip far from the playhead), its copy is begun.
+     */
+    processed(id) {
+      const c = clips.find((x) => x.id === id);
+      if (!c || c.kind !== 'video') return null;
+      const ask = gradeAsk(c.row);
+      if (!ask) return null;
+      const state = gradeState.get(ask);
+      if (state) return state;
+      void gradeOf(ask);
+      return { phase: 'making', progress: null };
+    },
     visionPreview: setVideoPreview,
     visionClear: clearVideoAnalysisCache,
     visionRetry: (id) => { const c = clips.find((c) => c.id === id); if (c) { retryVideoEffects(c); if (c.shown) void drawVideoEffects(c, c.lastWant ?? c.el.currentTime); } },
+    visionPortrait: (id) => { const c = clips.find((c) => c.id === id); return c ? captureBeautyPortrait(c) : { faceDetected: false, thumbnail: null }; },
     /**
      * Show video clip `id` graded as an editor has it but has not written yet: `lut` ({ size, data, key }, a 3D LUT of
      * its whole grade from the file's own picture), drawn in the page at once (video-lut.mjs); null, as written again.

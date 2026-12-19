@@ -393,6 +393,17 @@ test('a trim moves the same edge of linked clips, and stops at the first neighbo
   assert.deepEqual(after(m, plan), [[['v', 0, 4.5], ['w', 5, 6]], [['s', 0, 4.5], ['t', 4.5, 6]]]);
 });
 
+test('texts on several tracks trimmed together move the same edge by one amount, held back by the nearest neighbor of any (#674)', () => {
+  const m = model([['a', 0, 3, { still: true }], ['x', 4, 6]], [['b', 1, 4, { still: true }]], [['c', 0.5, 2.5, { still: true }], ['d', 3, 4, { still: true }]]);
+  const longer = planEdges(m, [{ id: 'a', kind: 'end' }, { id: 'b', kind: 'end' }, { id: 'c', kind: 'end' }], 2000);
+  assert.equal(longer.deltaMs, 500, 'c meets d half a second later');
+  assert.deepEqual(after(m, longer), [[['a', 0, 3.5], ['x', 4, 6]], [['b', 1, 4.5]], [['c', 0.5, 3], ['d', 3, 4]]]);
+  const shorter = planEdges(m, [{ id: 'a', kind: 'end' }, { id: 'b', kind: 'end' }, { id: 'c', kind: 'end' }], -1000);
+  assert.deepEqual(after(m, shorter), [[['a', 0, 2], ['x', 4, 6]], [['b', 1, 3]], [['c', 0.5, 1.5], ['d', 3, 4]]]);
+  const heads = planEdges(m, [{ id: 'a', kind: 'start' }, { id: 'b', kind: 'start' }], 500);
+  assert.deepEqual(after(m, heads), [[['a', 0.5, 3], ['x', 4, 6]], [['b', 1.5, 4]], [['c', 0.5, 2.5], ['d', 3, 4]]], 'their starts, as much each');
+});
+
 test('a trim stops at the end of its source and at the shortest clip', () => {
   const m = model([['v', 0, 4, { inMs: 1000, sourceMs: 6000 }]]);
   assert.equal(planEdges(m, [{ id: 'v', kind: 'end' }], 5000).deltaMs, 1000);
@@ -457,6 +468,21 @@ test('Q and W trim to the playhead and close up', () => {
   assert.deepEqual(after(m, planRippleTrimTo(m, ['a'], 'start', 1000)!), [[['a', 0, 3], ['b', 3, 5]], [['vo', 4, 5]]]);
   assert.deepEqual(after(m, planRippleTrimTo(m, ['a'], 'end', 1000)!), [[['a', 0, 1], ['b', 1, 3]], [['vo', 4, 5]]]);
   assert.equal(planRippleTrimTo(m, ['a'], 'end', 5000), null, 'the playhead is not over it');
+});
+
+test('a caption cue is trimmed on its own edge; the cues after it keep their words where they are', () => {
+  const cue = (id: string, start: number, end: number): EditClip => ({ id, startMs: start, endMs: end, inMs: 0, speed: 1, sourceMs: Infinity, still: true, cue: true });
+  const m: EditModel = [{ index: 0, captions: true, clips: [cue('c1', 0, 530), cue('c2', 700, 1220), cue('c3', 1350, 1900)] }];
+  const head = planRippleTrimTo(m, ['c1'], 'start', 317)!;
+  assert.deepEqual(head.placed.get('c1'), { startMs: 317, endMs: 530, track: 0 });
+  assert.equal(head.placed.has('c2'), false, 'the cue after it does not move off its words');
+  assert.deepEqual(head.ops, [{ op: 'props', edits: [
+    { clip: 'c1', prop: 'at', value: 0.317 },
+    { clip: 'c1', prop: 'end', value: 0.213 },
+  ] }]);
+  const tail = planRippleTrimTo(m, ['c1'], 'end', 400)!;
+  assert.deepEqual(tail.placed.get('c1'), { startMs: 0, endMs: 400, track: 0 });
+  assert.equal(tail.placed.has('c2'), false);
 });
 
 /* ── speed ── */

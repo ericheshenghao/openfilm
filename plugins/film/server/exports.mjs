@@ -82,7 +82,7 @@ import { execFile, spawn } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import { createInflate } from 'node:zlib';
 import { promisify } from 'node:util';
-import { waitForHeadlessInstallation } from 'openfilm/browser';
+import { verifiedWindowsBrowser, waitForHeadlessInstallation } from 'openfilm/browser';
 import { startMediaCopy } from 'openfilm/kernel/seekable';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -90,26 +90,27 @@ import { copyFile, mkdir, mkdtemp, open as openFile, readdir, readFile, readlink
 import { availableParallelism, cpus, freemem, homedir, release, setPriority, tmpdir, totalmem } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { FilmPage, FrameError, PageFrameError, launch } from '../lib/host.mjs';
-import { RendererStoppedError, rendererStopped, startRenderWorker } from './render-process.mjs';
+import { prepareRenderWorker, RendererStoppedError, rendererStopped, startRenderWorker } from './render-process.mjs';
 import { STUDIO_SHUTDOWN } from '../lib/render-resume.mjs';
 import { OutputFolderError, prepareOutputFolder } from './output-access.mjs';
 import { openExportFolder } from './export-folder.mjs';
 import { externalDestination, requireDestination, observeStage, discardStage, queuedVolume, requireQueuedVolume, observeDraftStage, isOriginalDraftStage, discardEmptyDraftStage } from './export-volume.mjs';
-import { publishFile, publishFolder, removePublishedFile, renameSafely } from './export-publish.mjs';
+import { isCompanion, nameRetries, publishFile, publishFolder, removePublishedFile, renameSafely } from './export-publish.mjs';
 export { renameSafely } from './export-publish.mjs';
 import { recoverMoviePairs } from './movie-pair.mjs';
-import { alphaCompositeFilter, appleSoftwareHevc10, usesAppleSoftwareHevc10, broken, chipDelivery, chipMaster, encoders, FRAMES_709, hardwareEncoder, hardwareOptions, holdsQuality, nvencBusy, onTheChip, prores709, proresOptions, unheld, withNvencSlot } from 'openfilm/kernel/encoders';
+import { alphaCompositeFilter, appleSoftwareHevc10, usesAppleSoftwareHevc10, alternateWindowsEncoder, broken, BT709, H264_709, HEVC_709, mp4ChipDelivery, chipMaster, encoders, FRAMES_709, hardwareEncoder, hardwareOptions, holdsQuality, nvencBusy, onTheChip, prores709, proresOptions, unheld, withNvencSlot } from 'openfilm/kernel/encoders';
 import { audioDirection, checkSound, COMMAND_ROOM, filmSound, filterScriptOption, kill as killProcess, mix, open, rangeArgument } from '../lib/shared.mjs';
 import { browserBacklog, minuteFramePace } from './picture-eta.mjs';
 import { draftProgress } from './draft-progress.mjs';
-import { AS_DRAWN, decoderMemory, defaultWorkers, drawingMemory, machine, moreWorkers, peakWorkerMemory, renderWorkerLimit } from '../lib/render.mjs';
-import { renderWithWindowsMemory, watchWindowsMemory } from '../lib/windows-memory.mjs';
+import { AS_DRAWN, decoderMemory, defaultWorkers, drawingMemory, machine, memoryBack, memoryShort, moreWorkers, peakWorkerMemory } from '../lib/render.mjs';
+import { diskFull, failureOf, keepRendering } from '../lib/render-retry.mjs';
+import { watchWindowsMemory } from '../lib/windows-memory.mjs';
 import { keepsChange, masterKeepsChange, momentsOf } from '../lib/keeps-change.mjs';
 import { exactRate, ffmpegRate } from '../lib/rate.mjs';
 import { isLoudness, LOUDNESS_RANGE, toLoudness } from '../lib/loudness.mjs';
 import { selectionClips } from '../lib/render-ranges.mjs';
 import { filmVideos } from '../lib/film-videos.mjs';
-import { FILM_FILE, clipFade, clipLevels, filmHtml, fittedFade, frameCutRate, kindOf, lutsOf, pictureLutsOf, pictureRect, readFilmFile } from '../lib/film-doc.mjs';
+import { FILM_FILE, clipFade, clipLevels, filmHtml, fittedFade, frameCutRate, kindOf, lutsOf, pictureLutsOf, pictureRect, readFilmFile, steadyOf } from '../lib/film-doc.mjs';
 import { layerBlocks, rowBadges, trackKind } from './track-layout.mjs';
 import { recentFilm, revOf } from './film.mjs';
 import { fcpxmlDocument } from './fcpxml.mjs';
@@ -145,6 +146,7 @@ import { deferOptionalProxies } from 'openfilm/kernel/server/proxies';
 import { draftCaches, openWithStills, writeNleMedia } from './nle-io.mjs';
 import { inProject } from 'openfilm/kernel/server/files';
 import { clipFile, filmClosure, folderView } from './closure.mjs';
+import { exportedIn, isFilmRender, isProjectZip, noteExported } from './exported.mjs';
 import { compoundFolder, nestedFilmSrc, srcOutOf } from './compound.mjs';
 import { linkAllowed, mediaReferences, referenceSource } from 'openfilm/kernel/media-links';
 import { heicPicture } from 'openfilm/kernel/heic-picture';
@@ -158,7 +160,7 @@ import { draftCaptionSpan } from './draft-captions.mjs';
 import { postprocessingLimit, workGate } from './work-gate.mjs';
 
 /** The exports folder: the one chosen in Settings, else the Desktop, where a file just made is found (src/locations.mjs). */
-export { exportsRoot };
+export { diskFull, exportsRoot };
 
 /**
  * @typedef {'h264' | 'hevc' | 'vp9' | 'prores422hq' | 'prores4444' | 'hevc_alpha' | 'png'} VideoCodec
@@ -185,17 +187,17 @@ export { exportsRoot };
  * @typedef {typeof PROJECT_PARTS[number]} ProjectPart
  * @typedef {{ kind: 'media', clip: string }} MediaAsk
  * @typedef {VideoAsk | GifAsk | AudioAsk | StillsAsk | PosterAsk | SubtitlesAsk | SlidesAsk | NleAsk | ProjectAsk | MediaAsk} ExportSpec
- * @typedef {ExportSpec & { range?: [number, number], ranges?: [number, number][], label?: string, name?: string, workers?: number }} ExportAsk
+ * @typedef {ExportSpec & { range?: [number, number], ranges?: [number, number][], label?: string, name?: string }} ExportAsk
  * @typedef {import('./film-subtitle.mjs').FilmSubtitleCue & import('./draft-captions.mjs').DraftCue} Cue
  * @typedef {import('./film-subtitle.mjs').FilmSubtitleStyle} SubtitleStyle
- * @typedef {'preparing' | 'destination' | 'audio' | 'loudness' | 'rendering' | 'encoding' | 'retrying' | 'muxing' | 'cover' | 'subtitles' | 'copying' | 'packaging' | 'saving' | 'checking' | 'finishing'} ExportPhase
+ * @typedef {'preparing' | 'destination' | 'audio' | 'loudness' | 'rendering' | 'encoding' | 'retrying' | 'memory' | 'muxing' | 'cover' | 'subtitles' | 'copying' | 'packaging' | 'saving' | 'checking' | 'finishing'} ExportPhase
  * @typedef {'audio' | 'loudness'} AudioPhase
  * @typedef {{ id: string, project: string, name: string, label: string, kind: ExportSpec['kind'], ask: ExportAsk,
  *   status: 'waiting' | 'running' | 'done' | 'failed' | 'cancelled', progress: number, phase: ExportPhase | null,
  *   phaseAt: number | null, progressAt?: number, phaseProgress: number | null, packageFile?: string, packageFolder?: string, openingFolder?: string, audioPhase: AudioPhase | null,
  *   framesDone: number, framesTotal: number, rate: number, etaMs: number | null, encoder: string | null, hevcMasterDepth?: number | null,
  *   out?: string, outputs: string[], bytes: number | null, alpha: { any: boolean } | null, error?: string, cancelling?: boolean,
- *   at: number, startedAt: number | null, finishedAt: number | null, draftsRefused?: string, destinationAccess?: 'denied' | 'readOnly' | 'notDirectory', diskFull?: boolean, missingProjectFiles?: string[], captionSourceFailure?: CaptionSourceError['detail'], timelineFailure?: TimelineFailure, missingAudioTrack?: MissingAudioTrack, unavailableMedia?: UnavailableMedia, pageReadyFailure?: { clip: string, source: string }, rendererClipFailure?: { clip: string, source: string, renderTime?: number }, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, software?: boolean,
+ *   at: number, startedAt: number | null, finishedAt: number | null, draftsRefused?: string, destinationAccess?: 'denied' | 'readOnly' | 'notDirectory', diskFull?: boolean, lowMemory?: boolean, graphicsStuck?: boolean, resumable?: boolean, againAs?: string, missingProjectFiles?: string[], captionSourceFailure?: CaptionSourceError['detail'], timelineFailure?: TimelineFailure, missingAudioTrack?: MissingAudioTrack, unavailableMedia?: UnavailableMedia, pageReadyFailure?: { clip: string, source: string }, rendererClipFailure?: { clip: string, source: string, renderTime?: number }, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, software?: boolean,
  *   renderWorkers?: number, postWorkers?: number, mediaStats?: Record<string, unknown>[], draftPictures?: Record<string, string> }} ExportJob
  */
 /** @typedef {{ from: number, to: number, route: string, reason: string, state: string, at: number }} ChunkRouteEvent */
@@ -205,12 +207,13 @@ export { exportsRoot };
 /** @typedef {{ kind: string, scope: string, state: string, startMs: number, durationMs?: number, bytes?: number }} CopyObservation */
 /** @typedef {{ rows: CopyObservation[], omitted: number }} CopyLog */
 /** @typedef {ReturnType<typeof watchWindowsMemory>['stats']} MemoryStats */
-/** @typedef {{ freeMemoryAtStartBytes?: number, memory?: (MemoryStats & {workers: number})[], workerLimitUsed?: number, copies?: CopyLog, routes?: ExportRoutes, gpu?: { renderer: string, switches: string[] }, drawing?: Record<string, number> }} ExportDrawing */
+/** @typedef {{ failure: string, memory: boolean, browsers: number, kept: number, error: string }} Retry a render that went on after a failure (render-retry.mjs) */
+/** @typedef {{ freeMemoryAtStartBytes?: number, memory?: (MemoryStats & {workers: number})[], retries?: Retry[], workerLimitUsed?: number, copies?: CopyLog, routes?: ExportRoutes, gpu?: { renderer: string, switches: string[] }, drawing?: Record<string, number> }} ExportDrawing */
 
 /** The most the exports log (exportLog) keeps: past it, its older half goes. */
 const EXPORTS_LOG_MAX = 2 << 20;
 /** What of an ask the exports log says: how it was asked, nothing of the film's own. */
-const ASKED = ['format', 'codec', 'quality', 'fps', 'alpha', 'footage', 'audio', 'media', 'workers', 'hardware', 'samples', 'shortEdge', 'scale', 'frame', 'bitrate', 'as'];
+const ASKED = ['format', 'codec', 'quality', 'fps', 'alpha', 'footage', 'audio', 'media', 'hardware', 'samples', 'shortEdge', 'scale', 'frame', 'bitrate', 'as'];
 
 /**
  * An export's line in the exports log (exports.log beside Studio's other logs, which the diagnostic file in Settings →
@@ -249,6 +252,7 @@ export function exportLog(job, phases, file = join(dirname(problemsFile()), 'exp
       } } : {}),
       ...(drawn?.workerLimitUsed != null ? { renderWorkerLimitUsed: drawn.workerLimitUsed } : {}),
       ...(drawn?.memory ? { renderMemory: drawn.memory } : {}),
+      ...(drawn?.retries ? { renderRetries: drawn.retries } : {}),
       ...(drawn?.gpu ? { gpu: drawn.gpu } : {}), ...(drawn?.drawing ? { drawing: drawn.drawing } : {}),
       ...(job.startedAt != null ? { machine: { ...(drawn?.freeMemoryAtStartBytes != null ? { osFreeMemoryAtStartBytes: drawn.freeMemoryAtStartBytes } : {}), platform: process.platform, arch: process.arch, release: release(), cpu: cpus()[0]?.model ?? null, threads: availableParallelism(),
         ...(budget ? { cores: budget.cores, efficiencyCores: budget.efficiencyCores, freeGB: Math.round(budget.physical / 2 ** 27) / 8 } : {}), memoryGB: Math.round(totalmem() / 2 ** 27) / 8 } } : {}),
@@ -261,10 +265,6 @@ export function exportLog(job, phases, file = join(dirname(problemsFile()), 'exp
     }
   } catch { /* a log that can't be written is no export's failure */ }
 }
-
-/** Whether an error is the disk being full, in ffmpeg's words or the system's (a Mac, Linux, Windows). @param {unknown} e */
-export const diskFull = (e) => /** @type {{ code?: unknown }} */ (e)?.code === 'ENOSPC'
-  || /no space left on device|not enough space on the disk|\bENOSPC\b/i.test(e instanceof Error ? e.message : String(e));
 
 /** @typedef {{ clip: string, source: string, requested: number, available: number }} MissingAudioTrack */
 /** @typedef {{ clip: string, source: string, reason: 'location' | 'missing' | 'unreadable' | 'noAudio' | 'trimPastEnd' }} UnavailableMedia */
@@ -417,10 +417,6 @@ export async function exportCapabilities() {
   };
 }
 
-/** The current Auto recommendation, separate from boolean encoder capabilities. */
-export const renderDefaults = () => ({ auto: defaultWorkers(machine(), Infinity,
-  process.platform === 'win32' ? peakWorkerMemory({ w: 1920, h: 1080 }, 0, false) : undefined), max: 8 });
-
 /** 剪映's or CapCut's drafts folder on this computer, or null. @param {'jianying' | 'capcut'} app */
 const defaultDrafts = (app) => draftsRoot(app, { home: homedir(), localAppData: process.env.LOCALAPPDATA });
 /** Which of 剪映 and CapCut are on this computer (their drafts folders are there): an editing project goes into its drafts. */
@@ -504,6 +500,7 @@ const partialOf = (out, id) => { const ext = extname(out); return join(dirname(o
 async function publishAvailableFile(part, name, signal) {
   const dir = dirname(part);
   const ext = extname(part);
+  const another = nameRetries();
   for (;;) {
     signal.throwIfAborted();
     const out = freeFile(dir, name, ext);
@@ -511,7 +508,7 @@ async function publishAvailableFile(part, name, signal) {
       await publishFile(part, out, signal);
       return out;
     } catch (e) {
-      if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'EEXIST') throw e;
+      if (!another(e)) throw e;
     }
   }
 }
@@ -521,7 +518,7 @@ const tidy = (path) => rm(path, { recursive: true, force: true, maxRetries: 5, r
 
 /* what an export makes on its way, each named with the process making it: a half-made file or draft beside the made
    ones, a project's export scratch, a render's parts, a seek copy being written (src/seekable.mjs) */
-const LEFT = {
+export const LEFT = {
   output: /^\..+\.partial-(\d+)-[0-9a-f]+/,
   scratch: /^(?:clip|burn|nle)-(\d+)-[0-9a-f]+$/,
   parts: /^\.parts-(\d+)$/,
@@ -687,9 +684,6 @@ function checked(/** @type {ExportAsk} */ ask) {
   }
   if (ask.label !== undefined && (typeof ask.label !== 'string' || ask.label.length > 120)) throw new ExportError('label: text, at most 120 characters');
   if (ask.name !== undefined && (typeof ask.name !== 'string' || ask.name.length > 120)) throw new ExportError('name: text, at most 120 characters');
-  if (ask.workers !== undefined && (!['video', 'gif', 'nle'].includes(ask.kind) || !Number.isInteger(ask.workers) || !between(ask.workers, 1, 8))) {
-    throw new ExportError('workers: 1 to 8 whole browsers, for video, GIF or editing-project exports');
-  }
   if ('frame' in ask && ask.frame !== undefined && ask.frame !== 'native' && frameRatio(ask.frame) == null) throw new ExportError('frame: native, or a ratio W:H from 1:4 to 4:1 (16:9, 2.39:1)');
   if ('fill' in ask && ask.fill !== undefined && ask.fill !== 'contain' && ask.fill !== 'cover') throw new ExportError('fill: contain or cover');
   if ('shortEdge' in ask && !between(ask.shortEdge, 64, MAX_DIM)) throw new ExportError(`shortEdge: 64 to ${MAX_DIM} pixels`);
@@ -819,7 +813,8 @@ function projectLocation(selected) {
  * with what the plugins share of `.openfilm/` (the subtitles' style, a board), and the parts of `.openfilm/` asked. A link to a folder (a whole footage library, often) is
  * not taken whole: only the files in it the film uses (closure.mjs: a clip's file, its subtitles and transcripts, what
  * a page loads), as files at the same places, so the copy plays. Never the project's id (a copy gets its own) nor its
- * cache. `skip`: a folder not to take (where the export is being written, when it is inside).
+ * cache, nor what was exported into its folder (withoutExports). `skip`: a folder not to take (where the export is being
+ * written, when it is inside).
  * @param {string} root @param {readonly ProjectPart[]} parts @param {string} [skip] @param {string} [active]
  * @returns {Promise<{ name: string, file: string, size: number }[]>}
  */
@@ -833,7 +828,9 @@ export async function projectFiles(root, parts, skip, active = FILM_FILE) {
   const walk = async (/** @type {string} */ dir, /** @type {string} */ rel) => {
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     if (entries.some((entry) => entry.name === TOOL_DIR && entry.isDirectory())) state.add(rel);
-    const sorted = entries.filter((entry) => !NOT_THE_PROJECT.has(entry.name) && entry.name !== TOOL_DIR && join(dir, entry.name) !== skip)
+    const names = new Set(entries.map((entry) => entry.name));
+    const sorted = entries.filter((entry) => !NOT_THE_PROJECT.has(entry.name) && entry.name !== TOOL_DIR && join(dir, entry.name) !== skip
+      && !isCompanion(entry.name, names))
       .sort((a, b) => a.name.localeCompare(b.name));
     // Overlap metadata reads on Windows and macOS, then visit each batch in directory order.
     const batchSize = process.platform === 'win32' ? 8 : process.platform === 'darwin' ? 12 : 1;
@@ -900,7 +897,36 @@ export async function projectFiles(root, parts, skip, active = FILM_FILE) {
     for (const item of filesOf(join(root, folder), shared)) files.push({ ...item, name: `${folder}/${item.name}` });
   }
   for (const part of parts) await walk(join(root, TOOL_DIR, part), `${TOOL_DIR}/${part}`);
-  return files;
+  return withoutExports(root, files, timelines);
+}
+
+/**
+ * `files` without what OpenFilm exported into the project's folder (#707): each export noted there as it was written
+ * (exported.mjs), and a project zip made before there was a note. An export put back on a timeline is the film's and
+ * stays, and so does a film's render (exported.mjs isFilmRender), which Publish exports there for the Community to
+ * play. Exported into the project, each project zip held the one before it, twice its size.
+ * @param {string} root @param {{ name: string, file: string, size: number }[]} files @param {Iterable<string>} timelines
+ */
+async function withoutExports(root, files, timelines) {
+  const noted = await exportedIn(root);
+  const folders = noted.flatMap((e) => 'folder' in e ? [`${projectKey(e.path)}/`] : []);
+  const sizes = new Map(noted.flatMap((e) => 'size' in e ? [[projectKey(e.path), e.size]] : []));
+  const names = new Set(files.map((item) => item.name));
+  /** @type {Set<{ name: string, file: string, size: number }>} */
+  const exported = new Set();
+  for (const item of files) {
+    const key = projectKey(item.name);
+    if (sizes.get(key) === item.size || folders.some((folder) => key.startsWith(folder))) {
+      if (!isFilmRender(root, item.name, names)) exported.add(item);
+    } else if (key.endsWith('.zip') && await isProjectZip(item.file)) exported.add(item);
+  }
+  if (!exported.size) return files;
+  /* what the film uses not known: nothing left out, rather than a file it plays */
+  const film = await filmClosure(folderView(root), timelines).catch(() => null);
+  if (!film) return files;
+  const used = new Set([...film.keys()].map(projectKey));
+  for (const item of exported) if (used.has(projectKey(item.name))) exported.delete(item);
+  return exported.size ? files.filter((item) => !exported.has(item)) : files;
 }
 
 /** Direct script loads on a page a clip uses. Ignore inert markup, inline code and pages with a different URL base.
@@ -1076,11 +1102,11 @@ function clipPath(root, src, clip) {
 }
 
 /** Keep observed request failures when a render worker passes its result back to the queue.
- * @param {{ error: string, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, missingFiles?: string[] }} message */
-function renderFailure(message) {
-  if (message.pageFrameFailure) return Object.assign(new PageFrameError(message.error), { pageFrameFailure: message.pageFrameFailure });
-  if (message.missingFiles?.length) return Object.assign(new FrameError(message.error), { missingFiles: message.missingFiles });
-  return new Error(message.error);
+ * @param {{ error: string, code?: string, failure: import('../lib/render-retry.mjs').Failure, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, missingFiles?: string[] }} message */
+function renderFailure({ error, code, failure, pageFrameFailure, missingFiles }) {
+  const made = pageFrameFailure ? Object.assign(new PageFrameError(error), { pageFrameFailure })
+    : missingFiles?.length ? Object.assign(new FrameError(error), { missingFiles }) : new Error(error);
+  return Object.assign(made, { failure }, code === undefined ? {} : { code });
 }
 
 /** A real missing request for a single timeline source that the person linked from outside this project.
@@ -1158,7 +1184,7 @@ const MOVES_IT = /^(?:animation|transition|translate|rotate|scale|opacity|object
  * @param {import('../lib/film-doc.mjs').FilmClip} row
  */
 function layerDrawnBy(row) {
-  return JSON.stringify([row.class ?? '', lutsOf(row), ownLook(row.style ?? '').filter(([key]) => !MOVES_IT.test(key)).map((d) => d.join(':')).sort()]);
+  return JSON.stringify([row.class ?? '', lutsOf(row), steadyOf(row), ownLook(row.style ?? '').filter(([key]) => !MOVES_IT.test(key)).map((d) => d.join(':')).sort()]);
 }
 
 /**
@@ -1234,14 +1260,10 @@ const X265_CRF = { standard: 28, high: 23, master: 14 };
 const VP9_CRF = { standard: 36, high: 30, master: 20 };
 /** Bits per pixel per frame by quality, for encoders that take a bitrate (the same scale as the dialog's estimate). */
 const BPP = { standard: 0.07, high: 0.11, master: 0.2 };
-const BT709 = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'];
+
 const TO_709 = 'scale=out_color_matrix=bt709:out_range=tv';
 /** The browser's frames as YUV in `format` for an encoder: BT.709 limited range (swscale's own default is BT.601), said on the frames. */
 const YUV_709 = (/** @type {string} */ format) => `${TO_709},format=${format},${FRAMES_709}`;
-/* BT.709 written into the stream once it is encoded, whatever encoder wrote it (never into HEVC with alpha: its alpha
-   layer does not survive it) */
-const H264_709 = ['-bsf:v', 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0'];
-const HEVC_709 = ['-bsf:v', 'hevc_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0'];
 
 /**
  * The graphics chip's encoder to try for a codec, or null: H.264 and HEVC, as editors do (several times faster, and
@@ -1258,22 +1280,6 @@ export function chipCodec(codec, quality, platform = process.platform) {
   // trial encodes before the first software master, leaving other qualities unprobed.
   if (platform === 'win32' && quality === 'master') return null;
   return codec;
-}
-
-/** An occupied NVENC device is temporary. Try another maker's quality mode
- * for this job only. Media Foundation may pick the very same device.
- * @param {'h264' | 'hevc'} codec @param {Set<string>} have @param {{ w: number, h: number }} size
- * @param {AbortSignal} signal */
-async function alternateWindowsEncoder(codec, have, size, signal) {
-  for (const maker of ['qsv', 'amf']) {
-    signal.throwIfAborted();
-    const name = `${codec}_${maker}`;
-    if (!have.has(name)) continue;
-    const found = await hardwareEncoder(codec, new Set([name]), 'win32', size);
-    signal.throwIfAborted();
-    if (found && await holdsQuality(found, size)) return found;
-  }
-  return null;
 }
 
 /**
@@ -1295,11 +1301,11 @@ function encoding(codec, quality, size, fps, have, hw = null, held = false) {
   switch (codec) {
     case 'h264':
       /* with room for screen text: half again the dialog's scale */
-      if (hw) return { encoder: hw, format: chipDelivery(hw, bits(1.5), chip, BT709) };
+      if (hw) return { encoder: hw, format: mp4ChipDelivery(hw, bits(1.5), chip) };
       return { encoder: 'libx264', format: { video: ['-c:v', 'libx264', '-preset', quality === 'master' ? 'slow' : 'fast', '-crf', String(H264_CRF[quality]), ...BT709] } };
     case 'hevc':
       /* master in 10 bits (Main 10), as x265's is */
-      if (hw) return { encoder: hw, format: { ...chipDelivery(hw, bits(0.8), chip, BT709), tag: ['-tag:v', 'hvc1', ...HEVC_709], ...(quality === 'master' ? { pix: YUV_709('p010le') } : {}) } };
+      if (hw) return { encoder: hw, format: { ...mp4ChipDelivery(hw, bits(0.8), chip), ...(quality === 'master' ? { pix: YUV_709('p010le') } : {}) } };
       if (have.has('libx265')) {
         /* master in 10 bits (Main 10), with finer grain-aware encoding: small changing dither must not become one
            frozen texture. It costs more time and bytes; the smaller delivery qualities keep their settings. */
@@ -1986,10 +1992,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
   /**
    * render's frame count as the job's progress, its rate and what is left: `share` is where the frames end in the whole
    * job (an encode or a zip after them takes the rest), and they begin after the work before the first frame
-   * (PREPARED). One bar from the export's start to its end, never going back.
-   * @param {ExportJob} job @param {number} share
+   * (PREPARED). One bar from the export's start to its end, never going back: a render going on after a failure, from
+   * the parts it finished, leaves it where it was (`shown` frames) until it is past that.
+   * @param {ExportJob} job @param {number} share @param {number} [shown]
    */
-  const frames = (job, share = 0.96) => {
+  const frames = (job, share = 0.96, shown = 0) => {
     /* the rate from the first frame drawn on: drawing starts after the first report (a resumed render's first says
        the frames a render that stopped drew), and again after one that counts from fewer (drawn again) */
     let first = 0;
@@ -2023,11 +2030,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       update(job, {
         phase: drawingFrames ? 'rendering' : 'encoding',
         phaseProgress: drawingFrames ? done / total : null,
-        framesDone: done, framesTotal: total, rate,
+        framesDone: Math.max(shown, done), framesTotal: total, rate,
         /* what is left once the rate has had a few seconds to settle (the first frames come slower: a part's first
            frames wait for its encoder and its footage to start), so the time said does not run down from twice it */
         etaMs: estimated == null ? null : (backlogOf.get(job)?.remaining(now, estimated) ?? estimated),
-        progress: Math.floor((PREPARED + (done / total) * (share - PREPARED)) * 1000) / 1000,
+        progress: Math.floor((PREPARED + (Math.max(shown, done) / total) * (share - PREPARED)) * 1000) / 1000,
       });
     };
   };
@@ -2040,6 +2047,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
   async function saveMovie(job, dir, parts, signal) {
     phase(job, 'saving');
     const name = baseName(job.name, job.ask);
+    const another = nameRetries();
     for (let n = 1; ; n++) {
       signal.throwIfAborted();
       const stem = join(dir, n === 1 ? name : `${name} ${n}`);
@@ -2058,7 +2066,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         return;
       } catch (e) {
         for (const { file, proof } of placed) await removePublishedFile(file, proof);
-        if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'EEXIST') throw e;
+        if (!another(e)) throw e;
       }
     }
   }
@@ -2071,23 +2079,74 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     drawnOf.set(job, drawing);
   };
 
-  /** Render the film (or `target`) to `out`, with progress. @param {ExportJob} job @param {string} target @param {string} out @param {Record<string, unknown>} opts @param {AbortSignal} signal */
-  const renderTo = (job, target, out, opts, signal, share = 0.96) => {
+  /**
+   * `attempt` over as many tries as that takes (keepRendering): each failure it goes on after noted for the exports log,
+   * and said on the export while memory is waited for.
+   * @template T @param {ExportJob} job @param {AbortSignal} signal @param {Parameters<typeof keepRendering<T>>[0]} attempt
+   * @param {{ short?: () => boolean, destination?: import('./export-volume.mjs').Destination | null }} [o] `destination`:
+   *   the drive it writes to, which has to be there at each try
+   */
+  const lasting = (job, signal, attempt, { short, destination = null } = {}) => keepRendering((...start) => {
+    if (job.phase === 'memory') phase(job, 'retrying');
+    return attempt(...start);
+  }, { signal, short, room: memoryBack, onRetry: async ({ error, ...why }) => {
+    await requireDestination(destination);
+    const drawing = drawnOf.get(job) ?? {};
+    drawnOf.set(job, drawing);
+    const retries = drawing.retries ??= [];
+    if (retries.length < 50) retries.push({ ...why, error: redact(error.message).slice(0, 300) });
+    for (const segment of drawing.routes?.segments ?? []) if (segment.state === 'started') segment.state = 'interrupted';
+    update(job, { phase: why.memory ? 'memory' : 'retrying', rate: 0, etaMs: null, audioPhase: null });
+  } });
+
+  /**
+   * Render the film (or `target`) to `out`, with progress: each try (lasting) in a process of its own, from the parts
+   * those before it finished. `share`: see frames; `destination`: the drive `out` is on.
+   * @param {ExportJob} job @param {string} target @param {string} out @param {Record<string, unknown>} opts @param {AbortSignal} signal
+   * @param {{ share?: number, destination?: import('./export-volume.mjs').Destination | null, prepared?: ReturnType<typeof prepareRenderWorker> }} [o]
+   */
+  const renderTo = async (job, target, out, opts, signal, { share = 0.96, destination = null, prepared } = {}) => {
     const range = job.ask.range ? [rangeArgument(job.ask.range)] : [];
     const reuse = (process.platform === 'darwin' || process.platform === 'win32') && process.env.OPENFILM_APP_LOGS && job.kind === 'video';
-    const draw = (overrides = {}) => render([target, ...range], { ...opts, ...routeOptions(job), ...(reuse ? { repeatScope: repeatSession + '/' + job.project } : {}), ...(job.ask.workers != null ? { workers: renderWorkerLimit(job.ask.workers) } : {}), ...(job.ask.ranges ? { ranges: job.ask.ranges } : {}), out, signal, ...overrides, onProgress: frames(job, share),
-      /* the work before the first frame (opening the film, looking at how to make it): the start of the bar */
-      onPrepare: (/** @type {number} */ k) => { if (!job.framesDone) update(job, { phase: 'preparing', phaseProgress: k, progress: Math.max(job.progress, Math.floor(PREPARED * k * 1000) / 1000) }); },
-      onEncoder: (/** @type {string} */ encoder) => update(job, { encoder, rate: 0, etaMs: null }),
-      onPhase: (/** @type {ExportPhase} */ step) => phase(job, step),
-      onAudioPhase: (/** @type {AudioPhase | null} */ audioPhase) => update(job, { audioPhase }),
-      /* drawn without a graphics chip: said on the export while it runs, slowly */
-      onSoftware: () => update(job, { software: true }) })
-      .then((/** @type {any} */ result) => { noteDrawing(job, result); return result; });
-    if (process.platform !== 'win32') return draw();
-    return renderWithWindowsMemory(draw, { signal, auto: job.ask.workers == null,
-      record: (stats, workers) => recordMemory(job, stats, workers),
-      retrying: () => update(job, { phase: 'retrying', framesDone: 0, progress: 0, rate: 0, etaMs: null }) });
+    /* a later export of the same name and settings goes on from the parts this one leaves */
+    const resumes = opts.resumeAs && !previews.has(job);
+    let folder = '';
+    let short = () => false;
+    delete job.resumable;
+    try {
+      return await lasting(job, signal, async (start, onKept, onBrowsers) => {
+        const routes = routeOptions(job);
+        const memory = process.platform === 'win32' ? watchWindowsMemory() : null;
+        if (memory) short = memory.short;
+        let browsers = 0;
+        try {
+          const result = await render([target, ...range], { ...opts, ...routes, ...(reuse ? { repeatScope: repeatSession + '/' + job.project } : {}),
+            /* a look at a range, on the way to exporting it: one browser, beside the editor */
+            ...(previews.has(job) ? { workers: 1 } : {}), ...(job.ask.ranges ? { ranges: job.ask.ranges } : {}), ...start, out, signal,
+            onProgress: frames(job, share, job.framesDone),
+            /* the work before the first frame (opening the film, looking at how to make it): the start of the bar */
+            onPrepare: (/** @type {number} */ k) => { if (!job.framesDone) update(job, { phase: 'preparing', phaseProgress: k, progress: Math.max(job.progress, Math.floor(PREPARED * k * 1000) / 1000) }); },
+            onWorkerLimit: (/** @type {number} */ n) => { browsers = Math.max(browsers, n); onBrowsers(n); routes.onWorkerLimit?.(n); },
+            onKept: (/** @type {number} */ kept, /** @type {string} */ where) => { folder = where; onKept(kept); },
+            onEncoder: (/** @type {string} */ encoder) => update(job, { encoder, rate: 0, etaMs: null }),
+            onPhase: (/** @type {ExportPhase} */ step) => phase(job, step),
+            onAudioPhase: (/** @type {AudioPhase | null} */ audioPhase) => update(job, { audioPhase }),
+            /* drawn without a graphics chip: said on the export while it runs, slowly */
+            onSoftware: () => update(job, { software: true }) }, prepared);
+          noteDrawing(job, /** @type {any} */ (result));
+          return result;
+        } finally {
+          memory?.stop();
+          if (memory) recordMemory(job, memory.stats, browsers);
+        }
+      }, { short: () => short(), destination });
+    } catch (e) {
+      if (resumes && /** @type {{ kept?: number }} */ (e)?.kept) job.resumable = true;
+      throw e;
+    } finally {
+      /* parts no export will go on from: of one cancelled while no process drew it too */
+      if (folder && (!resumes || (signal.aborted && signal.reason !== STUDIO_SHUTDOWN))) await rm(folder, { recursive: true, force: true }).catch(() => {});
+    }
   };
 
   /** @param {ExportJob} job @param {string} root @param {string} dir @param {AbortSignal} signal @param {FilmClip} clip */
@@ -2118,8 +2177,47 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     update(job, { out, outputs: [out] });
   }
 
-  /** @param {ExportJob} job @param {string} root @param {string} dir @param {AbortSignal} signal @param {string} [timeline] */
-  async function exportVideo(job, root, dir, signal, timeline) {
+  /** @param {VideoAsk} ask @param {{ w: number, h: number }} stage */
+  function videoSize(ask, stage) {
+    const box = frameBox(stage, ask.frame ?? 'native', ask.fill ?? 'contain');
+    return dimsForShortEdge(box, ask.shortEdge ?? Math.min(box.w, box.h));
+  }
+
+  /** @param {VideoAsk} ask @param {{ w: number, h: number }} size @param {AbortSignal} signal */
+  async function videoEncoder(ask, size, signal) {
+    const codec = ask.codec ?? 'h264';
+    const have = await encoders();
+    signal.throwIfAborted();
+    // Use the bitrate probe for constrained VBR. Keep the software fallback available.
+    const software = codec === 'h264' ? 'libx264' : 'libx265';
+    const chipFor = ask.bitrate && (process.platform !== 'win32' || !have.has(software)) ? null : chipCodec(codec, ask.quality ?? 'high');
+    const candidate = ask.hardware !== false && chipFor ? await hardwareEncoder(chipFor, have, process.platform, ask.bitrate ? undefined : size) : null;
+    signal.throwIfAborted();
+    const found = ask.bitrate && candidate?.endsWith('_mf') ? null : candidate;
+    const held = found && !ask.bitrate ? await holdsQuality(found, size) : false;
+    return { have, found, held };
+  }
+
+  // A validated film snapshot already specifies the exact encoder test size.
+  // No file, page or project data goes to the idle worker before Chromium is ready.
+  /** @param {ExportJob} job @param {AbortSignal} signal @param {string} [timeline] */
+  function prepareWindowsVideo(job, signal, timeline) {
+    const ask = job.ask;
+    if (ask.kind !== 'video' || !timeline || signal.aborted || previews.has(job) || ask.clip || ask.burnSubtitles
+      || ask.sidecar || ask.hardware === false || ask.quality === 'master' || (ask.codec && ask.codec !== 'h264' && ask.codec !== 'hevc')) return;
+    const { doc, problems } = readFilmFile(timeline);
+    if (!doc || problems.length) return;
+    const size = videoSize(ask, doc.stage);
+    const worker = prepareRenderWorker(signal, startVideoWorker);
+    const encoder = videoEncoder(ask, size, signal);
+    // The installer can fail or the job can be cancelled before this probe is awaited.
+    encoder.catch(() => {});
+    return { worker, encoder, stage: doc.stage, size };
+  }
+
+  /** @param {ExportJob} job @param {string} root @param {string} dir @param {AbortSignal} signal @param {string} [timeline]
+   * @param {ReturnType<typeof prepareWindowsVideo>} [early] */
+  async function exportVideo(job, root, dir, signal, timeline, early) {
     const ask = /** @type {VideoAsk & { range?: [number, number], ranges?: [number, number][] }} */ (job.ask);
     const codec = ask.codec ?? 'h264';
     const alpha = ALPHA_CODECS.has(codec);
@@ -2137,8 +2235,10 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     const clip = ask.clip ? await clipFilm(root, ask.clip, { timeline }) : null;
     const burn = clip ? null : await burnedOf(root, ask, alpha, pictureTimeline);
     const scratch = codec === 'png' || codec === 'hevc_alpha' ? await mkdtemp(join(tmpdir(), 'openfilm-export-')) : null;
+    /** @type {ReturnType<typeof prepareRenderWorker>} */
+    let prepared;
     try {
-      const stage = clip?.stage ?? await stageOf(root, timeline);
+      const stage = early?.stage ?? clip?.stage ?? await stageOf(root, timeline);
       let size, place;
       if (burn) {
         /* the frame is the page: drawn at the size asked, nothing around it */
@@ -2149,8 +2249,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         size = { w: even(stage.w * k), h: even(stage.h * k) };
         place = { scale: k, vf: `scale=${size.w}:${size.h}:flags=lanczos` };
       } else {
-        const box = frameBox(stage, ask.frame ?? 'native', ask.fill ?? 'contain');
-        size = dimsForShortEdge(box, ask.shortEdge ?? Math.min(box.w, box.h));
+        size = early?.size ?? videoSize(ask, stage);
         place = framing(stage, ask.frame ?? 'native', ask.fill ?? 'contain', size, alpha);
       }
       // These are the actual delivery pixels. A scale may otherwise change their aspect to preserve the input DAR.
@@ -2164,13 +2263,12 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       /* no fps asked: render's own (30) */
       const fps = ask.fps;
       const quality = ask.quality ?? 'high';
-      const have = await encoders();
-      // Use the bitrate probe for constrained VBR. Keep the software fallback available.
-      const software = codec === 'h264' ? 'libx264' : 'libx265';
-      const chipFor = ask.bitrate && (process.platform !== 'win32' || !have.has(software)) ? null : chipCodec(codec, quality);
-      const candidate = ask.hardware !== false && chipFor ? await hardwareEncoder(chipFor, have, process.platform, ask.bitrate ? undefined : size) : null;
-      const found = ask.bitrate && candidate?.endsWith('_mf') ? null : candidate;
-      let held = found && !ask.bitrate ? await holdsQuality(found, size) : false;
+      if (early) prepared = early.worker;
+      else if (process.platform === 'win32' && !previews.has(job) && !clip && !burn && ask.hardware !== false
+        && (codec === 'h264' || codec === 'hevc')) prepared = prepareRenderWorker(signal, startVideoWorker);
+      const { have, found, held: qualityHeld } = await (early?.encoder ?? videoEncoder(ask, size, signal));
+      signal.throwIfAborted();
+      let held = qualityHeld;
       /* master only on a chip whose master quality was measured, held to it (encoding's rule, here too: a master on
          the processor never falls back to a chip) */
       const hw = found && (quality !== 'master' || (held && chipMaster(found))) ? found : null;
@@ -2214,33 +2312,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         if (destination) monitor = await observeStage(part, destination, (proof) => { observed.proof = proof; });
         /** @type {[number, number][] | null} The ranges actually drawn, at the output's rate and within the film. */
         let selectedRanges = null;
-        // A crashed worker can leave complete chunks alongside an unfinished drawing. The
-        // new worker revalidates inputs, settings and individual stamps through chunkStore.
-        // Share one retry across encoder fallbacks, and never restart a cancel or a save.
-        let restarted = false;
-        const renderPart = async () => {
-          const draw = () => renderTo(job, target, part, { ...opts, existingOutputDir: !!destination, ...(target === root ? { resumeAs: out } : {}) }, signal);
-          try {
-            return await draw();
-          } catch (error) {
-            if (process.platform !== 'darwin' || restarted || signal.aborted || !(error instanceof RendererStoppedError)
-              || !error.crashed || existsSync(part)) throw error;
-            const routes = drawnOf.get(job)?.routes;
-            if (!routes || routes.omitted) throw error;
-            const current = routes.segments.filter((s) => s.render === routes.renders);
-            const attempt = current.at(-1)?.attempt;
-            const chunks = current.filter((s) => s.attempt === attempt);
-            if (!chunks.some((s) => s.state === 'started') ||
-                !chunks.some((s) => s.state === 'completed' || s.state === 'cached' || s.state === 'reused')) throw error;
-            await requireDestination(destination);
-            signal.throwIfAborted();
-            restarted = true;
-            for (const s of chunks) if (s.state === 'started') s.state = 'interrupted';
-            update(job, { phase: 'retrying', framesDone: 0, progress: 0, rate: 0, etaMs: null, audioPhase: null });
-            signal.throwIfAborted();
-            return draw();
-          }
-        };
+        const renderPart = () => renderTo(job, target, part, { ...opts, existingOutputDir: !!destination, ...(target === root ? { resumeAs: out } : {}) }, signal,
+          { destination, prepared });
         update(job, { out: part, outputs: [part] });
         try {
           if (codec === 'hevc_alpha') {
@@ -2248,11 +2321,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
                parts and adding the sound) drops its alpha layer's parameter sets, and no Apple app opens it then. Drawn
                first as a quick PNG with its sound (the same frames, as many browsers as any render), then encoded */
             const frames = join(/** @type {string} */ (scratch), 'frames.mov');
-            const rendered = await renderTo(job, target, frames, { ...opts, format: { ...QUICK_PNG, pix: `${squareFrame},format=rgba` } }, signal, 0.85);
+            const rendered = await renderTo(job, target, frames, { ...opts, format: { ...QUICK_PNG, pix: `${squareFrame},format=rgba` } }, signal, { share: 0.85 });
             selectedRanges = rendered.ranges ?? null;
             update(job, { phase: 'encoding', progress: 0.86, rate: 0, etaMs: null });
             const { format } = encoding(codec, quality, size, fps ?? 30, have);
-            await run(['-i', frames, '-map', '0:v:0', '-map', '0:a?', '-vf', /** @type {{ pix: string }} */ (format).pix, ...format.video, '-c:a', 'copy', part], signal);
+            await lasting(job, signal, () => run(['-i', frames, '-map', '0:v:0', '-map', '0:a?', '-vf', /** @type {{ pix: string }} */ (format).pix, ...format.video, '-c:a', 'copy', part], signal), { destination });
             await markHevcStraightAlpha(part);
           } else {
             /* named by the file it makes, not the partial one: an export the app quit or crashed in is resumed by the next
@@ -2265,13 +2338,9 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           /* the graphics chip's encoder gave up partway (a driver, a size it does not take, sessions or memory it ran out
              of): the rest of this launch encodes without it, starting with this export again. One held to a quality is
              first given its bitrate, as it was before it could be held */
-          // The Windows memory guard already handled a failed allocation. Re-entering Auto
-          // here could restart all the browsers and incorrectly disable a working encoder.
-          if (process.platform === 'win32' && /** @type {{ code?: string }} */ (e)?.code === 'ENCODER_OOM') throw e;
-          // Re-encoding cannot repair a full destination. Keep the hardware session available for the next export.
-          const gaveUp = (/** @type {unknown} */ err) => !signal.aborted && !diskFull(err)
-            && /** @type {NodeJS.ErrnoException} */ (err)?.code !== 'FOOTAGE_DECODE'
-            && /** @type {{ code?: string }} */ (err)?.code !== 'MOVIE_AUDIO' && /^ffmpeg[: ]/.test(err instanceof Error ? err.message : '');
+          // Another encoder cannot repair a full disk, short memory (it would take more) or damaged footage.
+          // Keep the hardware session available for the next export.
+          const gaveUp = (/** @type {unknown} */ err) => !signal.aborted && failureOf(err) === 'encoder';
           await requireDestination(destination);
           if ((!hw && !appleCpu) || !gaveUp(e)) throw e;
           const again = async (/** @type {string | null} */ chip) => {
@@ -2317,13 +2386,16 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           phase(job, 'cover');
           // Preserve a healthy master through the cover overlay. Do not upconvert a movie already delivered by an
           // 8-bit fallback and then present its new container depth as a restored 10-bit master.
+          /** @type {string[][]} */
           const tenBitCover = [];
           if (masterHevc && await hevcMasterDepth(part, signal) === 10) {
             if (appleCpu) tenBitCover.push([...appleSoftwareHevc10]);
             if (hw && held) tenBitCover.push(encoding(codec, quality, size, fps ?? 30, have, hw, true).format.video);
             if (have.has('libx265')) tenBitCover.push(encoding(codec, quality, size, fps ?? 30, have, null, false).format.video);
           }
-          await coverAsFirstFrame(root, ask.cover, part, size, codec === 'hevc' ? 'hevc' : 'h264', { tenBitCover, signal });
+          /* the whole movie encoded again: short memory or a file held is waited for, the movie there as it was drawn */
+          const { cover } = ask;
+          await lasting(job, signal, () => coverAsFirstFrame(root, cover, part, size, codec === 'hevc' ? 'hevc' : 'h264', { tenBitCover, signal }), { destination });
         }
         if (masterHevc) {
           update(job, { hevcMasterDepth: await hevcMasterDepth(part, signal) });
@@ -2357,7 +2429,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       /* a PNG sequence: frames rendered losslessly into a .mov of PNGs, taken out as files, zipped */
       const scratchDir = /** @type {string} */ (scratch);
       const movie = join(scratchDir, 'frames.mov');
-      await renderTo(job, target, movie, opts, signal, 0.8);
+      await renderTo(job, target, movie, opts, signal, { share: 0.8 });
       const part = partialOf(out, job.id);
       update(job, { phase: 'copying', progress: 0.82, out: part, outputs: [part] });
       const stem = baseName(job.name, ask);
@@ -2375,6 +2447,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       await requireDestination(destination);
       throw error;
     } finally {
+      prepared?.discard();
       await monitor?.close();
       await clip?.remove();
       await burn?.remove();
@@ -2398,11 +2471,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       update(job, { encoder: 'gif' });
       /* near-lossless picture to make the palette from */
       await renderTo(job, burn ? burn.dir : root, movie, { fps, scale: place.scale, silent: true, timeline, ...(burn ? { root } : {}),
-        format: { video: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', ...BT709], pix: `${place.vf},setsar=1,${TO_709},format=yuv420p` } }, signal, 0.8);
+        format: { video: ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '8', ...BT709], pix: `${place.vf},setsar=1,${TO_709},format=yuv420p` } }, signal, { share: 0.8 });
       const name = baseName(job.name, ask);
       const part = partialOf(join(dir, name + '.gif'), job.id);
       update(job, { phase: 'encoding', progress: 0.85, out: part, outputs: [part] });
-      await run(['-i', movie, '-filter_complex', '[0:v]split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle', '-loop', '0', part], signal);
+      await lasting(job, signal, () => run(['-i', movie, '-filter_complex', '[0:v]split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle', '-loop', '0', part], signal));
       const out = await saveFile(job, part, name, signal);
       update(job, { out, outputs: [out] });
     } finally {
@@ -2937,15 +3010,21 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           preparing(0.5 + 0.4 * index / motionRows.length);
           const c = byId.get(row.id);
           const kind = kindOf(row);
-          /* its fades are its opacity's keyframes; another tweak of its look over its time is not read here */
-          if (!c || (kind !== 'video' && kind !== 'still') || row.reverse || row.overrides?.some((o) => Object.keys(o).some((k) => k !== 'fade')) || /\.svg$/i.test(row.src)
+          /* its fades are its opacity's keyframes and its volume line its sound's (written on the sound); another tweak of
+             its look over its time is not read here */
+          if (!c || (kind !== 'video' && kind !== 'still') || row.reverse || row.overrides?.some((o) => Object.keys(o).some((k) => k !== 'fade' && k !== 'volume')) || /\.svg$/i.test(row.src)
             || pictureLutsOf(row).length || !(c.speed > 0) || !(c.end > c.at)) continue;
           const fade = fittedFade(clipFade(row), c.end - c.at);
           const probed = await factsOf(clipPath(root, row.src));
           const f = { ...probed, ...(ownSize(probed, c, doc.stage, kind === 'still' ? row.src : undefined) ?? {}) };
           if (!f.w || !f.h) continue;
           /* what the plan places as it is (nle.mjs containMotion) stays as it was */
-          const styled = Boolean(row.class || ownLook(row.style ?? '').length || c.hasEffect || lutsOf(row).length);
+          const styled = Boolean(row.class || ownLook(row.style ?? '').length || c.hasEffect || lutsOf(row).length || steadyOf(row));
+          /* its bars filled with it blurred (video-fill.mjs): no editor's own look draws that, so it is drawn as a picture */
+          if (/--of-fill\s*:\s*blur/.test(row.style ?? '')) {
+            pictureMotions.set(row.id, { reason: 'a blurred fill' });
+            continue;
+          }
           if (!fade) {
             const look = draftLookFor(row, c, kind, f);
             // placementOf in nle.mjs applies a native look's rotation separately and only uses motion for a bake.
@@ -3056,7 +3135,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
               ...(row.reverse ? { reverse: true, to: c.to } : {}),
               ...(draftLook ? { draftLook } : {}), ...(moved && !('reason' in moved) ? { draftMotion: moved } : {}),
               track: ti, hidden: Boolean(track.hidden || row.disabled), styled: Boolean(row.class || ownLook(row.style ?? '').length || c.hasEffect),
-              ...(c.fit ? { fit: c.fit } : {}), ...(c.position ? { position: c.position } : {}), ...(fade ? { faded: true } : {}), facts: f,
+              ...(c.fit ? { fit: c.fit } : {}), ...(c.position ? { position: c.position } : {}), ...(fade ? { faded: true, fade } : {}), facts: f,
               ...(c.animationTiming ? { animationTiming: c.animationTiming } : {}) });
           }
           if (kind === 'sound' || kind === 'video') {
@@ -3220,7 +3299,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             /* Premiere Pro and DaVinci Resolve: footage drawn with its look comes as itself too, under the drawing; the
                sound of a timeline played as a clip is heard on the one playing it (Resolve drops a nested sequence's audio) */
             fcpxmlRetime: process.platform === 'darwin' && Boolean(fcp),
-            originals: xmeml, draftOriginals: Boolean(app && ask.media === 'link'),
+            originals: xmeml, opacityFades: xmeml, draftOriginals: Boolean(app && ask.media === 'link'),
             ...(xmeml ? { nestedSound: /** @type {const} */ ('out') } : {}), shared, ...(several ? { key: keyOf(t.folder) } : {}) });
         if (xmeml && t.markers.length) plan.sequenceMarkers = sequenceMarkers(t.markers, plan);
         // Only rendered media uses the cache. A native draft needs no engine fingerprint.
@@ -3320,7 +3399,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       const largest = timelines.map((t) => t.doc.stage).reduce((a, b) => (a.w * a.h >= b.w * b.h ? a : b));
       const windows = process.platform === 'win32';
       let each = windows ? peakWorkerMemory(largest) : app && (alpha === 'auto' || alpha === 'png') ? drawingMemory(largest) : undefined;
-      if (each && job.ask.workers == null) {
+      if (each) {
         for (const file of renders) {
           const media = file.job;
           if (media.kind !== 'render') continue;
@@ -3332,11 +3411,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           } else if (p?.kind === 'video' && w && h) each = Math.max(each, drawingMemory({ w, h }));
         }
       }
-      let free = renderWorkerLimit(job.ask.workers, totalFrames, budget, each);
-      /* Auto: as many as the processor takes (memory aside), the memory free read again while every browser is drawing
+      let free = defaultWorkers(budget, totalFrames, each);
+      /* as many as the processor takes (memory aside), the memory free read again while every browser is drawing
          and a page waits for one (moreWorkers), once the browsers last started have drawn ten seconds (a browser just
          started has yet to take what it will) */
-      const most = job.ask.workers == null ? defaultWorkers({ ...budget, available: Infinity }, totalFrames) : free;
+      const most = defaultWorkers({ ...budget, available: Infinity }, totalFrames);
       let granted = free, grantedAt = Date.now();
       const postWorkers = postprocessingLimit(free, availableParallelism());
       const takePost = workGate(postWorkers);
@@ -3344,9 +3423,10 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       /* the chip's ProRes until one of the pages has to do without it: the rest do without it too */
       let hardware = true;
       const stop = new AbortController();
-      /** Start the drawing process on the first cache miss, then share it across pages.
+      /** The process the pages draw in, started on the first cache miss and shared; another once it has ended.
        * @type {ReturnType<typeof drawer> | undefined} */
       let pool;
+      const memory = windows && renders.length ? watchWindowsMemory() : null;
       /** @type {Promise<void> | undefined} */
       let closingPool;
       const closePool = () => (closingPool ??= pool?.close());
@@ -3387,7 +3467,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         } catch (e) {
           /* the chip's encoder gave up partway: the page again without it, and the rest of this launch does without it (a
              full disk is no encoder's doing) */
-          if (!chip || stop.signal.aborted || diskFull(e) || !/^ffmpeg/.test(e instanceof Error ? e.message : '')) throw e;
+          if (!chip || stop.signal.aborted || failureOf(e) !== 'encoder') throw e;
           broken(chip);
           return draw(await formats(null));
         }
@@ -3433,7 +3513,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           }
           return encoder;
         } catch (e) {
-          if (!chip || stop.signal.aborted || diskFull(e) || !/^ffmpeg/.test(e instanceof Error ? e.message : '')) throw e;
+          if (!chip || stop.signal.aborted || failureOf(e) !== 'encoder') throw e;
           broken(chip);
           return encode(null);
         }
@@ -3495,7 +3575,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           }
           return done({ read, crop, parts, codec, transparentCodecs });
         } finally {
-          await Promise.all([rm(drawnFile, { force: true }), rm(keptFile, { force: true })]);
+          await rm(keptFile, { force: true });
         }
       };
       /** @param {import('./nle.mjs').NleFile} file @param {number} workers @param {() => void} drawn */
@@ -3580,19 +3660,25 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             /** @param {Record<string, unknown>} how @param {string} [to] */
             const draw = async (how, to = staged(file)) => {
               stop.signal.throwIfAborted();
-              const result = await (pool ??= drawer()).render([one.dir], { ...routeOptions(job),
-                ...('clipView' in one && one.clipView ? { clipView: one.clipView } : {}),
-                root, alpha: !ground, silent: true, fps: rate.fps, out: to, signal: stop.signal, workers, dependencies: true,
-                ...(ground ? { format: how.format, ...(how.keepsChange ? { keepsChange: how.keepsChange } : {}) } : how),
-                /* frames as drawn are encoded once they are all drawn (finishPage): the encoder is said then */
-                onEncoder: (/** @type {string} */ encoder) => { if (encoder !== 'copy') update(job, draft ? { encoder } : { encoder, rate: 0, etaMs: null }); },
-                /* a page drawn again counts from where it was: it holds until the second drawing passes it */
-                onProgress: (/** @type {number} */ done) => {
-                  if (progress) return progress.report(done);
-                  drawnFrames.set(file.id, Math.max(drawnFrames.get(file.id) ?? 0, done));
-                  tick([...drawnFrames.values()].reduce((n, d) => n + d, 0), totalFrames);
-                },
-              });
+              const result = await lasting(job, stop.signal, (start, onKept, onBrowsers) => {
+                stop.signal.throwIfAborted();
+                if (!pool || pool.ended()) pool = drawer();
+                const routes = routeOptions(job);
+                return pool.render([one.dir], { ...routes,
+                  ...('clipView' in one && one.clipView ? { clipView: one.clipView } : {}),
+                  root, alpha: !ground, silent: true, fps: rate.fps, out: to, signal: stop.signal, workers, dependencies: true,
+                  ...(ground ? { format: how.format, ...(how.keepsChange ? { keepsChange: how.keepsChange } : {}) } : how), ...start, onKept,
+                  onWorkerLimit: (/** @type {number} */ n) => { onBrowsers(n); routes.onWorkerLimit?.(n); },
+                  /* frames as drawn are encoded once they are all drawn (finishPage): the encoder is said then */
+                  onEncoder: (/** @type {string} */ encoder) => { if (encoder !== 'copy') update(job, draft ? { encoder } : { encoder, rate: 0, etaMs: null }); },
+                  /* a page drawn again counts from where it was: it holds until the second drawing passes it */
+                  onProgress: (/** @type {number} */ done) => {
+                    if (progress) return progress.report(done);
+                    drawnFrames.set(file.id, Math.max(drawnFrames.get(file.id) ?? 0, done));
+                    tick([...drawnFrames.values()].reduce((n, d) => n + d, 0), totalFrames);
+                  },
+                });
+              }, memory ?? {});
               if (result.encoder !== job.encoder && result.encoder !== 'copy') update(job, { encoder: result.encoder });
               dependencies = result.dependencies ?? [];
               dependencySignatures = new Map(result.dependencySignatures ?? []);
@@ -3641,7 +3727,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           if (!asDrawn) setDuration(await countFrames(drawnFile));
           const postStarted = performance.now();
           /** @type {Awaited<ReturnType<typeof finishPage>> | null} */
-          const finished = asDrawn ? await finishPage(file, p, drawnFile, setDuration, layerAlpha) : null;
+          const finished = asDrawn ? await lasting(job, stop.signal, () => finishPage(file, p, drawnFile, setDuration, layerAlpha), memory ?? {}) : null;
+          if (asDrawn) await rm(drawnFile, { force: true });
           const sourceFrames = file.durationFrames;
           if (finished) {
             restoreCrop(file, finished.crop);
@@ -3679,12 +3766,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           if (asDrawn) await rm(drawnFile, { force: true });
         }
       };
-      // One guard covers the shared browser pool and all the postprocessing encoders.
-      const memory = windows && renders.length ? watchWindowsMemory(error => { failed ??= error; stop.abort(); }) : null;
       try {
         let left = totalFrames;
         for (const file of renders) {
-          while (!free && !failed) {
+          /* with little memory left, the pages drawing go on and no other begins */
+          while ((!free || (drawing.size && memoryShort())) && !failed) {
             /* every browser drawing: as many more as the memory free now takes (Auto), read every few seconds */
             const growing = Boolean(each) && granted < most, since = Date.now() - grantedAt;
             const more = growing && since >= 10_000 ? moreWorkers(granted, most, /** @type {number} */ (each)) : 0;
@@ -3701,7 +3787,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             clearTimeout(timer);
           }
           if (stop.signal.aborted) break;
-          const workers = shareOf(free, framesOf(file), left, renderWorkerLimit(job.ask.workers, framesOf(file), budget, each));
+          const workers = shareOf(free, framesOf(file), left, defaultWorkers(budget, framesOf(file), each));
           left -= framesOf(file);
           free -= workers;
           /* Browser permits return once a bounded postprocessing slot is ready; waiting pages retain theirs. */
@@ -3711,7 +3797,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           drawing.add(slot);
           pages.push(page(file, workers, drawn).catch((e) => {
             const media = file.job;
-            if (!failed && media.kind === 'render' && (e instanceof RendererStoppedError || (e instanceof PageFrameError && e.pageFrameFailure?.clip === media.clip))) {
+            if (!failed && media.kind === 'render' && e?.code !== 'EXPORT_MEMORY_LOW' && (e instanceof RendererStoppedError || (e instanceof PageFrameError && e.pageFrameFailure?.clip === media.clip))) {
               // A shared process may serve several clips. Report the interrupted request that failed first.
               const row = ownerOf(file).ctx.doc.tracks.flatMap((track) => track.clips).find((clip) => clip.id === media.clip);
               if (row) {
@@ -3903,9 +3989,13 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         if (moved) ownsStage = false;
       } : undefined)) return false;
       await requireDestination(destination);
-      const media = existsSync(join(final, 'media')) ? (await readdir(join(final, 'media'))).sort().map((n) => join(final, 'media', n)) : [];
+      const namesIn = async (/** @type {string} */ folder) => {
+        const names = await readdir(folder), all = new Set(names);
+        return names.filter((n) => !isCompanion(n, all));
+      };
+      const media = existsSync(join(final, 'media')) ? (await namesIn(join(final, 'media'))).sort().map((n) => join(final, 'media', n)) : [];
       const first = app ? 'draft_info.json' : fcp ? '.fcpxml' : otio ? '.otio' : '.xml';
-      const top = (await readdir(final)).filter((n) => n !== 'media').sort((a, b) => Number(!a.endsWith(first)) - Number(!b.endsWith(first)) || a.localeCompare(b));
+      const top = (await namesIn(final)).filter((n) => n !== 'media').sort((a, b) => Number(!a.endsWith(first)) - Number(!b.endsWith(first)) || a.localeCompare(b));
       /* the XML (the draft) first: "Show in Finder" shows the first */
       const outputs = [...top.map((n) => join(final, n)), ...media];
       update(job, { out: outputs[0], outputs });
@@ -4007,10 +4097,12 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       });
       await mkdir(staging, { recursive: true });
       phase(job, 'saving');
+      const another = nameRetries();
       for (;;) {
         signal.throwIfAborted();
         const final = freeFile(dir, title, '');
-        if (!await publishFolder(staging, final, signal)) continue;
+        try { if (!await publishFolder(staging, final, signal)) continue; }
+        catch (e) { if (another(e)) continue; throw e; }
         update(job, { out: final, outputs: [final], bytes });
         break;
       }
@@ -4080,6 +4172,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     const { root, folder, abort, twin, timeline, films, media } = /** @type {NonNullable<ReturnType<typeof work.get>>} */ (work.get(job.id));
     const resumeProxies = process.platform === 'win32' && !previews.has(job) && ['video', 'gif', 'nle'].includes(job.kind)
       ? deferOptionalProxies() : null;
+    /** @type {ReturnType<typeof prepareWindowsVideo>} */
+    let video;
     try {
       if (process.platform === 'darwin' || process.platform === 'win32') {
         // Capture the operating system's free-memory bytes at dequeue. The render budget below is a separate estimate.
@@ -4103,11 +4197,17 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       // The audio mix and editable timeline also open the project in the headless shell.
       // A finished twin, a project package or a subtitle file does not need that browser.
       if (!made && (process.platform === 'darwin' || process.platform === 'win32') && ['video', 'gif', 'audio', 'nle', 'stills', 'poster', 'slides'].includes(kind)) {
-        await waitForHeadlessInstallation(abort.signal);
+        const ready = waitForHeadlessInstallation(abort.signal);
+        try {
+          if (process.platform === 'win32' && kind === 'video' && !media) video = prepareWindowsVideo(job, abort.signal, timeline);
+        } finally {
+          // Installation failure still takes precedence over export preparation.
+          await ready;
+        }
       }
       if (made) await cloneOf(job, made, folder, abort.signal);
       else if (media) await exportMedia(job, root, folder, abort.signal, media);
-      else if (kind === 'video') await exportVideo(job, root, folder, abort.signal, timeline);
+      else if (kind === 'video') await exportVideo(job, root, folder, abort.signal, timeline, video);
       else if (kind === 'gif') await exportGif(job, root, folder, abort.signal, timeline);
       else if (kind === 'audio') await exportSound(job, root, folder, abort.signal, timeline);
       else if (kind === 'subtitles') await exportSubtitles(job, root, folder, abort.signal, timeline);
@@ -4121,6 +4221,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       else await exportStills(job, root, folder, abort.signal, timeline);
       if (abort.signal.aborted) throw new Error('cancelled');
       const bytes = job.bytes ?? job.outputs.reduce((n, f) => n + (existsSync(f) ? statSync(f).size : 0), 0);
+      /* written into the project's folder, it is no part of the project's next export (exported.mjs, #707) */
+      if (!previews.has(job)) await noteExported(root, job.outputs);
       update(job, { status: 'done', progress: 1, phase: null, etaMs: null, bytes, finishedAt: Date.now() });
     } catch (e) {
       const failedPhase = job.phase ?? 'preparing';
@@ -4144,12 +4246,18 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         : process.platform === 'darwin' && job.ask.kind === 'video' && !job.ask.clip && !abort.signal.aborted
           ? await missingLinkedVideo(e, root, timeline).catch(() => undefined) : undefined;
       const said = e instanceof Error ? e.message : String(e);
-      /* a full disk is the person's to fix, said plainly (in ffmpeg's words it is lines of its own) */
+      /* a full disk, short memory and graphics that stopped answering are the person's to fix, said plainly (in
+         ffmpeg's words it is lines of its own; graphics stuck in every way a browser draws: host.mjs GraphicsStuck) */
       const full = diskFull(e);
-      const error = full ? 'the disk is full: free up some space, then export again' : said;
+      const lowMemory = /** @type {{ code?: string }} */ (e)?.code === 'EXPORT_MEMORY_LOW';
+      const graphicsStuck = /** @type {{ code?: string }} */ (e)?.code === 'EXPORT_GRAPHICS_STUCK';
+      const error = full ? 'the disk is full: free up some space, then export again'
+        : lowMemory ? 'this computer is out of memory: close some apps, or lower the resolution, then export again'
+        : graphicsStuck ? 'the graphics stopped answering as the export got ready: update the graphics driver, then export again' : said;
       update(job, abort.signal.aborted ? { ...ended, status: 'cancelled' } : { ...ended, status: 'failed', error,
         ...(e instanceof OutputFolderError ? { destinationAccess: e.reason } : {}),
-        ...(full ? { diskFull: true } : {}), ...(e instanceof MissingAudioTrackError ? { missingAudioTrack: e.detail } : {}),
+        ...(full ? { diskFull: true } : {}), ...(lowMemory ? { lowMemory } : {}), ...(graphicsStuck ? { graphicsStuck } : {}),
+        ...(e instanceof MissingAudioTrackError ? { missingAudioTrack: e.detail } : {}),
         ...(unavailable ? { unavailableMedia: unavailable } : {}),
         ...(e instanceof CaptionSourceError ? { captionSourceFailure: e.detail } : {}),
         ...(e instanceof MissingProjectFilesError ? { missingProjectFiles: e.files } : {}),
@@ -4161,6 +4269,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       if (!abort.signal.aborted) recordProblem({ area: 'export', step: job.ask.kind, what: said, project: root,
         code: full ? 'ENOSPC' : /** @type {{ code?: string }} */ (e)?.code ?? `export-${failedPhase}` });
     } finally {
+      video?.worker?.discard();
       resumeProxies?.();
       undoPublished.delete(job);
       if (!previews.has(job)) exportLog(job, phasesOf.get(job) ?? [], undefined, drawnOf.get(job));
@@ -4170,6 +4279,9 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       next();
     }
   }
+
+  /** @type {WeakMap<ExportJob, string>} the folder each export was asked to go to, kept after it ends (againAsk) */
+  const folders = new WeakMap();
 
   /**
    * @param {{ id: string, name: string, path: string }} project @param {ExportAsk} ask @param {string} folder @param {string} [twin] @param {string} [timeline]
@@ -4189,6 +4301,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     const index = jobs.findIndex((other) => /** @type {number} */ (orderOf.get(other)) <= order);
     jobs.splice(index < 0 ? jobs.length : index, 0, job);
     work.set(job.id, { root: project.path, folder, abort: new AbortController(), twin, timeline, films, media });
+    folders.set(job, folder);
     if (preview) previews.set(job, preview);
     else onChange({ ...job, outputs: [] });
     return job;
@@ -4315,7 +4428,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       // Keep the chosen framing, output clock, grade, captions, cover and audio mix. This is a
       // screen-size H.264 preview; ancillary deliveries and the final codec/bit budget are unrelated.
       const { range, fps, frame, fill, audio, captions: pictureCaptions, burnSubtitles, loudness, cover, samples, shutter } = request;
-      const ask = checked({ kind: 'video', codec: 'h264', quality: 'high', workers: 1, shortEdge: Math.min(request.shortEdge ?? 640, 640),
+      const ask = checked({ kind: 'video', codec: 'h264', quality: 'high', shortEdge: Math.min(request.shortEdge ?? 640, 640),
         range, fps, frame, fill, audio, ...(pictureCaptions === undefined ? {} : { captions: pictureCaptions }),
         ...(burnSubtitles === undefined ? {} : { burnSubtitles }), ...(loudness === undefined ? {} : { loudness }),
         ...(cover === undefined ? {} : { cover }), ...(samples === undefined ? {} : { samples }), ...(shutter === undefined ? {} : { shutter }) });
@@ -4359,6 +4472,23 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     },
     /** The exports of a project, newest first (those of this launch). */
     list: (/** @type {string} */ projectId) => jobs.filter((j) => j.project === projectId && !previews.has(j)).map((j) => ({ ...j, outputs: [...j.outputs] })),
+    /**
+     * A failed export of the project's (this launch's), to be asked again as it was: its ask and the folder it went to,
+     * so the same file is made and it goes on from the parts it finished (renderTo's resumeAs). `againAs`: the export it
+     * was already asked again as. Null for one that did not fail, or is not known here.
+     * @param {string} projectId @param {string} id @returns {{ ask: ExportAsk, folder: string, againAs?: string } | null}
+     */
+    againAsk(projectId, id) {
+      const job = jobs.find((j) => j.id === id && j.project === projectId && !previews.has(j));
+      const folder = job && folders.get(job);
+      if (!job || job.status !== 'failed' || folder === undefined) return null;
+      return { ask: job.ask, folder, ...(job.againAs ? { againAs: job.againAs } : {}) };
+    },
+    /** The failed export `id` was asked again as `again`: its pages stop offering to. @param {string} id @param {string} again */
+    askedAgain(id, again) {
+      const job = jobs.find((j) => j.id === id);
+      if (job) update(job, { againAs: again });
+    },
     /** Cancel a waiting or running export. */
     cancel(/** @type {string} */ id) {
       const job = jobs.find((j) => j.id === id);
@@ -4399,19 +4529,25 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
   };
 }
 
+function startVideoWorker() {
+  const child = startRenderWorker([], ['ignore', 'inherit', 'pipe', 'ipc']);
+  /* before it is told what to render, so every browser and encoder it starts starts below too */
+  below(child);
+  return child;
+}
+
 /**
  * render (plugins/film/lib/render.mjs) in a process of its own (render-worker.mjs), as an editor's export runs apart from the editor:
  * what breaks in its browsers or encoders ends that export, said in its error, and never Studio. Same arguments and
  * result as render; `signal` asks it to stop, and it is ended if it has not after a few seconds.
- * @param {string[]} args @param {Record<string, any>} opts @returns {Promise<{ out: string, encoder: string, lines: string[], ranges?: [number, number][] }>}
+ * @param {string[]} args @param {Record<string, any>} opts @param {ReturnType<typeof prepareRenderWorker>} [prepared]
+ * @returns {Promise<{ out: string, encoder: string, lines: string[], ranges?: [number, number][] }>}
  */
-function render(args, opts) {
-  const { signal, onProgress, onPrepare, onSoftware, onEncoder, onPhase, onAudioPhase, onChunkRoute, onMediaCopy, onWorkerLimit, ...rest } = opts;
+function render(args, opts, prepared) {
+  const { signal, onProgress, onPrepare, onSoftware, onEncoder, onPhase, onAudioPhase, onChunkRoute, onMediaCopy, onWorkerLimit, onKept, ...rest } = opts;
   return new Promise((done, fail) => {
     if (signal?.aborted) return fail(new Error('cancelled'));
-    const child = startRenderWorker([], ['ignore', 'inherit', 'pipe', 'ipc']);
-    /* before it is told what to render, so every browser and encoder it starts starts below too */
-    below(child);
+    const child = prepared?.take() ?? startVideoWorker();
     let said = '';
     child.stderr?.on('data', (d) => { said = (said + d).slice(-4000); process.stderr.write(d); });
     let settled = false;
@@ -4431,13 +4567,11 @@ function render(args, opts) {
       else if (m?.type === 'phase') onPhase?.(m.phase);
       else if (m?.type === 'audioPhase') onAudioPhase?.(m.phase);
       else if (m?.type === 'workerLimit') onWorkerLimit?.(m.limit);
+      else if (m?.type === 'kept') onKept?.(m.frames, m.folder);
       else if (m?.type === 'mediaCopy') onMediaCopy?.(m.event);
       else if (m?.type === 'chunkRoute') onChunkRoute?.(m.segment);
       else if (m?.type === 'done') settle(() => done(m.result));
-      else if (m?.type === 'failed') settle(() => {
-        const error = renderFailure(m);
-        fail(Object.assign(error, { code: m.code }));
-      });
+      else if (m?.type === 'failed') settle(() => fail(renderFailure(m)));
     });
     child.on('error', (e) => settle(() => fail(e)));
     // Windows may report process exit before the last IPC message. Wait for the pipes
@@ -4445,23 +4579,23 @@ function render(args, opts) {
     child.on(process.platform === 'win32' ? 'close' : 'exit', (code, sig) => settle(() => {
       fail(signal?.aborted ? new Error('cancelled') : rendererStopped(said, code, sig));
     }));
-    child.send({ args, opts: { ...rest, traceRoutes: !!onChunkRoute } });
+    child.send({ args, opts: { ...rest, traceRoutes: !!onChunkRoute }, browserCheck: verifiedWindowsBrowser() });
   });
 }
 
 /**
  * Renders in one process of their own (render-worker.mjs `--pool`) that share its browsers: an editing project's
- * pages, drawn several at once and page after page, start a browser once rather than for each page, and one whose
- * browser crashed or stopped answering is drawn again in new ones. `render` takes render's arguments and gives its
- * result, as the one-shot render does; `close` ends the process and every browser (after the last page, or on cancel).
- * A process that dies fails every render still in it.
+ * pages, drawn several at once and page after page, start a browser once rather than for each page. `render` takes
+ * render's arguments and gives its result, as the one-shot render does; `close` ends the process and every browser
+ * (after the last page, or on cancel). A process that dies fails every render still in it, each to be drawn again in
+ * another (`ended`).
  */
 function drawer() {
   const child = startRenderWorker(['--pool'], ['ignore', 'inherit', 'pipe', 'ipc']);
   below(child);
   let said = '';
   child.stderr?.on('data', (d) => { said = (said + d).slice(-4000); process.stderr.write(d); });
-  /** @type {Map<string, { onWorkerLimit?: (limit: number) => void, onMediaCopy?: (event: MediaCopyEvent) => void, onChunkRoute?: (event: ChunkRouteEvent | null) => void, onProgress?: (done: number, total: number) => void, onPrepare?: (k: number) => void, onEncoder?: (encoder: string) => void, done: (r: any) => void, fail: (e: Error) => void, signal?: AbortSignal }>} */
+  /** @type {Map<string, { onKept?: (frames: number, folder: string) => void, onWorkerLimit?: (limit: number) => void, onMediaCopy?: (event: MediaCopyEvent) => void, onChunkRoute?: (event: ChunkRouteEvent | null) => void, onProgress?: (done: number, total: number) => void, onPrepare?: (k: number) => void, onEncoder?: (encoder: string) => void, done: (r: any) => void, fail: (e: Error) => void, signal?: AbortSignal }>} */
   const jobs = new Map();
   /** @type {Error | null} */
   let gone = null;
@@ -4473,6 +4607,7 @@ function drawer() {
     else if (m.type === 'prepare') job.onPrepare?.(m.k);
     else if (m.type === 'encoder') job.onEncoder?.(m.encoder);
     else if (m.type === 'workerLimit') job.onWorkerLimit?.(m.limit);
+    else if (m.type === 'kept') job.onKept?.(m.frames, m.folder);
     else if (m.type === 'mediaCopy') job.onMediaCopy?.(m.event);
     else if (m.type === 'chunkRoute') job.onChunkRoute?.(m.segment);
     else if (m.type === 'done' || m.type === 'failed') {
@@ -4488,12 +4623,16 @@ function drawer() {
   };
   child.on('error', end);
   child.on('exit', (code, sig) => {
-    end(rendererStopped(said, code, sig));
+    /* whichever of the renders in it ended it, the others may go well in another */
+    const error = rendererStopped(said, code, sig);
+    if (error.failure === 'other') error.failure = 'passing';
+    end(error);
   });
   return {
+    ended: () => gone !== null,
     /** @param {string[]} args @param {Record<string, any>} opts @returns {Promise<{ out: string, encoder: string, clear?: boolean, heldFrames?: number, layerAlpha?: FinishedPage['read'], gpu?: { renderer: string, switches: string[] }, drawing?: Record<string, number>, dependencies?: string[], dependencySignatures?: [string, string][], cacheable?: boolean, lines: string[] }>} */
     render(args, opts) {
-      const { signal, onProgress, onPrepare, onEncoder, onChunkRoute, onMediaCopy, onWorkerLimit, ...rest } = opts;
+      const { signal, onProgress, onPrepare, onEncoder, onChunkRoute, onMediaCopy, onWorkerLimit, onKept, ...rest } = opts;
       return new Promise((done, fail) => {
         if (signal?.aborted) return fail(new Error('cancelled'));
         if (gone) return fail(gone);
@@ -4501,7 +4640,7 @@ function drawer() {
         const cancel = () => { if (child.connected) child.send({ type: 'cancel', id }); };
         signal?.addEventListener('abort', cancel, { once: true });
         const off = () => signal?.removeEventListener('abort', cancel);
-        jobs.set(id, { onProgress, onPrepare, onEncoder, onChunkRoute, onMediaCopy, onWorkerLimit, signal, done: (r) => { off(); done(r); }, fail: (e) => { off(); fail(e); } });
+        jobs.set(id, { onProgress, onPrepare, onEncoder, onChunkRoute, onMediaCopy, onWorkerLimit, onKept, signal, done: (r) => { off(); done(r); }, fail: (e) => { off(); fail(e); } });
         child.send({ type: 'render', id, args, opts: { ...rest, traceRoutes: !!onChunkRoute } });
       });
     },

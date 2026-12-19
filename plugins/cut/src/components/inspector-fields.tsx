@@ -183,7 +183,8 @@ function stepFocus(from: HTMLInputElement, back: boolean): void {
 /**
  * A number: drag the mark on its left sideways (Shift ten times coarser, Alt ten times finer), click into it to
  * type; ↑↓ a step (Shift ×10, Alt ×0.1); Tab and Shift+Tab to the next and the one before; Enter keeps, Esc gives up.
- * Typed: `1440/2`, `+20`, `-20`, `*2`, `50%` (of `ctx.percent`), `12f`, `2.5s` (a time field), `px` dropped.
+ * Typed: `1440/2`, `+20`, `-=20`, `*2`, `50%` (of `ctx.percent`), `12f`, `2.5s` (a time field), `px` dropped; `-20`
+ * is -20 where the field goes below zero (`min` under 0, or none), and 20 less where it does not (field-input.ts).
  */
 export function NumField({
   label, prefix, word, value, onCommit, onPreview, onRevert, step = 1, min, max, unit, placeholder, ctx, format, bare, disabled, trailing,
@@ -227,24 +228,46 @@ export function NumField({
   const [dragging, setDragging] = React.useState(false);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   const drag = React.useRef<{ x: number; start: number; moved: boolean } | null>(null);
+  /* Whether the text was typed, or is the field's own (the value from outside, or after an arrow or a drag). */
+  const typed = React.useRef(false);
   /* while typing, don't follow the value from outside — a preview's re-render would overwrite the half-typed number;
      while dragging the mark neither: the outside value is this preview measured back, and following it jitters */
-  React.useEffect(() => { if (!focused && !dragging) setRaw(shown(num)); }, [num, mixed, focused, dragging, shown]);
+  React.useEffect(() => { if (!focused && !dragging) { typed.current = false; setRaw(shown(num)); } }, [num, mixed, focused, dragging, shown]);
   const clamp = (n: number) => round3(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n)));
-  const context: FieldContext = { ...(unit === '%' ? { percent: 'self' as const } : {}), ...ctx, units: unitMarks(unit) };
+  const context: FieldContext = { negative: (min ?? -Infinity) < 0, ...(unit === '%' ? { percent: 'self' as const } : {}), ...ctx, units: unitMarks(unit) };
   /** What `text` does to a value, or null when it does not read. */
   const applyOf = (text: string): FieldApply | null => {
     const input = parseFieldInput(text, context);
     return input ? (base) => clamp(applyFieldInput(input, base)) : null;
   };
   const previewed = React.useRef(false);
+  /* Where an edit started and where its preview stands. A measured value (a place, a size) follows the preview from
+     outside, so a change (`+20`) is worked out from the start: from the value now, every key typed makes it again. */
+  const from = React.useRef(0);
+  const at = React.useRef(0);
   /* Esc gives up, and the blur that follows must not commit (it may come before the reverted value has rendered) */
   const cancelled = React.useRef(false);
+  const began = () => (previewed.current ? from.current : num ?? 0);
+  const stood = () => (previewed.current ? at.current : num ?? 0);
+  /** What the field's text does to a value, or null when it does not read. Only typed text is a change: the field's
+   *  own `-20` is the value it stands at, not "20 less". */
+  const textApply = (): FieldApply | null => {
+    const input = raw.trim() === '' ? null : parseFieldInput(raw, context);
+    if (!input) return null;
+    if (typed.current || 'set' in input) return (base) => clamp(applyFieldInput(input, base));
+    const value = stood();
+    return () => value;
+  };
+  /** The value the field stands at: what its text reads as, or else the value shown. */
+  const standing = () => textApply()?.(began()) ?? stood();
   const preview = (apply: FieldApply) => {
+    if (!previewed.current) from.current = num ?? 0;
     previewed.current = true;
-    onPreview?.(apply(num ?? 0), apply);
+    at.current = apply(from.current);
+    onPreview?.(at.current, apply);
   };
   const revert = () => {
+    typed.current = false;
     setRaw(shown(num));
     if (!previewed.current) return;
     previewed.current = false;
@@ -252,7 +275,8 @@ export function NumField({
     else if (num != null) onPreview?.(num, () => num);
   };
   const finish = (apply: FieldApply) => {
-    const next = apply(num ?? 0);
+    const next = apply(began());
+    typed.current = false;
     setRaw(mixed ? '' : shown(next));
     /* once previewed, always commit: the preview moved the layer, so the measured value already equals the new one,
        and comparing against it would swallow the change — moved on the picture, never written */
@@ -263,19 +287,22 @@ export function NumField({
   const commit = () => {
     /* left as it was shown: nothing typed (a timecode shows frames, and reading it back would move a time to one) */
     if (raw === shown(num) && !previewed.current) return;
-    const apply = raw.trim() === '' ? null : applyOf(raw);
+    const apply = textApply();
     if (!apply) { revert(); return; }
     finish(apply);
   };
-  /* a drag or an arrow on several things: a change of each, shown as typed (`+12`) */
-  const relText = (d: number) => (d >= 0 ? `+${round3(d)}` : `-${round3(-d)}`);
+  /* a drag or an arrow on several things: a change of each, shown as typed (`+12`, `-=12`: `-12` may be a value) and
+     read as typed */
+  const relText = (d: number) => (d >= 0 ? `+${round3(d)}` : `-=${round3(-d)}`);
   const scrubTo = (d: { start: number }, dx: number, mods: { shift: boolean; alt: boolean }): FieldApply => {
     if (mixed) {
       const delta = scrubFromDrag(0, dx, step, mods);
+      typed.current = true;
       setRaw(relText(delta));
       return (base) => clamp(base + delta);
     }
     const next = clamp(scrubFromDrag(d.start, dx, step, mods));
+    typed.current = false;
     setRaw(shown(next));
     return () => next;
   };
@@ -283,8 +310,7 @@ export function NumField({
     onPointerDown: (e: React.PointerEvent<HTMLSpanElement>) => {
       if (e.button !== 0 || disabled || e.currentTarget.closest('fieldset:disabled')) return;
       e.preventDefault();
-      const typed = applyOf(raw);
-      drag.current = { x: e.clientX, start: !mixed && typed && raw !== '' ? typed(num ?? 0) : (num ?? 0), moved: false };
+      drag.current = { x: e.clientX, start: standing(), moved: false };
       e.currentTarget.setPointerCapture(e.pointerId);
     },
     onPointerMove: (e: React.PointerEvent<HTMLSpanElement>) => {
@@ -338,6 +364,7 @@ export function NumField({
           placeholder={mixed ? t('plugin.cut.inspector.mixed') : placeholder}
           onChange={(e) => {
             cancelled.current = false;
+            typed.current = true;
             setRaw(e.target.value);
             const apply = e.target.value.trim() === '' ? null : applyOf(e.target.value);
             /* a change of each (`+20`) shows on each as typed; a value typed for one, as typed */
@@ -366,14 +393,16 @@ export function NumField({
               e.preventDefault();
               const by = (e.key === 'ArrowUp' ? 1 : -1) * step * (e.shiftKey ? 10 : e.altKey ? 0.1 : 1);
               if (mixed) {
-                const sofar = /^[+-]/.test(raw) ? Number(raw) : 0;
-                const delta = round3((Number.isFinite(sofar) ? sofar : 0) + by);
+                const sofarInput = parseFieldInput(raw, context);
+                const sofar = sofarInput && 'rel' in sofarInput && (sofarInput.rel === '+' || sofarInput.rel === '-') ? (sofarInput.rel === '+' ? sofarInput.by : -sofarInput.by) : 0;
+                const delta = round3(sofar + by);
+                typed.current = true;
                 setRaw(relText(delta));
                 preview((base) => clamp(base + delta));
                 return;
               }
-              const typed = raw.trim() === '' ? null : applyOf(raw);
-              const next = clamp((typed ? typed(num ?? 0) : (num ?? 0)) + by);
+              const next = clamp(standing() + by);
+              typed.current = false;
               setRaw(shown(next));
               preview(() => next);
             }

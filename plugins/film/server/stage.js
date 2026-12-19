@@ -1801,9 +1801,12 @@
       return (hooks()?.captions?.() ?? []).map(({ el, ...cue }) => ({ ...cue, box: rect(el), text: rect(el.querySelector('.cue-text, [data-subtitle-text]') ?? el) }));
     },
     vision({ id }) { return hooks()?.vision?.(id) ?? { phase: 'idle' }; },
+    /** Where video clip `id`'s processed copy stands (its grade, its steadying): timeline.mjs stage.processed. */
+    processed({ id }) { return hooks()?.processed?.(id) ?? null; },
     visionPreview(args) { hooks()?.visionPreview?.(args); },
     async visionClear() { await hooks()?.visionClear?.(); return true; },
     visionRetry({ id }) { hooks()?.visionRetry?.(id); },
+    visionPortrait({ id }) { return hooks()?.visionPortrait?.(id) ?? { faceDetected: false, thumbnail: null }; },
     /**
      * Clip `id` (a video, a page, a still) shown graded as the inspector has it, not written yet: `draft` its grade's files (film-folder
      * paths, in order) with `texts`, those it changed, in place of theirs; `{ written: true }` its grade as written now,

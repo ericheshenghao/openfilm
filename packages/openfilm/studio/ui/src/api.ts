@@ -39,6 +39,8 @@ export type ProjectUsage = { id: string; name: string; path: string; linked?: bo
 export type StorageUsage = {
   projects: ProjectUsage[]; total: number; clearable: number;
   places?: { saved: number; skills: number; app: number };
+  /** the library's own cache (the pictures, waveforms and copies made of its files), apart from its media */
+  savedCache?: { cache: number; clearable: number };
 };
 export type MissingMedia = { path: string; name: string; folder: boolean; linked: boolean; was: string };
 /**
@@ -82,6 +84,15 @@ export async function call<T>(path: string, init: RequestInit & { json?: unknown
 }
 
 const p = (id: string) => `projects/${encodeURIComponent(id)}`;
+
+/** Custom face retouching preset persisted in Studio's home (studio/server/beauty-presets.mjs). */
+export interface BeautyPreset {
+  id: string;
+  name: string;
+  vars: Record<string, string>;
+  thumbnail: string | null;
+  createdAt: string;
+}
 
 /** Studio's own preferences, the same for every project (studio/server/prefs.mjs). */
 export interface StudioPrefs {
@@ -181,6 +192,7 @@ export const api = {
   restoreRecycled: (ids: string[]) => call<object>('recycle/restore', { method: 'POST', json: { ids } }).then((done) => { window.dispatchEvent(new Event(LIBRARY_EVENT)); return done; }),
   deleteRecycled: (ids: string[] | null) => call<object>(ids ? 'recycle/delete' : 'recycle/empty', { method: 'POST', json: ids ? { ids } : {} }),
   clearStorage: () => call<StorageUsage & { freed: number }>('storage/clear', { method: 'POST', json: {} }),
+  clearSavedCache: () => call<StorageUsage & { freed: number }>('storage/clear', { method: 'POST', json: { saved: true } }),
   /** move the library to `path` (null: the default); with `move`, its projects go too (those that could not are in `failed`) */
   /** `failed`: projects that stay where they were; `left`: moved across disks, their old folder left there (the trash would not take it) */
   moveLibrary: (path: string | null, move: boolean) => call<StorageMove>('locations/projects', { method: 'PUT', json: { path, move } }).then((done) => {
@@ -199,6 +211,13 @@ export const api = {
     if (patch.autoVersions === undefined || Object.keys(patch).length > 1) window.dispatchEvent(new Event(PREFS_EVENT));
     return prefs;
   }); },
+  beautyPresets: () => call<{ presets: BeautyPreset[] }>('beauty-presets').then((r) => r.presets),
+  saveBeautyPreset: (input: { name: string; vars: Record<string, string>; thumbnail: string | null }) =>
+    call<{ preset: BeautyPreset; presets: BeautyPreset[] }>('beauty-presets', { method: 'POST', json: input }),
+  renameBeautyPreset: (id: string, name: string) =>
+    call<{ preset: BeautyPreset; presets: BeautyPreset[] }>(`beauty-presets/${encodeURIComponent(id)}`, { method: 'PATCH', json: { name } }),
+  deleteBeautyPreset: (id: string) =>
+    call<{ presets: BeautyPreset[] }>(`beauty-presets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   /** the system's folder dialog, opened by Studio (a page in a browser cannot learn a path): the folder, or null when
       cancelled; throws (501) where this system has none */
   pickFolder: (title: string, at?: string) => call<{ path: string | null }>('pick-folder', { method: 'POST', json: { title, ...(at ? { at } : {}) } }).then((r) => r.path),
