@@ -1,5 +1,6 @@
 // @ts-check
 import { execFile } from 'node:child_process';
+import { parseFfprobeJson } from 'openfilm/kernel/ffprobe-json';
 
 // Keep both tools bounded. Their command lines and stderr can include a
 // private output path, so only report the failed step to the fallback.
@@ -7,7 +8,9 @@ import { execFile } from 'node:child_process';
  * @param {Buffer[]} [pictures] @returns {Promise<string>} */
 function run(tool, args, signal, pictures = []) {
   signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
+  let closed = Promise.resolve();
+  /** @type {Promise<string>} */
+  const result = new Promise((resolve, reject) => {
     const child = execFile(tool, ['-v', 'error', ...args], {
       windowsHide: true, signal, killSignal: 'SIGKILL', timeout: 15_000,
       maxBuffer: tool === 'ffprobe' ? 8 * 1024 ** 2 : 128 * 1024, encoding: 'utf8',
@@ -16,14 +19,17 @@ function run(tool, args, signal, pictures = []) {
       else if (error || err.trim()) reject(new Error('Surface verification failed in ' + tool));
       else resolve(out);
     });
+    // execFile reports AbortError before a Windows child releases the file.
+    if (signal && child.pid) closed = new Promise(done => child.once('close', () => done()));
     // An early tool exit also closes the input pipe.
     child.stdin?.on('error', () => {});
     for (const png of pictures) child.stdin?.write(png);
     child.stdin?.end();
   });
+  return result.finally(() => closed);
 }
 
-/** @typedef {{size:{w:number,h:number}, rate:{num:number,den:number}, count:number, signal?:AbortSignal}} Surface */
+/** @typedef {{size:{w:number,h:number}, rate:{num:number,den:number}, count:number, signal?:AbortSignal, hlg?:boolean}} Surface */
 
 /** Revalidate a previously checked segment when resuming a render.
  * @param {string} file @param {Surface} options @returns {Promise<string>} */
@@ -31,9 +37,38 @@ export async function checkedSurfaceHash(file, options) {
   return checkPackets(file, options);
 }
 
+/** NVENC can emit three reordered B pictures. Check the whole presentation
+ * permutation as well as decoding order before accepting its configuration.
+ * @param {string} file @param {Surface} options */
+export async function checkedCompositeHash(file, options) {
+  return checkPackets(file, options, undefined, !options.hlg);
+}
+
+/** Check the MP4 sample table and soundtrack without scanning the packets again.
+ * An HLG delivery must also retain the exact Main 10 sample entry and timing.
+ * @param {string} file @param {Surface & {audio?:boolean}} options */
+export async function checkMp4Delivery(file, {size:{w,h}, rate:{num,den}, count, signal, hlg, audio = false}) {
+  const fields = 'stream=codec_type,codec_name,codec_tag_string,profile,pix_fmt,width,height,color_range,color_space,' +
+    'color_primaries,color_transfer,nb_frames,time_base,duration_ts';
+  const {streams = []} = parseFfprobeJson(await run('ffprobe',['-show_entries',fields,'-of','json','-i',file],signal));
+  const video = streams.filter((/** @type {any} */ s) => s.codec_type === 'video');
+  const sound = streams.filter((/** @type {any} */ s) => s.codec_type === 'audio');
+  const s = video[0];
+  if (video.length !== 1 || Number(s.nb_frames) !== count || sound.length !== Number(audio)) {
+    throw new Error(hlg ? 'Invalid HEVC Main 10 HLG delivery' : 'Invalid MP4 picture count or soundtrack');
+  }
+  if (hlg && (s.codec_name !== 'hevc' || s.codec_tag_string !== 'hvc1' ||
+      s.profile !== 'Main 10' || s.pix_fmt !== 'yuv420p10le' || s.width !== w || s.height !== h ||
+      s.color_range !== 'tv' || s.color_space !== 'bt2020nc' || s.color_primaries !== 'bt2020' ||
+      s.color_transfer !== 'arib-std-b67' ||
+      s.time_base !== '1/' + (den === 1 ? num*1000 : num) ||
+      s.duration_ts !== (den === 1 ? 1000 : den)*count)) throw new Error('Invalid HEVC Main 10 HLG delivery');
+}
+
 /** @param {string} file @param {Surface} options @param {Map<number,Buffer>} [reference]
+ * @param {boolean} [reordered]
  * @returns {Promise<string>} */
-async function checkPackets(file, { size: { w, h }, rate: { num, den }, count, signal }, reference) {
+async function checkPackets(file, { size: { w, h }, rate: { num, den }, count, signal, hlg = false }, reference, reordered = false) {
   signal?.throwIfAborted();
   const scale = den === 1 ? num * 1000 : num;
   const step = den === 1 ? 1000 : den;
@@ -42,22 +77,29 @@ async function checkPackets(file, { size: { w, h }, rate: { num, den }, count, s
   }
   const fields = 'stream=codec_name,profile,width,height,pix_fmt,has_b_frames,color_range,color_space,color_transfer,color_primaries,' +
     'time_base,nb_frames,duration_ts,extradata_hash:packet=pts,dts,duration,size,flags';
-  const { streams, packets } = JSON.parse(await run('ffprobe', ['-show_entries', fields,
+  const { streams, packets } = parseFfprobeJson(await run('ffprobe', ['-show_entries', fields,
     '-show_data_hash', 'sha256', '-of', 'json=compact=1', '-i', file], signal));
   const s = streams?.[0];
-  if (streams?.length !== 1 || s.codec_name !== 'h264' || s.profile !== 'High' || s.pix_fmt !== 'yuv420p' ||
-      s.width !== w || s.height !== h || s.has_b_frames !== 0 || s.color_range !== 'tv' ||
-      s.color_space !== 'bt709' || s.color_transfer !== 'bt709' || s.color_primaries !== 'bt709' ||
+  if (streams?.length !== 1 || s.codec_name !== (hlg?'hevc':'h264') || s.profile !== (hlg?'Main 10':'High') || s.pix_fmt !== (hlg?'yuv420p10le':'yuv420p') ||
+      s.width !== w || s.height !== h || s.has_b_frames !== (reordered ? 2 : 0) || s.color_range !== 'tv' ||
+      s.color_space !== (hlg?'bt2020nc':'bt709') || s.color_transfer !== (hlg?'arib-std-b67':'bt709') || s.color_primaries !== (hlg?'bt2020':'bt709') ||
       s.time_base !== '1/' + scale || Number(s.nb_frames) !== count || s.duration_ts !== step * count ||
       !/^SHA256:[a-f0-9]{64}$/.test(s.extradata_hash) || packets?.length !== count) {
-    throw new Error('Unexpected surface AVC stream');
+    throw new Error(hlg ? 'Unexpected Main 10 HLG stream' : 'Unexpected surface AVC stream');
   }
+  const seen = new Uint8Array(count);
+  const gop = Math.round(2*num/den);
   for (let i = 0; i < count; i++) {
     const p = packets[i];
-    if (p.pts !== i * step || p.dts !== p.pts || p.duration !== step || !Number.isSafeInteger(Number(p.size)) || Number(p.size) <= 0 ||
-        typeof p.flags !== 'string' || /[DC]/.test(p.flags) || ((!i || reference?.has(i)) && !p.flags.includes('K'))) {
+    const frame = p.pts / step;
+    const key = reordered || hlg ? i % gop === 0 : !i || reference?.has(i);
+    if (!Number.isSafeInteger(p.pts) || !Number.isInteger(frame) || frame < 0 || frame >= count || seen[frame]
+        || p.dts !== (i - (reordered ? 3 : 0))*step || Math.abs(frame-i) > (reordered ? 3 : 0)
+        || p.duration !== step || !Number.isSafeInteger(Number(p.size)) || Number(p.size) <= 0 ||
+        typeof p.flags !== 'string' || /[DC]/.test(p.flags) || (key && (frame !== i || !p.flags.includes('K')))) {
       throw new Error('Invalid surface packet at frame ' + i);
     }
+    seen[frame] = 1;
   }
   signal?.throwIfAborted();
   return s.extradata_hash;

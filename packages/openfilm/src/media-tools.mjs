@@ -6,6 +6,7 @@
  * knows a film: a sound is a file and where and how it plays.
  */
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import { parseFfprobeJson } from './ffprobe-json.mjs';
 import { createHash } from 'node:crypto';
 import { prepareTempoTails, preparedTempo, slowEndGuard } from './short-tempo.mjs';
 import { constants, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -14,7 +15,9 @@ import { mkdtemp, open as openMedia, rm, stat, statfs } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { probeByDisk, warmWindowsStorage, windowsStorage } from './windows-storage.mjs';
 import { fileOf } from './media-links.mjs';
-import { Bus, RATE, clipChain } from './sound-engine.mjs';
+import { Bus, RATE, chainReach, clipChain } from './sound-engine.mjs';
+import { writeCurvedSound } from './curved-sound.mjs';
+import { curveClock, curveProblem } from './speed-curve.mjs';
 import { renderSound, roundPcm16 } from './sound-render.mjs';
 
 export { warmWindowsStorage, windowsStorage };
@@ -118,14 +121,23 @@ export function checkSound(c) {
   if (!c || typeof c.src !== 'string' || !c.src) throw new Error(`sound ${c?.clip ?? '?'}: src must be a path in the film's folder`);
   const finite = (v) => typeof v === 'number' && Number.isFinite(v);
   for (const key of ['at', 'from', 'to', 'volume', 'speed']) if (c[key] != null && !finite(c[key])) throw new Error(`sound ${c.src}: ${key} must be a number`);
-  if (c.reverse != null && typeof c.reverse !== 'boolean') throw new Error(`sound ${c.src}: reverse must be a boolean`);
+  for (const key of ['reverse', 'preservesPitch']) if (c[key] != null && typeof c[key] !== 'boolean') throw new Error(`sound ${c.src}: ${key} must be a boolean`);
   if (c.reverse && !finite(c.to)) throw new Error(`sound ${c.src}: reverse needs a source end`);
+  if (c.curve != null) {
+    const wrong = curveProblem(c.curve, 0, Infinity) ?? (finite(c.to) ? null : 'needs a source end');
+    if (wrong) throw new Error(`sound ${c.src}: its speed curve ${wrong}`);
+  }
   if (c.fade != null && !(Array.isArray(c.fade) && c.fade.length === 2 && c.fade.every(finite))) throw new Error(`sound ${c.src}: fade must be two numbers`);
   if (c.levels != null && !(Array.isArray(c.levels) && c.levels.every((p) => Array.isArray(p) && finite(p[0]) && finite(p[1]) && p[1] >= 0
     && (p.length === 2 || (p.length === 3 && LEVEL_CURVES.includes(p[2]))))
     && c.levels.every((p, i) => i === 0 || p[0] > c.levels[i - 1][0]))) {
     throw new Error(`sound ${c.src}: levels must be [seconds into it, level] pairs in order of time, levels 0 or more, each with the curve to the next as a third when it has one (${LEVEL_CURVES.join(', ')})`);
   }
+  const plain = (v) => typeof v === 'string' || typeof v === 'boolean' || finite(v) || (Array.isArray(v) ? v.every(plain) : v != null && typeof v === 'object' && Object.values(v).every(plain));
+  if (c.chain != null && !(Array.isArray(c.chain) && c.chain.every((step) => step && typeof step.name === 'string' && plain(step)))) throw new Error(`sound ${c.src}: chain must be the processors it goes through, each { name, … } with plain settings`);
+  const cleanup = c.chain?.filter((step) => step.name === 'voice-clean') ?? [];
+  if (cleanup.length > 1 || cleanup.some(({ amount }) => !finite(amount) || amount < 0 || amount > 1)) throw new Error('invalid voice cleanup');
+  if (c.joined != null && !(Array.isArray(c.joined) && c.joined.length === 2 && c.joined.every((v) => finite(v) && v >= 0))) throw new Error(`sound ${c.src}: joined must be the seconds of it that go on before and after`);
   if (c.stream != null && !(Number.isInteger(c.stream) && c.stream >= 1)) throw new Error(`sound ${c.src}: stream must be which of the file's sounds, a whole number from 1`);
   return c;
 }
@@ -134,7 +146,10 @@ export function checkSound(c) {
  * The film's sounds that exist on disk, moved so that `from` is film time 0. A sound's fades (`fade: [in, out]`,
  * film seconds) and its volume over its time (`levels: [[seconds into it, level, curve?], …]`) go along as its ramps
  * (`fade`: `in`, `out`, `levels`): `length` its seconds on the film, `skip` how many of them were cut off its start by
- * `from`.
+ * `from`. One with a `chain` says `skip` too, and `joined` (how many seconds of the same sound, heard the same way, are
+ * right before it on the film and right after it): its processors are fed what is around it. One whose speed changes
+ * (`curve`, speed-curve.mjs) is given as it will be mixed, a sound as long as its clip that plays as it is, with nothing
+ * around it, and what it is made from (`bent`: mix makes it).
  */
 export function audioClips(root, entry, clips, from = 0) {
   return soundSources(root, entry, clips, from).filter((c) => hasAudio(c.file, c.stream));
@@ -147,6 +162,8 @@ export function soundSources(root, entry, clips, from) {
   const present = new Map();
   return (clips ?? []).map((c) => {
     checkSound(c);
+    const bent = c.curve ? { from: c.from ?? 0, to: c.to, speed: c.speed ?? 1, curve: c.curve, ...(c.reverse ? { reverse: true } : {}), ...(c.preservesPitch === false ? { preservesPitch: false } : {}) } : null;
+    if (bent) c = { ...c, from: 0, to: (bent.to - bent.from) / bent.speed, speed: 1, reverse: undefined, preservesPitch: undefined };
     const speed = c.speed ?? 1;
     const at = (c.at ?? 0) - from;
     const skip = Math.max(0, -at);
@@ -162,7 +179,9 @@ export function soundSources(root, entry, clips, from) {
     const file = resolved.get(c.src) ?? fileOf(root, entry, c.src);
     if (process.platform === 'win32') resolved.set(c.src, file);
     return { file, ...stream, at: Math.max(0, at), from: start, to, volume: c.volume ?? 1, speed,
-      ...(c.reverse ? { reverse: true } : {}), ...(fade ? { fade } : {}) };
+      ...(c.role ? { role: c.role } : {}),
+      ...(bent ? { bent } : {}), ...(c.reverse ? { reverse: true } : {}), ...(c.preservesPitch === false && speed !== 1 ? { preservesPitch: false } : {}), ...(fade ? { fade } : {}),
+      ...(c.chain?.length ? { chain: c.chain, ...(skip > 0 ? { skip } : {}), ...(c.joined && !bent ? { joined: c.joined } : {}) } : {}) };
   })
     /* a sound is in the mix when at least one sample of it is left after `from`: one that ends there is left a few
        1e-17 s by rounding (0.3 - 0.1 is 0.19999999999999998), which is no sound, and no length ffmpeg reads */
@@ -179,7 +198,7 @@ export const soundIndex = (stream) => (stream > 1 ? stream - 1 : 0);
 
 const audioStreams = new Map();
 const audioProbeLimit = process.platform === 'win32' ? { timeout: 20_000, killSignal: 'SIGKILL' } : {};
-const macAacContainer = (file) => process.platform === 'darwin' && /\.(?:mov|mp4|m4a|m4v)$/i.test(file);
+const aacContainer = (file) => /\.(?:mov|mp4|m4a|m4v)$/i.test(file);
 const audioTrack = (file, stream) => file + "\0" + soundIndex(stream);
 function audioVersion(file, stream, facts) {
   if (facts === undefined) {
@@ -192,15 +211,35 @@ function audioVersion(file, stream, facts) {
 
 function channelArgs(file, stream) {
   const select = ['-v', 'error', '-select_streams', `a:${soundIndex(stream)}`];
-  if (!macAacContainer(file)) return [...select, '-show_entries', 'stream=channels', '-of', 'csv=p=0', file];
-  // The first two packets also distinguish the native decoder's skipped AAC priming packet from an authored audio delay.
-  return [...select, '-read_intervals', '%+#2', '-show_packets', '-show_frames', '-show_entries',
-    'stream=channels,codec_name,sample_rate,time_base,start_time:packet=pts_time,duration_time:packet_side_data=side_data_type:frame=pts_time,nb_samples', '-of', 'json', file];
+  if (!aacContainer(file)) return [...select, '-show_entries', 'stream=channels', '-of', 'csv=p=0', file];
+  // Keep the sample bounded. The first two packets also identify a skipped priming packet on macOS.
+  return [...select, '-read_intervals', '%+#24', '-show_packets', '-show_frames', '-show_entries',
+    'stream=channels,codec_name,sample_rate,time_base,start_time:packet=pts_time,duration_time:packet_side_data=side_data_type:frame=pts,pts_time,nb_samples', '-of', 'json', file];
+}
+
+// Some screen recorders round AAC timestamps to 10 ms despite advertising a sample clock.
+// Require a sustained 20/30 ms cadence with bounded error against decoded samples. A single
+// missing packet or a small edit on an otherwise accurate clock must not turn this on.
+function roundedAacClock(stream, rows, rate) {
+  if (stream?.codec_name !== 'aac' || ![44100, 48000].includes(rate) || stream.time_base !== `1/${rate}`) return false;
+  const tick = rate / 100;
+  let first, previous, steps = 0;
+  for (const frame of rows) {
+    if (frame.type !== 'frame') continue;
+    const pts = frame.pts;
+    if (!Number.isInteger(pts) || frame.nb_samples !== 1024) { previous = undefined; continue; }
+    const delta = pts - previous;
+    if ((delta === 2 * tick || delta === 3 * tick) && Math.abs(pts - first - (steps + 1) * 1024) < tick) {
+      if (++steps >= 8) return true;
+    } else { first = pts; steps = 0; }
+    previous = pts;
+  }
+  return false;
 }
 
 function readChannels(file, out) {
-  if (!macAacContainer(file)) return { channels: out ? Number.parseInt(out, 10) || 2 : 0, lead: 0 };
-  const data = JSON.parse(out);
+  if (!aacContainer(file)) return { channels: out ? Number.parseInt(out, 10) || 2 : 0, lead: 0 };
+  const data = parseFfprobeJson(out);
   const stream = data.streams?.[0];
   const rows = data.packets_and_frames ?? [];
   const first = rows[0];
@@ -208,12 +247,12 @@ function readChannels(file, out) {
   const decoded = rows[2];
   const duration = Number(first?.duration_time);
   const rate = Number(stream?.sample_rate);
-  const skipped = stream?.codec_name === 'aac' && Number(stream.start_time) === 0 && first?.type === 'packet'
+  const skipped = process.platform === 'darwin' && stream?.codec_name === 'aac' && Number(stream.start_time) === 0 && first?.type === 'packet'
     && Number(first.pts_time) === 0 && !first.side_data_list?.length && next?.type === 'packet' && decoded?.type === 'frame'
     && Number(decoded.pts_time) === Number(next.pts_time) && Number(decoded.nb_samples) === 1024
     && Math.abs(Number(decoded.pts_time) * rate - 1024) < 0.5 && Math.abs(duration * rate - 1024) < 0.5;
-  const sampleClock = !skipped && stream?.codec_name === 'aac' && rate === 48000 && stream.time_base === '1/48000';
-  return { channels: Number(stream?.channels) || 0, lead: skipped ? 1024 / rate : 0, sampleClock };
+  const sampleClock = process.platform === 'darwin' && !skipped && stream?.codec_name === 'aac' && rate === 48000 && stream.time_base === '1/48000';
+  return { channels: Number(stream?.channels) || 0, lead: skipped ? 1024 / rate : 0, sampleClock, rounded: roundedAacClock(stream, rows, rate) };
 }
 
 /** How many channels the selected sound has. Keep the decoder clock with the same versioned probe. */
@@ -254,12 +293,18 @@ async function windowsAudioFacts(file, signal) {
  * @param {(string | { file: string, stream?: number })[]} files @param {AbortSignal} [signal]
  */
 export async function knowAudioChannels(files, signal) {
+  await probeAudioChannels(files, signal);
+}
+
+async function probeAudioChannels(files, signal) {
+  const tracks = new Map();
   const unique = [...new Map(files.map((f) => (typeof f === 'string' ? { file: f, stream: 1 } : { file: f.file, stream: f.stream ?? 1 }))
     .map((f) => [audioTrack(f.file, f.stream), f])).values()];
   const probe = async ({ file, stream, facts }) => {
     signal?.throwIfAborted();
     const key = audioVersion(file, stream, facts);
-    if (audioStreams.has(key)) return;
+    const track = audioTrack(file, stream);
+    if (audioStreams.has(key)) { tracks.set(track, audioStreams.get(key)); return; }
     const said = await new Promise((done, fail) => execFile('ffprobe', channelArgs(file, stream),
       { signal, windowsHide: true, ...audioProbeLimit }, (error, out) => {
         // A timed out network read must not be repeated synchronously by audioChannels.
@@ -267,7 +312,11 @@ export async function knowAudioChannels(files, signal) {
         else done(error ? null : out.trim());
       }));
     if (said != null) {
-      try { audioStreams.set(key, readChannels(file, said)); } catch { /* retried by audioChannels */ }
+      try {
+        const info = readChannels(file, said);
+        audioStreams.set(key, info);
+        tracks.set(track, info);
+      } catch { /* retried by audioChannels */ }
     }
   };
   if (process.platform === 'win32') {
@@ -284,20 +333,20 @@ export async function knowAudioChannels(files, signal) {
     }, probe);
   } else for (let i = 0; i < unique.length; i += 4) await Promise.all(unique.slice(i, i + 4).map(probe));
   signal?.throwIfAborted();
+  return tracks;
 }
 
-/** Some AAC decoders discard a priming packet even though its MP4 timestamp starts at zero.
- * Check the decoder's own skip annotation before shifting a source cut. Ordinary packet loss stays on its original clock. */
-async function macSourceLeads(clips, signal) {
+/** Get the clock once per track. For a possible macOS AAC priming packet at zero,
+ * confirm the decoder's skip annotation before shifting the source cut. */
+async function sourceClocks(clips, signal) {
   const tracks = new Map();
   for (const clip of clips) {
-    if (macAacContainer(clip.file)) tracks.set(audioTrack(clip.file, clip.stream), clip);
+    if (aacContainer(clip.file)) tracks.set(audioTrack(clip.file, clip.stream), clip);
   }
-  const leads = new Map();
-  if (!tracks.size) return leads;
-  await knowAudioChannels([...tracks.values()], signal);
+  if (!tracks.size) return new Map();
+  const clocks = await probeAudioChannels([...tracks.values()], signal);
   for (const [track, clip] of tracks) {
-    const info = audioStreams.get(audioVersion(clip.file, clip.stream));
+    const info = clocks.get(track);
     if (!info?.lead) continue;
     if (info.confirmed == null) {
       const text = await new Promise((done) => execFile('ffprobe', ['-v', 'error', '-flags2', '+skip_manual',
@@ -307,14 +356,13 @@ async function macSourceLeads(clips, signal) {
       signal?.throwIfAborted();
       if (!text) continue;
       try {
-        const f = JSON.parse(text).frames?.[0];
+        const f = parseFfprobeJson(text).frames?.[0];
         info.confirmed = Number(f?.pts_time) === 0 && f?.nb_samples === 1024
           && f.side_data_list?.some((item) => item.side_data_type === 'Skip samples') === true;
       } catch { continue; }
     }
-    if (info.confirmed) leads.set(track, info.lead);
   }
-  return leads;
+  return clocks;
 }
 
 /** Whether a file has its `stream`th sound (the first without one; a video clip may be silent). */
@@ -333,14 +381,20 @@ function tempo(speed) {
   return out.join(',');
 }
 
-/** atempo can emit more samples than a clip lasts. Keep its result inside the same sample grid as its placement. */
-function clipTempo(c, index = 0) {
+/** Played `speed` times as fast as a tape is, its pitch with it: the same samples, so many more or fewer a second. */
+export const retuned = (/** @type {number} */ speed) => `aresample=${RATE},asetrate=${Math.max(1, Math.round(RATE * speed))},aresample=${RATE}`;
+
+/** atempo can emit more samples than a clip lasts. Keep its result inside the same sample grid as its placement.
+ * A clip whose pitch goes with its speed (`preservesPitch: false`) is no stretch at all. */
+export function clipTempo(c, index = 0) {
   if (c.speed == null || c.speed === 1) return '';
   const prepared = preparedTempo(c, index);
   if (prepared) return prepared;
-  const stages = tempo(c.speed);
+  const follows = c.preservesPitch === false;
+  const stages = follows ? retuned(c.speed) : tempo(c.speed);
   const stretch = stages ? ',' + stages : '';
   if (c.to == null) return stretch;
+  if (follows) return stretch + `,atrim=end_sample=${Math.max(0, Math.round((c.at + (c.to - (c.from ?? 0)) / c.speed) * RATE) - Math.round(c.at * RATE))}`;
   const start = Math.round(c.at * RATE);
   const end = Math.round((c.at + (c.to - (c.from ?? 0)) / c.speed) * RATE);
   // Flush atempo's analysis windows after a finite slowed cut. The mix still ends on its authored sample.
@@ -378,6 +432,8 @@ const CURVES = { 'ease-in': [0.42, 0, 1, 1], 'ease-out': [0, 0, 0.58, 1], 'ease-
 const LEVEL_CURVES = ['linear', ...Object.keys(CURVES)];
 /** How many straight steps a curved stretch is heard as (within a tenth of a dB of the curve). */
 const CURVE_STEPS = 16;
+/** The most ramps levelsExpression adds up in one sum: a curve's own. */
+const RAMPS_ADDED = CURVE_STEPS;
 /** @type {WeakMap<object, [number, number][]>} */
 const straightened = new WeakMap();
 
@@ -418,21 +474,31 @@ function straightLevels(levels) {
  * A volume over time, `[[seconds into the sound, level, curve?], …]` in order, as an ffmpeg expression of `u` (its
  * seconds): the first level before the first point, the last after the last, and between two the level's cube root
  * straight from one to the next, or its curve's way when the first names one (film-doc.mjs levelAt), heard as
- * straight steps on it (straightLevels), written as a sum of clamped ramps so a hundred points nest nothing.
- * Empty without points.
+ * straight steps on it (straightLevels), written as a sum of clamped ramps. ffmpeg nests a sum one level deeper with
+ * each term and refuses one of about a hundred ("Cannot allocate memory", with any amount of it free), which music
+ * that gives way to three stretches of speech has: a longer line is halved by time until each piece is a short sum,
+ * so a sample also asks for a few ramps only, however long the line. Empty without points.
  * @param {([number, number] | [number, number, string])[] | undefined} levels @param {string} u
  */
 export function levelsExpression(levels, u) {
   if (!levels?.length) return '';
   const roots = straightLevels(levels).map(([x, v]) => [x, Math.cbrt(v)]);
-  const terms = [];
-  for (let i = 1; i < roots.length; i++) {
-    const dy = roots[i][1] - roots[i - 1][1];
-    if (Math.abs(dy) < 1e-9) continue;
-    terms.push(`${dy < 0 ? '-' : '+'}${num(Math.abs(dy))}*clip((${u}-${num(roots[i - 1][0])})/${num(roots[i][0] - roots[i - 1][0])},0,1)`);
-  }
-  if (!terms.length) return num(levels[0][1]);
-  return `pow(${num(roots[0][1])}${terms.join('')},3)`;
+  if (roots.every(([, y]) => Math.abs(y - roots[0][1]) < 1e-9)) return num(levels[0][1]);
+  /** The line from its point `a` to its point `b`. @param {number} a @param {number} b @returns {string} */
+  const line = (a, b) => {
+    if (b - a > RAMPS_ADDED) {
+      const half = (a + b) >> 1;
+      return `if(lt(${u},${num(roots[half][0])}),${line(a, half)},${line(half, b)})`;
+    }
+    let sum = num(roots[a][1]);
+    for (let i = a + 1; i <= b; i++) {
+      const dy = roots[i][1] - roots[i - 1][1];
+      if (Math.abs(dy) < 1e-9) continue;
+      sum += `${dy < 0 ? '-' : '+'}${num(Math.abs(dy))}*clip((${u}-${num(roots[i - 1][0])})/${num(roots[i][0] - roots[i - 1][0])},0,1)`;
+    }
+    return sum;
+  };
+  return `pow(${line(0, roots.length - 1)},3)`;
 }
 
 /** A volume over time's level at `u` seconds into its sound: as levelsExpression says it (film-doc.mjs levelAt). */
@@ -453,23 +519,72 @@ export function levelOf(levels, u) {
 /**
  * Mix clips into one track of `duration` seconds. `limit`: through the film's bus (src/sound-engine.mjs Bus, its peaks
  * caught under the delivery ceiling), as a film's sound is delivered and the preview hears it; without it, the sum as
- * it is (to be measured). ffmpeg mixes; the bus, and a clip's chain (`chain`, sound-engine.mjs clipChain: none has one
- * today), are the sound engine's, run in Node on the samples (src/sound-render.mjs).
+ * it is (to be measured). ffmpeg mixes the plain clips. The sound engine runs the bus and any clip processing
+ * such as voice cleanup on the samples in Node (src/sound-render.mjs).
  */
 export async function mix(clips, duration, file, codec = ['-c:a', 'aac', '-b:a', '192k'], { limit = false, signal = undefined } = {}) {
   signal?.throwIfAborted();
-  // Bound the samples areverse buffers to the part the export actually uses.
+  const curved = await curvedSounds(clips, duration, signal);
+  try { await mixPlain(curved.clips, duration, file, codec, { limit, signal }); }
+  finally { if (curved.dir) rmSync(curved.dir, { recursive: true, force: true }); }
+}
+
+/**
+ * The sound of a part of a file whose speed changes, as the mix has it (its source's clock, its decoder), written as a
+ * WAV as long as its clip on the film; with `preservesPitch: false`, its pitch gone with its speed.
+ * @param {{ file: string, stream?: number, from: number, to: number, speed: number, curve: [number, number][], reverse?: boolean, preservesPitch?: false }} c
+ * @param {string} out @param {AbortSignal} [signal]
+ */
+export async function curvedSound(c, out, signal) {
+  const clock = (await sourceClocks([c], signal)).get(audioTrack(c.file, c.stream));
+  const lead = clock?.confirmed ? clock.lead : 0;
+  const channels = clock?.channels ?? audioChannels(c.file, c.stream);
+  const cut = { ...c, from: c.from + lead, to: c.to + lead, ...(clock?.rounded ? { roundedAac: true } : {}) };
+  const input = audioInput(cut);
+  const mono = channels === 1 ? ',pan=stereo|c0=c0|c1=c0' : '';
+  await writeCurvedSound({
+    args: [...input.seek, '-vn', '-i', c.file, '-map', `0:a:${soundIndex(c.stream)}`,
+      '-af', `${input.trim}${audioDirection(cut)}${mono},aresample=${RATE},aformat=channel_layouts=stereo`],
+    from: c.from, to: c.to, clock: curveClock(c.curve, c.from, c.to, c.speed), length: (c.to - c.from) / c.speed, reverse: c.reverse, tape: c.preservesPitch === false, out, signal,
+  });
+}
+
+/** The mix's clips with every one whose speed changes (`bent`) made into a sound that plays as it is, in `dir`. */
+async function curvedSounds(clips, duration, signal) {
+  const bent = clips.filter((c) => c.bent && c.at < duration);
+  if (!bent.length) return { clips, dir: null };
+  const dir = await mkdtemp(join(tmpdir(), 'openfilm-curved-'));
+  try {
+    /** one for all the clips that play the same part alike @type {Map<string, { of: any, file: string }>} */
+    const made = new Map();
+    const key = (c) => JSON.stringify([c.file, c.stream ?? 1, c.bent]);
+    for (const c of bent) if (!made.has(key(c))) made.set(key(c), { of: { file: c.file, stream: c.stream, ...c.bent }, file: join(dir, `${made.size}.wav`) });
+    const jobs = [...made.values()];
+    for (let i = 0; i < jobs.length; i += 4) await Promise.all(jobs.slice(i, i + 4).map((job) => curvedSound(job.of, job.file, signal)));
+    return { dir, clips: clips.map((c) => {
+      const { bent: was, stream: _stream, ...plain } = c;
+      return was ? { ...plain, file: made.get(key(c))?.file ?? c.file, channels: 2 } : c;
+    }) };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function mixPlain(clips, duration, file, codec, { limit, signal }) {
+  // Bound the samples areverse buffers to the part the export actually uses, and what a chain hears ahead of it.
   const used = clips.filter((c) => !c.reverse || c.at < duration);
-  const leads = await macSourceLeads(used, signal);
+  const clocks = await sourceClocks(used, signal);
   const channels = new Map();
-  const all = used.map((c) => {
-    const from = c.reverse ? Math.max(c.from, c.to - (duration - c.at) * (c.speed ?? 1)) : c.from;
+  const all = used.map(aroundChain).map((c) => {
+    const from = c.reverse ? Math.max(c.from, c.to - (duration - c.at + (c.around?.after ?? 0) / RATE) * (c.speed ?? 1)) : c.from;
     const track = audioTrack(c.file, c.stream);
-    const lead = leads.get(track) || 0;
-    const count = c.channels ?? channels.get(track) ?? audioChannels(c.file, c.stream);
+    const clock = clocks.get(track);
+    const lead = clock?.confirmed ? clock.lead : 0;
+    const count = c.channels ?? clock?.channels ?? channels.get(track) ?? audioChannels(c.file, c.stream);
     if (process.platform === 'win32' && c.channels == null) channels.set(track, count);
     return { ...c, from: (from ?? 0) + lead, ...(c.to == null ? {} : { to: c.to + lead }),
-      channels: count };
+      channels: count, ...(clock?.rounded ? { roundedAac: true } : {}) };
   });
   const tempoDir = await prepareTempoTails(all, { signal, audioDirection, soundIndex, audioInput });
   try {
@@ -644,7 +759,7 @@ async function repeatedPeriod(clips, duration, signal) {
   if (clips.length < 8 || clips.length > 4096) return;
   const first = clips[0];
   const size = Math.round(first.to * RATE);
-  if (!macAacContainer(first.file) || !(size >= 1024 && size <= 16 * RATE)
+  if (!aacContainer(first.file) || !(size >= 1024 && size <= 16 * RATE)
       || size / RATE !== first.to || Math.round(duration * RATE) !== size * clips.length
       || (first.channels !== 1 && first.channels !== 2)) return;
   if (!clips.every((c, i) => c.file === first.file && soundIndex(c.stream) === soundIndex(first.stream)
@@ -661,7 +776,7 @@ async function repeatedPeriod(clips, duration, signal) {
   signal?.throwIfAborted();
   if (!out) return;
   try {
-    const { streams, frames } = JSON.parse(out);
+    const { streams, frames } = parseFfprobeJson(out);
     const track = streams[0];
     if (track.codec_name !== 'aac' || track.time_base !== '1/48000' || Number(track.sample_rate) !== RATE) return;
     let end = 0;
@@ -713,18 +828,42 @@ async function mixPrepared(all, duration, file, codec, { limit, signal }) {
 /** @param {string} file */
 const rawMacDv = (file) => process.platform === 'darwin' && /\.dv$/i.test(file);
 
+// In sample units, PTS - N is the offset of the current continuous recording. Keep that
+// offset in register 0 while the clock only wobbles within one tick. Anchor again at a
+// real discontinuity, leaving audioDirection to preserve the gap. Correct *before* splitting
+// and trimming so multiple cuts of the same recording use the same samples at their edges.
+const alignRoundedAac = "asettb=1/sr,asetpts='N+if(eq(N,0)+gte(abs(PTS-N-ld(0)),SR/100),st(0,PTS-N),ld(0))',";
+
 function audioInput(c) {
   if (rawMacDv(c.file) && c.from > 0) {
     const start = Math.round(c.from * RATE);
     const stop = c.to == null ? '' : ':end_sample=' + Math.round(c.to * RATE);
     return { seek: [], trim: `aresample=${RATE},atrim=start_sample=${start}${stop},asetpts=N/SR/TB,` };
   }
-  return { seek: [...(c.from > 0 ? ['-ss', num(c.from)] : []), ...(c.to == null ? [] : ['-t', num(c.to - (c.from ?? 0))])], trim: '' };
+  return { seek: [...(c.from > 0 ? ['-ss', num(c.from)] : []), ...(c.to == null ? [] : ['-t', num(c.to - (c.from ?? 0))])], trim: c.roundedAac ? alignRoundedAac : '' };
 }
 
 /**
- * A clip with a chain, for renderSound: its sound alone decoded by ffmpeg (cut, at its speed, on both sides, at the
- * mix's rate), its chain run on it, then its volume and fades (fadeFilter's ramps), from the same sample as mixGraph.
+ * A clip with a chain, with what its chain is given beside it (sound-engine.mjs chainReach) in its cut: its file's sound
+ * before and after it, none of it heard; of one played backwards, only what was cut off its start. `around` says what of
+ * the cut is the clip: `start` on the film and `length`, frames, from `before` frames into it.
+ */
+function aroundChain(c) {
+  if (!c.chain?.length) return c;
+  const frames = (/** @type {number} */ s) => Math.round(s * RATE);
+  const speed = c.speed ?? 1, skip = c.skip ?? 0, from = frames(skip), start = frames(c.at);
+  const length = c.to == null ? Infinity : Math.max(0, frames(c.at + (c.to - (c.from ?? 0)) / speed) - start);
+  const place = c.reverse ? 0 : Math.max(0, frames((c.from ?? 0) / speed - skip));
+  const reach = chainReach(c.chain, { place, from, length: from + length, joined: /** @type {[number, number]} */ ((c.joined ?? [0, 0]).map(frames)), stretched: speed !== 1 });
+  const before = (reach.before / RATE) * speed, after = c.reverse ? 0 : (reach.after / RATE) * speed;
+  return { ...c, at: c.at - reach.before / RATE, ...(c.reverse ? { to: c.to + before } : { from: Math.max(0, (c.from ?? 0) - before) }),
+    ...(c.reverse || c.to == null ? {} : { to: c.to + after }), around: { ...reach, start, length } };
+}
+
+/**
+ * A clip with a chain (as aroundChain has it), for renderSound: its sound alone decoded by ffmpeg (cut, at its speed, on
+ * both sides, at the mix's rate), its chain run on it, then its volume and fades (fadeFilter's ramps), from the same
+ * sample as mixGraph.
  * @returns {import('./sound-render.mjs').ChainClip}
  */
 function chainClip(c) {
@@ -740,7 +879,8 @@ function chainClip(c) {
     if (fade.out > 0) g *= Math.min(1, (fade.length - u) / fade.out);
     return Math.max(0, Math.min(1, g)) * levelOf(fade.levels, u);
   };
-  return { args, start: Math.round(c.at * RATE), chain: /** @type {import('./sound-engine.mjs').Processor} */ (clipChain(c.chain)),
+  const { start, length, before, at, film } = c.around;
+  return { args, start, length, warm: before, chain: /** @type {import('./sound-engine.mjs').ClipChain} */ (clipChain(c.chain, RATE, at, film)),
     gain: fade && (fade.in > 0 || fade.out > 0 || fade.levels?.length) ? (i) => c.volume * ramp(i / RATE + fade.skip) : () => c.volume };
 }
 
@@ -880,6 +1020,42 @@ function tempoInputs(clips, at, repeats) {
   });
 }
 
+/** From this many sounds on, they are cut and placed in groups: one by one, the work grows with their number squared. */
+const GROUPED = 16;
+
+// Sent straight to every cut, each decoded frame passes as many trims as the recording has cuts.
+// Send it to groups of cuts near each other in the recording first, each taking whole frames
+// around its own (as sparseAudio does), so every cut still gets the frames it got.
+function splitCuts(clips, takes, input) {
+  const split = (from, list) => `${from}asplit=${list.length}${list.map((i) => `[s${i}]`).join('')}`;
+  if (takes.length < GROUPED) return [split(input, takes)];
+  const size = Math.ceil(Math.sqrt(takes.length));
+  const sorted = [...takes].sort((a, b) => (clips[a].from ?? 0) - (clips[b].from ?? 0));
+  const near = Array.from({ length: Math.ceil(sorted.length / size) }, (_, g) => sorted.slice(g * size, (g + 1) * size));
+  return [`${input}asplit=${near.length}${near.map((list) => `[near${list[0]}]`).join('')}`, ...near.map((list) => {
+    const end = Math.max(...list.map((i) => clips[i].to ?? Infinity));
+    const until = Number.isFinite(end) ? `atrim=end=${num(end + 0.2)},` : '';
+    return split(`[near${list[0]}]${until}aselect='isnan(t)+gte(t+samples_n/sample_rate,${num((clips[list[0]].from ?? 0) - 0.2)})',`, list);
+  })];
+}
+
+// Sounds that follow one another, in groups: delayed from the film's start, each would add its own
+// silence up to there to the mix. No two sounds of a group play at once, so the sum of the groups
+// adds the same numbers in the same order.
+function followingSounds(clips) {
+  if (clips.length < GROUPED) return clips.map((_, i) => [i]);
+  const size = Math.ceil(Math.sqrt(clips.length));
+  const groups = [];
+  let end = Infinity;
+  clips.forEach((c, i) => {
+    const group = groups.at(-1);
+    if (group && group.length < size && Math.round(c.at * RATE) >= end) group.push(i);
+    else groups.push([i]);
+    end = c.to == null ? Infinity : Math.round((c.at + (c.to - (c.from ?? 0)) / (c.speed ?? 1)) * RATE);
+  });
+  return groups;
+}
+
 function groupedMixGraph(clips, duration, uses, seekable, period = undefined) {
   const repetitions = period ? clips.length : 1;
   if (period) {
@@ -899,7 +1075,7 @@ function groupedMixGraph(clips, duration, uses, seekable, period = undefined) {
   for (const at of uses.values()) {
     const n = inputIndex++;
     const first = clips[at[0]];
-    if (at.length === 1 && !first.reverse && (first.speed ?? 1) === 1 && macAacContainer(first.file)
+    if (process.platform === 'darwin' && at.length === 1 && !first.reverse && (first.speed ?? 1) === 1 && aacContainer(first.file)
         && audioStreams.get(audioVersion(first.file, first.stream))?.sampleClock) sampleClocks.add(at[0]);
     const path = first.file;
     /* its sound: `[n:a]` is the file's first, `[n:a:1]` its second */
@@ -923,8 +1099,8 @@ function groupedMixGraph(clips, duration, uses, seekable, period = undefined) {
       inputs.push('-vn', '-i', path);
       const takes = tempoInputs(clips, at, repeats);
       const prefix = earliest > 0 ? `atrim=start=${num(earliest)},` : '';
-      const clock = rawMacDv(path) && at.some(i => clips[i].from > 0) ? `aresample=${RATE},` : '';
-      splits.push(`[${sound}]${clock}${prefix}${sparseAudio(clips, takes)}asplit=${takes.length}${takes.map((i) => `[s${i}]`).join('')}`);
+      const clock = first.roundedAac ? alignRoundedAac : rawMacDv(path) && at.some(i => clips[i].from > 0) ? `aresample=${RATE},` : '';
+      splits.push(...splitCuts(clips, takes, `[${sound}]${clock}${prefix}${sparseAudio(clips, takes)}`));
       for (const i of takes) {
         const c = clips[i];
         const cut = c.from > 0 || c.to != null ? `atrim=${c.from > 0 ? `start=${num(c.from)}` : ''}${c.from > 0 && c.to != null ? ':' : ''}${c.to != null ? `end=${num(c.to)}` : ''},` : '';
@@ -933,9 +1109,11 @@ function groupedMixGraph(clips, duration, uses, seekable, period = undefined) {
       }
     }
   }
+  const groups = followingSounds(clips);
+  const starts = groups.flatMap((group) => group.map(() => (group.length > 1 ? Math.round(clips[group[0]].at * RATE) : 0)));
   const chains = clips.map((c, i) => {
     // Delay each placement separately and preserve the original floating-point sum order.
-    const place = period ? `aloop=loop=${repetitions - 1}:size=${period}:start=0[a${i}]` : `adelay=${Math.round(c.at * RATE)}S:all=1[a${i}]`;
+    const place = period ? `aloop=loop=${repetitions - 1}:size=${period}:start=0[a${i}]` : `adelay=${Math.round(c.at * RATE) - starts[i]}S:all=1[a${i}]`;
     if (!source[i]) return `[repeat${i}]${place}`;
     const fade = fadeFilter(c.fade);
     const trim = `${audioDirection(c, origins[i], sampleClocks.has(i))}${clipTempo(c, i)}${fade ? `,${fade}` : ''}`;
@@ -951,8 +1129,12 @@ function groupedMixGraph(clips, duration, uses, seekable, period = undefined) {
      first, from its samples (it starts at 0 and has no gaps): at times amix's frames come without any (ffmpeg 8 on
      Linux, about one mix in 25 with three inputs), and apad, which pads by them, then padded nothing and a film whose
      last sound ended before it did got a mix that ended there */
-  const sum = `${clips.map((_, i) => `[a${i}]`).join('')}amix=inputs=${clips.length}:normalize=0:dropout_transition=0,asetpts=N/SR/TB,apad=whole_dur=${duration},atrim=0:${duration}[out]`;
-  return { inputs, filter: [...splits, ...chains, sum].join(';') };
+  const added = (/** @type {string[]} */ sounds) => `${sounds.join('')}amix=inputs=${sounds.length}:normalize=0:dropout_transition=0,asetpts=N/SR/TB`;
+  const placed = groups.map((group) => (group.length > 1 ? `[g${group[0]}]` : `[a${group[0]}]`));
+  const joins = groups.filter((group) => group.length > 1)
+    .map((group) => `${added(group.map((i) => `[a${i}]`))},adelay=${starts[group[0]]}S:all=1[g${group[0]}]`);
+  const sum = `${added(placed)},apad=whole_dur=${duration},atrim=0:${duration}[out]`;
+  return { inputs, filter: [...splits, ...chains, ...joins, sum].join(';') };
 }
 
 /** @type {Promise<string> | null} */

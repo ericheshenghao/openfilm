@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IMAGE_BUDGET, THINKING, TOO_LARGE, agentTools, contextLength, contextUsed, effortOption, failureText, fitImages, modelEffort, modelOption, modelsJson, outOfBalance, providerOf, retryNotice, stopReason, toolCall, toolContent } from './pi-config.mjs';
+import { IMAGE_BUDGET, THINKING, TOO_LARGE, agentTools, contextLength, contextUsed, effortOption, failureText, fitImages, connectionRetry, isBalanceError, isLineFailure, modelEffort, modelOption, modelsJson, outOfBalance, providerOf, rateLimitRetry, retryNotice, stopReason, toolCall, toolContent } from './pi-config.mjs';
 
 /** One of the person's own models, as the roster's harness gives it. */
 const own = (id, over = {}) => ({ id, name: id.toUpperCase(), api: 'openai-completions', baseUrl: `https://${id}.test/v1`, keyEnv: `K_${id}`, model: `${id}-model`, levels: ['auto'], effort: 'auto', ...over });
@@ -81,6 +81,79 @@ test('no balance left, as each service says it, is one outcome with the service\
     "DeepSeek doesn't have enough balance for this. Top it up there, or switch to another service, then try again.");
 });
 
+test('OpenFilm budget refusals link to the same account page on both hosts', () => {
+  const message = '402: {"message":"This request needs at least 24 OpenFilm credits. You have 10 available. Try a shorter conversation or a lower-cost model.","type":"request_over_budget","code":"request_over_budget","metadata":{"available_credits":10,"required_credits":24,"reserve_credits":0}}';
+  for (const baseUrl of ['https://openfilm.dev/v1/agent', 'https://api.openfilm.dev/v1/agent']) {
+    assert.deepEqual(outOfBalance({ id: 'openfilm', baseUrl }, new Error(message))?.balance,
+      { provider: 'OpenFilm', url: 'https://openfilm.dev/account' }, baseUrl);
+  }
+});
+
+test('balance errors are recognized across adapter and ACP error formats', () => {
+  const provider = { id: 'openfilm', baseUrl: 'https://openfilm.dev/v1/agent' };
+  const adapterError = 'byok-m1 API error (402): {"message":"This request needs at least 24 OpenFilm credits.","code":"request_over_budget"}';
+  const cases = [
+    ['OpenAI Responses adapter', new Error(adapterError)],
+    ['API Error status prefix', 'API Error: 402 Request rejected'],
+    ['ACP prefix', new Error('Internal error: 402 Request rejected')],
+    ['ACP data string', { message: 'Internal error', data: '402 Request rejected' }],
+    ['ACP data message', { message: 'Internal error', data: { message: '402 Request rejected' } }],
+    ['ACP data details', { message: 'Internal error', data: { details: 'Internal error: 402 Request rejected' } }],
+    ['ACP nested data error message', { message: 'Internal error', data: { error: { message: 'Insufficient Balance' } } }],
+    ['newline after 402', '402\nPayment Required'],
+    ['JSON code', '{"code":"request_over_budget"}'],
+    ['JSON type', '{"type":"request_over_budget"}'],
+    ['Nested JSON code', '{"error":{"code":"request_over_budget"}}'],
+    ['Top-level code with nested error', '{"code":"request_over_budget","error":{"message":"refused"}}'],
+    ['Wrapped JSON with prefix and suffix', 'provider {primary} {"code":"request_over_budget"} [req-1]'],
+  ];
+  for (const [format, error] of cases) {
+    assert.equal(isBalanceError(error), true, format);
+    assert.equal(outOfBalance(provider, error)?.code, 'balance', format);
+  }
+});
+
+test('structured ACP errors keep quota codes and distinguish plan restrictions from an empty balance', () => {
+  const provider = { id: 'openai', baseUrl: 'https://api.openai.com/v1' };
+  const failure = (data) => outOfBalance(provider, { message: 'Internal error', data });
+  assert.equal(failure({ error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } })?.code, 'balance');
+  assert.equal(failure({ code: 'request_over_budget' })?.code, 'balance');
+  assert.equal(failure({ error: { type: 'request_over_budget' } })?.code, 'balance');
+  assert.equal(failure({ message: '402: Request denied', code: 'paid_plan_required' }), null);
+  assert.equal(failure({ error: { type: 'subscription_required', message: '402 Payment Required' } }), null);
+  assert.equal(failure({ message: '503: Gateway error', error: { code: 'request_over_budget' } }), null);
+  assert.equal(failure({ metadata: { code: 'request_over_budget' } }), null);
+});
+
+test('plan restrictions and unrelated errors do not count as balance errors', () => {
+  const provider = { id: 'openfilm', baseUrl: 'https://openfilm.dev/v1/agent' };
+  for (const message of [
+    '402: {"code":"paid_plan_required"}',
+    '402: {"code":"subscription_required"}',
+    '402: {"code":"feature_not_available"}',
+    'cache recorded 402 rows',
+    '500: http://localhost:402 is unreachable',
+    '400: {"port":402 }',
+    '500: 402: shard unavailable',
+    '500: upstream timeout at 12:402:17',
+    '500: upstream reported byok-m1 API error (402): {"code":"request_over_budget"}',
+    '503: upstream payment required',
+    '413: insufficient credits',
+    'ECONNRESET: payment required',
+    '4020 status code',
+    '402a status code',
+    '500: {"message":"field request_over_budget was unexpected"}',
+    '500: {"code":"request_over_budget"',
+    '429 Rate limit reached for gpt-6 in organization org-1 on tokens per min',
+    '529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
+    'Internal error: 401 key revoked',
+  ]) {
+    const error = new Error(message);
+    assert.equal(isBalanceError(error), false, message);
+    assert.equal(outOfBalance(provider, error), null, message);
+  }
+});
+
 test('a model given levels is its service twice: as itself (no reasoning setting) and thinking, told only those levels', () => {
   assert.deepEqual(modelEffort(['max', 'auto', 'off', 'turbo', 'low'], 'low'), { levels: ['auto', 'off', 'low', 'max'], effort: 'low' });
   assert.deepEqual(modelEffort([], 'high'), { levels: ['auto'], effort: 'auto' }, 'none given: Auto alone');
@@ -99,7 +172,7 @@ test('a model given levels is its service twice: as itself (no reasoning setting
 test('the effort option: for a model offering more than one, its levels named', () => {
   assert.equal(effortOption(['auto'], 'auto'), null);
   assert.deepEqual(effortOption(['auto', 'xhigh'], 'xhigh'), { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'xhigh',
-    options: [{ value: 'auto', name: 'Auto' }, { value: 'xhigh', name: 'Extra high' }] });
+    options: [{ value: 'auto', name: 'Auto' }, { value: 'xhigh', name: 'Extra' }] });
 });
 
 test('why a turn failed, in plain words: a service that sent nothing in time, a conversation too long for the model; else as Pi said it', () => {
@@ -114,9 +187,21 @@ test('why a turn failed, in plain words: a service that sent nothing in time, a 
   assert.equal(failureText("400: This model's maximum context length is 65536 tokens. However, you requested 70000 tokens."), `The conversation is too long for the model. ${hint}`);
   assert.equal(failureText('prompt is too long: 213462 tokens > 200000 maximum'), `The conversation is too long for the model. ${hint}`);
   assert.equal(failureText('401 Incorrect API key provided'), '401 Incorrect API key provided');
+  assert.equal(failureText('byok-m1 API error (400): {"message":"No such model.","type":"invalid_request_error"}'), 'No such model. (400)');
+  assert.equal(failureText('byok-org/m1-thinking API error (404): {"error":{"message":"No such model."}}'), 'No such model. (404)');
+  for (const same of ['byok-m1 API error (400): {"type":"x"}', 'byok-m1 API error (400): {cut', 'byok-m1 API error (402): {"message":"No credits.","code":"request_over_budget"}']) assert.equal(failureText(same), same);
   const disconnected = 'The connection to the model service was interrupted. Continue to pick up this task.';
   assert.equal(failureText('Connection error.'), disconnected);
   assert.equal(failureText('terminated'), disconnected);
+});
+
+test('a lost connection is tried again for about two minutes, any other failure as before; the person is told from the third try, once', () => {
+  assert.deepEqual(connectionRetry('Connection error.'), { maxRetries: 9, baseDelayMs: 1000, maxAgentDelayMs: 20_000 });
+  assert.equal(connectionRetry('terminated')?.maxRetries, 9);
+  for (const other of ['Request timed out.', '503 Service Unavailable', '402 Insufficient Balance', '']) assert.equal(connectionRetry(other), null, other);
+  assert.deepEqual(['Connection error.', 'Request timed out.', 'HTTP/2: "headers timeout after 900000"', '503 Service Unavailable', '400 bad'].map(isLineFailure), [true, true, true, false, false]);
+  const told = Array.from({ length: 9 }, (_, n) => retryNotice({ attempt: n + 1, maxAttempts: 9, errorMessage: 'Connection error.' })?._meta.openfilm.noticeKey ?? null);
+  assert.deepEqual(told, [null, null, 'composer.modelConnectionRetry', null, null, null, null, null, null]);
 });
 
 test('a model service tried again says nothing in the chat: only the failure after the last try is shown', () => {
@@ -233,4 +318,17 @@ test('Cloudflare and model gateway timeouts fail with a short message while diag
     assert.equal(e.details, errorMessage);
     return true;
   });
+});
+
+test('one request too many (429) is waited out as the service says, else for longer each time; nothing else is', () => {
+  assert.deepEqual(rateLimitRetry('429: {"statusCode":429,"message":"ThrottlerException: Too Many Requests"}', 60_000), { maxRetries: 3, baseDelayMs: 60_000, maxAgentDelayMs: 60_000 });
+  for (const said of ['429 Rate limit reached for gpt-6', 'byok-a API error (429): {"message":"slow down"}']) assert.deepEqual(rateLimitRetry(said), { maxRetries: 3, baseDelayMs: 10_000 }, said);
+  assert.deepEqual(rateLimitRetry('429 Rate limit reached', 3_600_000), { maxRetries: 0 }, 'not for an hour');
+  for (const said of ['503 The service is busy', '4290 tokens', '500: upstream said 429', '', null]) assert.equal(rateLimitRetry(said), null, String(said));
+});
+
+test('a refusal is told in the service\'s words, never as JSON, and OpenFilm\'s own limit in plain ones', () => {
+  assert.equal(failureText('429: {"statusCode":429,"message":"ThrottlerException: Too Many Requests"}'), 'Too many requests to the model service just now. Wait a minute, then continue.');
+  assert.equal(failureText('429: {"error":{"message":"The model service is busy. Try again shortly."}}'), 'The model service is busy. Try again shortly. (429)');
+  assert.equal(failureText('byok-a API error (400): {"message":"No such model"}'), 'No such model (400)');
 });

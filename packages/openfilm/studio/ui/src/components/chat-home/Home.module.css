@@ -1,0 +1,95 @@
+/* The ground of the home and what its surfaces are made of. Without a wall (HomeWall) all of it has the app's own theme.
+   Over one, `.over` is what is written on it, by day or by night as the wall asks for (data-tone), and `.sheets` what stands
+   on it as a surface: glass, hardly anything, or paper (data-glass; lib/home-page groundOf, surfaceOf). What only one of
+   the two has asks for data-tone, never for the theme of the page around it. */
+.bounds { --feed-width: min(100% - 2 * clamp(20px, 3.45%, 48px), 1400px); }
+.page { --icon-corner: 37%; --icon-shape: squircle; }
+.page {
+  --ease: cubic-bezier(.32, .72, 0, 1);
+  position: relative; isolation: isolate; display: flex; flex: 1; flex-direction: column;
+  min-width: 0; min-height: 0; overflow: hidden; user-select: none; background: var(--bg-panel); color: var(--text);
+}
+:global([data-theme='dark']) .page { background: #111; }
+/* in a colour of one's own (lib/home-page `tint`): the switch, the send button, and the light at the top (HomeAir) */
+.page[data-tinted] {
+  --pill: color-mix(in oklab, var(--tint) 58%, #fff); --pill-by: color-mix(in oklab, oklch(from var(--tint) l c calc(h + 62)) 30%, #fff); --send: color-mix(in oklab, var(--tint) 72%, #fff);
+  --lamp: oklch(from var(--tint) .68 c h / .17); --lamp-by: oklch(from var(--tint) .8 c calc(h + 62) / .13);
+}
+:global([data-theme='dark']) .page[data-tinted] { --lamp: oklch(from var(--tint) .52 c h / .36); --lamp-by: oklch(from var(--tint) .42 c calc(h + 40) / .28); }
+.over { --on: var(--text); --on2: var(--text-muted); --lift: none; color: var(--on); }
+.over, .sheets {
+  --sheet: var(--bg-raised); --sheet-line: var(--border); --sheet-shade: 0 8px 32px -12px rgb(21 38 54 / .16); --sheet-glass: none;
+  --tray: color-mix(in srgb, var(--bg-raised) 60%, var(--bg-panel)); --tray-line: var(--border);
+}
+:is(.over, .sheets)[data-tone='dark'] {
+  --sheet: #1c1f21; --sheet-line: rgb(255 255 255 / .085); --sheet-shade: 0 12px 32px -20px rgb(0 0 0 / .38); --tray: #1b1e20;
+}
+/* what is written on a wall is a little lifted off it */
+.over[data-walled] { --text-muted: color-mix(in srgb, var(--text) 86%, transparent); }
+.over[data-walled][data-tone='dark'] { --text: #fff; --lift: 0 .5px 1.5px rgb(0 0 0 / .3), 0 1px 10px rgb(0 0 0 / .22); }
+.sheets[data-glass] { --on: var(--text); --on2: var(--text-muted); --lift: none; color: var(--on); text-shadow: none; }
+.sheets[data-glass='glass'][data-tone='light'] { --sheet: rgb(255 255 255 / .72); --sheet-line: rgb(255 255 255 / .6); --sheet-glass: blur(36px) saturate(1.7); --sheet-shade: 0 1px 3px rgb(20 26 40 / .07), 0 22px 48px -18px rgb(20 26 40 / .34); --tray: rgb(255 255 255 / .56); --tray-line: rgb(255 255 255 / .5); --card: rgb(255 255 255 / .6); --card-on: rgb(255 255 255 / .8); }
+.sheets[data-glass='glass'][data-tone='dark'] { --sheet: rgb(24 27 32 / .52); --sheet-line: rgb(255 255 255 / .15); --sheet-glass: blur(36px) saturate(1.6); --sheet-shade: 0 22px 48px -18px rgb(0 0 0 / .5); --tray: rgb(24 27 32 / .42); --tray-line: rgb(255 255 255 / .12); --card: rgb(20 23 28 / .46); --card-on: rgb(20 23 28 / .64); }
+.sheets[data-glass='clear'][data-tone='light'] { --sheet: rgb(255 255 255 / .24); --sheet-line: rgb(20 26 40 / .2); --sheet-glass: blur(14px) saturate(1.3); --sheet-shade: none; --tray: rgb(255 255 255 / .3); --tray-line: rgb(20 26 40 / .12); --card: rgb(255 255 255 / .22); --card-on: rgb(255 255 255 / .42); }
+.sheets[data-glass='clear'][data-tone='dark'] { --sheet: rgb(16 18 22 / .16); --sheet-line: rgb(255 255 255 / .34); --sheet-glass: blur(14px) saturate(1.3); --sheet-shade: none; --tray: rgb(16 18 22 / .22); --tray-line: rgb(255 255 255 / .18); --card: rgb(16 18 22 / .2); --card-on: rgb(16 18 22 / .38); }
+.sheets[data-glass='solid'][data-tone='light'] { --sheet: #fff; --card: #fff; --card-on: #f0f2f4; }
+.sheets[data-glass='solid'][data-tone='dark'] { --card: #1c1f21; --card-on: #282c2f; }
+
+/* ── what stands behind it ── */
+.wall { position: absolute; z-index: -1; inset: 0; overflow: hidden; pointer-events: none; }
+/* it goes on behind the docked sidebar, which is glass then (ProjectTabs.module.css) */
+.wall[data-under] { position: fixed; }
+.wall > * { position: absolute; inset: 0; }
+.wall > :is(img, video) { width: 100%; height: 100%; max-width: none; object-fit: cover; }
+.wall > :is(img, video, .light) { animation: seen .4s ease; }
+/* what is there at once, small, until the picture itself has come over it */
+.wall > [data-small] { animation: none; }
+@keyframes seen { from { opacity: 0; } }
+/* a fine grain, so that soft light has no steps in it and a picture made larger does not look soft */
+.wall > [data-grain] { mix-blend-mode: overlay; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.1 -.2'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E") 0 0 / 220px; }
+/* soft light: four colours laid over a fifth, pale in the light and deep in the dark */
+.light { display: block; background: radial-gradient(72% 78% at 8% 4%, var(--a), transparent 72%), radial-gradient(64% 70% at 94% 6%, var(--b), transparent 74%), radial-gradient(80% 80% at 84% 100%, var(--c), transparent 72%), radial-gradient(70% 70% at 10% 100%, var(--d), transparent 72%), var(--e); }
+.light[data-light='mist'] { --a: #fff4e6; --b: #a9cbf5; --c: #cfc3f4; --d: #bfe3ee; --e: #dfe8f6; }
+.light[data-light='dusk'] { --a: #ffe0b8; --b: #f8bccb; --c: #c4b6f1; --d: #ffcdb6; --e: #f7dadd; }
+.light[data-light='sand'] { --a: #fff7e4; --b: #ead7bb; --c: #dfcbbb; --d: #f5e3c8; --e: #f1e6d4; }
+.light[data-light='pine'] { --a: #f3f8da; --b: #a9dcc6; --c: #a8d5e3; --d: #d5edc9; --e: #d3eadf; }
+:global([data-theme='dark']) .light[data-light='mist'] { --a: #3b669d; --b: #2a4a86; --c: #4a4a93; --d: #22617c; --e: #203358; }
+:global([data-theme='dark']) .light[data-light='dusk'] { --a: #95535f; --b: #683d7c; --c: #453a86; --d: #7d4a60; --e: #402952; }
+:global([data-theme='dark']) .light[data-light='sand'] { --a: #80684b; --b: #62503f; --c: #534a50; --d: #6d5740; --e: #42372f; }
+:global([data-theme='dark']) .light[data-light='pine'] { --a: #3b7764; --b: #22636a; --c: #29526a; --d: #43704c; --e: #1f433b; }
+@media (prefers-reduced-motion: reduce) { .wall > * { animation: none !important; } }
+
+.page :is([contenteditable], input, textarea) { user-select: text; }
+.below { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+
+/* a mark drawn here (KindIcon) */
+.ours { --mark: #fff; position: relative; display: grid; flex: none; place-items: center; overflow: hidden; border-radius: var(--icon-corner); corner-shape: var(--icon-shape, squircle); background: var(--ground); color: var(--mark); }
+/* the light is laid over the mark too, so what is cut out of it is the colour beside it everywhere */
+.ours::after { content: ''; position: absolute; inset: 0; background: linear-gradient(rgb(255 255 255 / .16), rgb(255 255 255 / 0) 55%, rgb(0 0 0 / .05)); }
+.ours[data-white] { --mark: #1f2229; }
+.ours[data-white]::after { background: linear-gradient(rgb(20 24 40 / 0), rgb(20 24 40 / .06)); }
+.ours > svg { width: 100%; height: 100%; }
+/* a site's own mark, or the letter its name begins with (LinkIcon) */
+.ours > b { color: #fff; font-weight: 600; line-height: 1; }
+.ours > u { display: grid; color: #fff; text-decoration: none; }
+.ours :global(:is(.a, .b)) { fill: var(--mark); stroke: var(--mark); stroke-linejoin: round; stroke-width: 0; }
+.ours :global(.a[stroke-width]) { stroke-width: attr(stroke-width type(<number>), 0); }
+.ours :global(.b) { opacity: .5; }
+.ours :global(.o) { fill: var(--ground); stroke: var(--ground); stroke-linejoin: round; }
+.ours :global(:is(.s, .t, .c)) { fill: none; stroke: var(--mark); stroke-linecap: round; stroke-linejoin: round; stroke-width: 3; }
+.ours :global(.t) { opacity: .55; }
+.ours :global(.c) { stroke: var(--ground); stroke-width: 2.6; }
+
+/* its icon, where there is no picture, lit from above on a soft ground of the icon's own colours; the icon itself is as it was given */
+/* a skill where there is only room for something small (things.tsx SkillFace) */
+.face { display: inline-grid; flex: none; place-items: center; overflow: hidden; border-radius: 26%; background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text-muted); font-weight: 600; line-height: 1; }
+.face > img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%; }
+.stand { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; background: color-mix(in srgb, var(--text) 5%, var(--bg-raised)); }
+.stand > * { filter: drop-shadow(0 1px 1px rgb(20 26 40 / .12)) drop-shadow(0 10px 16px rgb(20 26 40 / .26)); }
+.stand > span:first-child { position: absolute; inset: 0; display: grid; place-items: center; scale: 7; opacity: .42; filter: blur(8px) saturate(1.35); }
+.stand::after { content: ''; position: absolute; inset: 0; background: linear-gradient(rgb(255 255 255 / .34), transparent 46%, rgb(20 26 40 / .07)); pointer-events: none; }
+:global([data-theme='dark']) .stand::after { background: linear-gradient(rgb(255 255 255 / .1), transparent 46%, rgb(0 0 0 / .2)); }
+.stand[data-ground] > img:first-child { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: none; }
+.stand[data-ground]::after { content: none; }
+.stand > :not(:first-child) { position: relative; z-index: 1; }
+

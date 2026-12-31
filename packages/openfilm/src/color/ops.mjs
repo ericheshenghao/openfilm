@@ -26,6 +26,7 @@
 import { halfToFloat } from './ctf.mjs';
 import { fixedFunction } from './fixed-function.mjs';
 import { gradingHueCurve, gradingPrimary, gradingRGBCurve, gradingTone } from './grading.mjs';
+import { keyWeight } from './key.mjs';
 
 /** @typedef {import('./ctf.mjs').ColorOp} ColorOp */
 /** A compiled op: changes an RGB triple in place. @typedef {(v: Float64Array) => void} Step */
@@ -78,8 +79,20 @@ function compileOp(op) {
     case 'fixedFunction': return fixedFunction(op.style, op.params);
     case 'lut1d': return op.halfDomain ? lut1DHalf(op) : lut1D(op);
     case 'lut3d': return op.interpolation === 'tetrahedral' ? lut3DTetrahedral(op) : lut3DTrilinear(op);
+    case 'keyed': return keyed(op);
     default: throw new Error(`unknown color op '${op.type}'`);
   }
+}
+
+/** A layer's operations on some colors alone: so much of what they do as each one counts for (key.mjs). @param {ColorOp} op @returns {Step} */
+function keyed(op) {
+  const run = compile(/** @type {ColorOp[]} */ (op.ops)), weight = keyWeight(/** @type {import('./key.mjs').ColorKey} */ (op.key)), out = [0, 0, 0];
+  return (v) => {
+    const k = weight(v[0], v[1], v[2]);
+    if (k <= 0) return;
+    run(v[0], v[1], v[2], out);
+    for (let c = 0; c < 3; c++) v[c] += (out[c] - v[c]) * k;
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -579,12 +592,13 @@ export function sampleBaked({ size, lut, shaper }, r, g, b, out) {
 
 /**
  * A baked LUT (bake, without a shaper) as a `.cube` file's text: what ffmpeg's lut3d reads. Values are written with
- * enough digits for a 16-bit picture; those past 0–1 are kept, and the picture is clamped after the lookup.
- * @param {{ size: number, lut: Float32Array, shaper?: unknown }} baked @param {string} [title]
+ * enough digits for a 16-bit picture (`digits`: fewer, for a smaller file); those past 0–1 are kept, and the picture
+ * is clamped after the lookup.
+ * @param {{ size: number, lut: Float32Array, shaper?: unknown }} baked @param {string} [title] @param {number} [digits]
  */
-export function cubeText({ size, lut, shaper }, title = 'OpenFilm grade') {
+export function cubeText({ size, lut, shaper }, title = 'OpenFilm grade', digits = 6) {
   if (shaper) throw new Error('cubeText: a LUT baked with a shaper needs its 1D shaper too');
   const lines = [`TITLE "${title.replace(/"/g, "'")}"`, `LUT_3D_SIZE ${size}`];
-  for (let i = 0; i < lut.length; i += 3) lines.push(`${lut[i].toFixed(6)} ${lut[i + 1].toFixed(6)} ${lut[i + 2].toFixed(6)}`);
+  for (let i = 0; i < lut.length; i += 3) lines.push(`${lut[i].toFixed(digits)} ${lut[i + 1].toFixed(digits)} ${lut[i + 2].toFixed(digits)}`);
   return `${lines.join('\n')}\n`;
 }

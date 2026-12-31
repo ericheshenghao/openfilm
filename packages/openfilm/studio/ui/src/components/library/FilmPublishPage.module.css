@@ -28,14 +28,24 @@
 .titleInput, .aboutInput { display: block; width: 100%; margin: 4px 0 0; padding: 0 68px 0 0; border: 0; outline: 0; resize: none; overflow: hidden; background: none; color: var(--text); font: inherit; line-height: 1.6; }
 .titleInput { font-size: 17px; font-weight: 600; }
 .aboutInput { min-height: 48px; font-size: 15px; }
+/* its tags in the accent's colour as they are written: the words drawn behind the field, whose own are clear */
+.tagged { display: grid; }
+.tagged > * { grid-area: 1 / 1; min-width: 0; }
+.tagged textarea { position: relative; color: transparent; caret-color: var(--text); }
+.tagged textarea::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); color: transparent; }
+.drawn { white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; }
+.drawn b { color: var(--accent); font-weight: inherit; }
 .titleInput::placeholder, .aboutInput::placeholder, .readmeInput::placeholder { color: color-mix(in srgb, var(--text) 26%, transparent); }
 .count { position: absolute; right: 12px; bottom: 9px; color: var(--text-faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .count[data-short] { color: var(--warn, #ff8a4c); }
 /* under its 简介: what it is for; at the most a card holds, that the rest goes in the 说明, and the way there */
 .fieldFoot { margin: 8px 2px 0; color: var(--text-faint); font-size: 12px; line-height: 1.6; }
 .aboutFull { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; color: var(--warn, #ff8a4c); }
-.aboutFull button { color: var(--accent); font-size: 12px; font-weight: 550; }
+.aboutFull button { color: var(--accent); font-size: 12px; font-weight: 500; }
 .aboutFull button:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* the film's own link, copied to go in the posts elsewhere */
+.footCopy { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; color: var(--accent); font-size: 12px; font-weight: 500; vertical-align: bottom; }
+.footCopy:hover { text-decoration: underline; text-underline-offset: 3px; }
 .fieldFoot[data-problem] { color: var(--warn, #ff8a4c); }
 /* its 说明: a field as the others, as tall as what is written; its large window opened from its corner */
 /* the 说明, first in 更多: its box, the corner that opens the large window */
@@ -64,13 +74,6 @@
 .rowName { display: flex; flex-direction: column; gap: 3px; padding-top: 7px; color: var(--text); font-size: 13.5px; font-weight: 600; }
 .rowName em { color: var(--text-faint); font-size: 11.5px; font-style: normal; font-weight: 400; line-height: 1.4; }
 @container (max-width: 640px) { .row { grid-template-columns: minmax(0, 1fr); gap: 6px; } .rowName { padding-top: 0; } }
-.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 36px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-field); cursor: text; transition: border-color .12s ease; }
-.tags:hover { border-color: var(--text-faint); }
-.tag { display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 2px 0 8px; border-radius: 6px; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); font-size: 12.5px; }
-.tag button { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--text-faint); }
-.tag button:hover { background: var(--bg-hover); color: var(--text); }
-.tags input { flex: 1; min-width: 160px; height: 26px; padding: 0 4px; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 13.5px; }
-.tags input::placeholder { color: var(--text-faint); }
 .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .select { display: flex; flex-direction: column; gap: 6px; }
 .select em { color: var(--text-faint); font-size: 12px; font-style: normal; }
@@ -99,7 +102,7 @@
 .status { display: flex; flex-direction: column; gap: 9px; margin-top: 4px; padding: 12px; border-radius: 10px; background: var(--bg-app); box-shadow: inset 0 0 0 1px var(--border); font-size: 13px; }
 .statusRow { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .statusRow > span { flex: none; color: var(--text-muted); }
-.statusRow > b { display: inline-flex; align-items: baseline; gap: 8px; color: var(--text); font-weight: 550; text-align: right; }
+.statusRow > b { display: inline-flex; align-items: baseline; gap: 8px; color: var(--text); font-weight: 500; text-align: right; }
 .statusRow > b[data-tone='wait'] { color: #f5c04a; }
 .statusRow > b[data-tone='ok'] { color: #59d98e; }
 .statusText { margin: 0; color: var(--text-muted); font-size: 12.5px; line-height: 1.55; }
@@ -115,7 +118,7 @@
 .replaceLine button:disabled { opacity: .45; }
 .progressLine { display: flex; align-items: center; gap: 12px; }
 .progressLine .progress { flex: 1; }
-.progressLine button { flex: none; color: var(--text-muted); font-size: 12.5px; font-weight: 550; }
+.progressLine button { flex: none; color: var(--text-muted); font-size: 12.5px; font-weight: 500; }
 .progressLine button:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .progress { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--bg-field); }
 .progress i { display: block; height: 100%; border-radius: 2px; background: var(--accent); transition: width .3s ease; }
@@ -155,6 +158,13 @@
 .banner span { flex: 1; min-width: 200px; }
 .banner button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 8px; background: var(--bg-field); color: var(--text); font-size: 13px; white-space: nowrap; }
 .banner button:hover { background: var(--bg-hover); }
+.review { margin: 16px 0 22px; color: var(--text-muted); font-size: 13px; line-height: 1.5; }
+.reviewVideo { max-width: 640px; margin: 0 auto; }
+.reviewVideo p { margin: 8px 0 0; text-align: center; }
+/* shared for an activity that asks for its post elsewhere too: what is left to do, before how its review stands */
+.handOn { display: inline-flex; align-items: center; height: 40px; margin: 14px 0 18px; padding: 0 22px; border-radius: 20px; background: var(--primary); color: var(--on-primary); font-size: 14px; font-weight: 500; }
+.handOn:hover { background: var(--primary-hover); }
+.reviewPage { max-width: 900px; width: 100%; margin: 0 auto; padding: 28px 32px; overflow-wrap: anywhere; }
 
 /* (last, over the rules above) */
 /* narrow: one column, the page's name, the film beside where it stands, the cards, then the checks and Publish last */
@@ -166,3 +176,7 @@
   .checkCard { order: 1; }
 }
 @container (max-width: 640px) { .preview { grid-template-columns: minmax(0, 1fr); } }
+
+.repair { margin-top: 10px; display: grid; gap: 10px; min-width: 0; }
+.repair ul { margin: 0; max-width: 100%; max-height: 144px; overflow: auto; padding: 8px 12px; overflow-wrap: anywhere; background: var(--bg-field); color: var(--text); font-size: 13px; border-radius: 8px; }
+.form [data-film-problem] { overflow-wrap: anywhere; }

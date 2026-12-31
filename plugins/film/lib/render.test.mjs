@@ -10,13 +10,118 @@ import { encoders, hardwareEncoder } from 'openfilm/kernel/encoders';
 import { filmHtml } from './film-doc.mjs';
 import { randomUUID } from 'node:crypto';
 import { BrowserMemoryError, guard, MEMORY_MAX_MB } from 'openfilm/kernel/browser-memory';
+import { framesIn } from './direct.mjs';
 import { FilmPage, launch } from './host.mjs';
-import { AS_DRAWN, decoderMemory, encodeHighAac, defaultWorkers, machine, moreWorkers, outOfMemory, peakDecoderMemory, peakWorkerMemory, render, workerMemory } from './render.mjs';
+import { AS_DRAWN, decoderMemory, encodeHighAac, defaultWorkers, machine, moreWorkers, outOfMemory, peakDecoderMemory, peakWorkerMemory, render, saveRender, workerMemory } from './render.mjs';
+import { checkMp4Delivery } from './surface-check.mjs';
 import { chunkFolder } from './render-resume.mjs';
 
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 
+test('saveRender preserves the last movie on a failed mux, failed verification and late cancellation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-delivery-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const out = join(dir, 'film.mp4');
+  writeFileSync(out, 'previous');
+  for (const step of ['mux', 'verify', 'cancel', 'ok']) {
+    const stop = new AbortController();
+    const saving = saveRender(out, { signal: stop.signal }, async file => {
+      assert.notEqual(file, out);
+      assert.match(file, /\.mp4$/);
+      writeFileSync(file, 'new movie');
+      if (step === 'mux') throw new Error('mux');
+    }, async file => {
+      assert.equal(readFileSync(file, 'utf8'), 'new movie');
+      assert.equal(readFileSync(out, 'utf8'), 'previous');
+      if (step === 'verify') throw new Error('verify');
+      if (step === 'cancel') stop.abort(new Error('cancel'));
+    });
+    if (step === 'ok') await saving;
+    else await assert.rejects(saving, { message: step });
+    assert.deepEqual(readdirSync(dir), ['film.mp4']);
+    assert.equal(readFileSync(out, 'utf8'), step === 'ok' ? 'new movie' : 'previous');
+  }
+});
+
+test('saveRender rechecks cancellation when Windows retries a locked destination', { skip: process.platform !== 'win32' }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-delivery-'));
+  const out = join(dir, 'film.mp4'), stop = new AbortController();
+  writeFileSync(out, 'previous');
+  t.after(() => { chmodSync(out, 0o666); rmSync(dir, { recursive: true, force: true }); });
+  chmodSync(out, 0o444);
+  await assert.rejects(saveRender(out, { signal: stop.signal }, async file => writeFileSync(file, 'new movie'), async () => {
+    setTimeout(() => stop.abort(), 100);
+  }), { name: 'AbortError' });
+  assert.deepEqual(readdirSync(dir), ['film.mp4']);
+  assert.equal(readFileSync(out, 'utf8'), 'previous');
+});
+
+test('saveRender keeps a Studio stage in place and moves a finished single part without remuxing', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-delivery-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const part = join(dir, '.partial.mov'), out = join(dir, 'movie.mov');
+  writeFileSync(part, '');
+  const ino = statSync(part).ino;
+  await saveRender(part, { staged: true }, async file => {
+    assert.equal(file, part);
+    writeFileSync(file, 'complete');
+  }, async file => assert.equal(file, part));
+  assert.equal(statSync(part).ino, ino);
+  await saveRender(out, { single: part }, assert.fail, async file => assert.equal(file, part));
+  assert.equal(statSync(out).ino, ino);
+  assert.equal(existsSync(part), false);
+});
+
+test('saveRender verifies the final MP4 sample count, soundtrack and requested HLG before replacing', { skip: !hasFfmpeg }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-delivery-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const out = join(dir, 'film.mp4');
+  writeFileSync(out, 'previous');
+  const mux = async file => {
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=64x64:r=30',
+      '-frames:v', '3', '-c:v', 'libx264', file], { windowsHide: true });
+  };
+  const save = extra => saveRender(out, {}, mux, file => checkMp4Delivery(file,
+    { size: { w: 64, h: 64 }, rate: { num: 30, den: 1 }, count: 3, ...extra }));
+  await assert.rejects(save({ count: 4 }), /picture count/);
+  await assert.rejects(save({ audio: true }), /soundtrack/);
+  await assert.rejects(save({ hlg: true }), /Invalid HEVC/);
+  assert.equal(readFileSync(out, 'utf8'), 'previous');
+  await save({});
+  assert.equal(await framesIn(out), 3);
+});
+
 for (const compose of [true, false]) {
+  test(`a ${compose ? 'composed' : 'direct'} export shows the incoming picture at a rounded cut`, { skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'of-render-cut-'));
+    try {
+      // Composed, no middle tones: a browser on a Mac draws them lighter in a small film like this one, and what it
+      // draws unlike FFmpeg is not composed.
+      const first = compose ? 'blue' : 'gray';
+      // The color source makes BT.601 samples. Convert and tag the composed pair so Windows Chromium
+      // and FFmpeg agree on the blue, otherwise the colour check rejects composition before the cut is tested.
+      const colors = compose ? ['-vf', 'scale=in_color_matrix=bt601:out_color_matrix=bt709',
+        '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'] : [];
+      for (const color of [first, 'white']) {
+        execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `color=${color}:s=160x90:r=30:d=2`,
+          ...colors, '-pix_fmt', 'yuv420p', join(dir, color + '.mp4')]);
+      }
+      writeFileSync(join(dir, 'film.html'), filmHtml({ stage: { w: 160, h: 90 }, tracks: [
+        { clips: [{ id: 'first', src: `${first}.mp4`, time: [0, 32 / 30] }, { id: 'next', src: 'white.mp4', at: 1.067, time: [0, 0.5] }] },
+      ] }));
+      const result = await render([dir], { out: join(dir, 'cut.mp4'), compose, fps: 30, workers: 1, hardware: false, silent: true, onProgress() {} });
+      assert.equal(compose ? result.composed : result.straight, 47, result.lines.join('\n'));
+      const rgb = execFileSync('ffmpeg', ['-v', 'error', '-i', result.out, '-vf', 'scale=1:1:flags=area', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']);
+      assert.equal(rgb.length, 47 * 3);
+      const [red, , blue] = rgb.subarray(31 * 3);
+      assert.ok(compose ? red < 80 && blue > 200 : red > 80 && red < 180, `last ${first} frame`);
+      assert.ok(rgb[32 * 3] > 200, 'first white frame at the cut');
+      assert.ok(rgb[33 * 3] > 200, 'next white frame');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test(`a single ${compose ? 'composed' : 'direct'} chunk keeps the cut's duration and drops source chapters and tags`, { skip: !hasFfmpeg && 'no ffmpeg', timeout: 60_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'of-render-chapters-'));
     try {
@@ -255,6 +360,37 @@ test('an encoder that fails to start fails the render with ffmpeg\'s error, inst
       + 'for (let i = 0; i < img.data.length; i++) { s = (s * 1103515245 + 12345) % 2147483648; img.data[i] = i % 4 === 3 ? 255 : s & 255; }'
       + 'c.putImageData(img, 0, 0); } };</script>');
     await assert.rejects(render([dir], { out: join(dir, 'out.mp4'), workers: 1, format: { video: ['-c:v', 'no_such_encoder'] } }), /^Error: ffmpeg: .*no_such_encoder/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a page that loaded once and then does not in time costs no render: it is loaded again, and a browser more is done without (#899)', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 90_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-render-late-page-'));
+  const out = join(dir, 'out.mp4');
+  const late = () => Object.assign(new Error('page.goto: Timeout 60000ms exceeded.'), { name: 'TimeoutError' });
+  const original = FilmPage.open;
+  try {
+    writeFileSync(join(dir, 'page.html'), '<!doctype html><body style="margin:0;background:#246"><script>window.film = { duration: 2, frame() {} };</script>');
+    const timeline = filmHtml({ stage: { w: 320, h: 180 }, tracks: [{ clips: [{ id: 'page', src: 'page.html', time: [0, 2] }] }] });
+    writeFileSync(join(dir, 'film.html'), timeline);
+    /* `scale`: one tab, not the one the film was read in; else two, that one drawing at once (a film known to be pages alone, as Studio gives it) */
+    for (const { opts, fails, opens } of [{ opts: { workers: 1, scale: 0.5, timeline }, fails: [2], opens: 3 }, { opts: { workers: 2, timeline }, fails: [2], opens: 2 }]) {
+      let count = 0;
+      const open = t.mock.method(FilmPage, 'open', (...args) => (fails.includes(++count) ? Promise.reject(late()) : original.apply(FilmPage, args)));
+      try {
+        const made = await render([dir], { ...opts, out, fps: 10, silent: true, hardware: false, onProgress() {} });
+        assert.equal(await framesIn(made.out), 20);
+        assert.equal(count, opens);
+      } finally { open.mock.restore(); }
+    }
+    /* one that never loads again ends the render, for its next try */
+    let count = 0;
+    const open = t.mock.method(FilmPage, 'open', (...args) => (++count > 1 ? Promise.reject(late()) : original.apply(FilmPage, args)));
+    try {
+      await assert.rejects(render([dir], { workers: 1, scale: 0.5, timeline, out, fps: 10, silent: true, hardware: false, onProgress() {} }), /page\.goto: Timeout/);
+      assert.equal(count, 3);
+    } finally { open.mock.restore(); }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

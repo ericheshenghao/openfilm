@@ -1,12 +1,12 @@
 /**
  * The one window that asks the person to sign in to OpenFilm, for whatever in the Community is done with their account
- * (lib/sign-in-gate): what signing in is for (the action's mark, a title and a line for each, as X's "Like a post to
- * share the love"), one button that signs in in the browser, Not now. Signed in, their Community page is made if they
+ * (lib/sign-in-gate): what signing in is for (the action's mark, a title and a line for each),
+ * one button that signs in in the browser, Not now. Signed in, their Community page is made if they
  * have none (lib/community-start), and what they asked for carries on by itself. Mounted once, for the whole app (main.tsx).
  */
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { Bookmark, Flag, Heart, Loader2, MessageCircle, Upload, UserPlus, X, type LucideIcon } from 'lucide-react';
+import { Flag, Heart, Loader2, MessageCircle, Shapes, Trophy, Upload, UserPlus, Users, X, type LucideIcon } from 'lucide-react';
 import { useT } from '@/i18n';
 import { useProviders } from '@/lib/providers';
 import { currentAccount } from '@/lib/community-profiles';
@@ -17,7 +17,7 @@ import styles from './SignInDialog.module.css';
 /* until lib/providers tells which account is in use, the one kept from before */
 keptAccount(currentAccount());
 
-const MARKS: Record<SignInReason, LucideIcon> = { publish: Upload, like: Heart, save: Bookmark, comment: MessageCircle, follow: UserPlus, report: Flag };
+const MARKS: Record<SignInReason, LucideIcon> = { publish: Upload, like: Heart, comment: MessageCircle, follow: UserPlus, report: Flag, join: Trophy, community: Shapes, group: Users };
 /* asked while signed in already (this window had not heard yet): carried on with nothing shown, unless it takes this long */
 const QUIET_MS = 450;
 

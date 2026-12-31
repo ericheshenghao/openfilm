@@ -1,4 +1,5 @@
 import type { AgentActAsset } from '@openfilm/shared';
+import type { BrowserFailure } from './browser-step';
 
 /**
  * How a turn's activity is laid out in rows.
@@ -19,10 +20,18 @@ import type { AgentActAsset } from '@openfilm/shared';
  */
 
 export interface ActivityRunItem {
-  kind: 'text' | 'act' | 'notice' | 'thought' | 'plan';
+  kind: 'text' | 'input' | 'act' | 'notice' | 'thought' | 'plan';
+  /** A message sent during this turn. Once delivered, it has no outstanding input state. */
+  inputState?: 'steer' | 'followUp' | 'unsent' | 'unknown';
+  phase?: 'commentary' | 'final_answer';
+  outcome?: 'completed' | 'failed' | 'interrupted';
+  browserFailure?: BrowserFailure;
+  /** Fraction supplied by the tool, absent for indeterminate work. */
+  progress?: number;
   pending?: boolean;
   /** The i18n key. Status rows are recognized by it and dropped when done. */
   label?: string;
+  text?: string;
   /** What this step made (audio, an image, a film check frame). */
   asset?: unknown;
 }
@@ -41,7 +50,29 @@ export const EPHEMERAL_ACT_LABELS = new Set([
 ]);
 
 function isEphemeral(item: ActivityRunItem): boolean {
-  return item.kind === 'act' && !!item.label && EPHEMERAL_ACT_LABELS.has(item.label);
+  return item.kind === 'act' && !unfinished(item) && !!item.label && EPHEMERAL_ACT_LABELS.has(item.label);
+}
+
+/** What a browser step failed on that the person can put right; the rest (a button covered, a page changed) is the agent's own to try again. */
+const FOR_THE_PERSON = new Set<BrowserFailure['reason']>(['off', 'noSession', 'closed', 'unreachable', 'crashed', 'held']);
+
+/**
+ * A step kept in sight, apart from the work: one cut off, or a browser step only the person can put right.
+ *
+ * A step that failed is not: an agent tries things, some fail, and it goes another way. It folds with the rest,
+ * under a name that does not say it was done (`stepLabel`). A turn that fails says so itself.
+ */
+export function unfinished(item: ActivityRunItem): boolean {
+  return item.outcome === 'interrupted' || (item.outcome === 'failed' && !!item.browserFailure && FOR_THE_PERSON.has(item.browserFailure.reason));
+}
+
+/** The i18n key a step goes by: its own, or what kind of step it was when it was not done. A command that failed was run all the same. */
+export function stepLabel(item: ActivityRunItem): string {
+  const label = item.label ?? '';
+  if (!item.outcome || item.outcome === 'completed' || (item.outcome === 'failed' && label === 'act.command.run')) return label;
+  return label === 'act.external' ? 'activityStep.external'
+    : label === 'act.command.run' ? 'activityStep.command'
+      : label.startsWith('act.files.') ? 'activityStep.files' : 'activityStep.tool';
 }
 
 /** A question to the person gets its own row, not folded into a summary: the question and answer must show at a glance. */
@@ -53,9 +84,13 @@ const STANDALONE_ACT_LABELS = new Set(['act.chat.ask']);
  * hangs under the row that made it.
  */
 function isWork(item: ActivityRunItem): boolean {
-  return item.kind === 'act' && !isEphemeral(item)
+  return item.kind === 'act' && !isEphemeral(item) && !unfinished(item)
     && !(item.label != null && STANDALONE_ACT_LABELS.has(item.label));
 }
+
+/* up to 0.6.0 the app's own agent wrote this into the conversation every two minutes: conversations kept from then have
+   rows of it, between the steps they part */
+const OLD_HEARTBEAT = 'Still working on this turn.';
 
 export function buildRuns<T extends ActivityRunItem>(items: T[]): ActivityRun<T>[] {
   const runs: ActivityRun<T>[] = [];
@@ -64,7 +99,7 @@ export function buildRuns<T extends ActivityRunItem>(items: T[]): ActivityRun<T>
   let lastIsWork = false;
   for (const item of items) {
     /* Status words (thinking, working…) stay in the status line, not the tool list. */
-    if (item.kind === 'thought' || isEphemeral(item)) continue;
+    if (item.kind === 'thought' || isEphemeral(item) || (item.kind === 'notice' && item.text === OLD_HEARTBEAT)) continue;
     const last = runs[runs.length - 1];
     const work = isWork(item);
     if (last && lastIsWork && work) {
@@ -103,7 +138,7 @@ export function actGroupParts<T extends ActivityRunItem>(items: readonly T[]): A
   const parts: Array<{ label: string; count: number }> = [];
   const at = new Map<string, number>();
   items.forEach((item) => {
-    const label = item.kind === 'thought' ? 'turnFrame.thoughtShort' : item.label ?? '';
+    const label = item.kind === 'thought' ? 'turnFrame.thoughtShort' : stepLabel(item);
     const found = at.get(label);
     if (found === undefined) { at.set(label, parts.length); parts.push({ label, count: 1 }); }
     else parts[found]!.count += 1;
@@ -128,7 +163,8 @@ export function answerStart<T extends ActivityRunItem>(items: readonly T[]): num
     const item = items[i]!;
     /* Status words and thoughts are not work: one popping up just before the end must not empty the answer. */
     if (isEphemeral(item) || item.kind === 'thought') continue;
-    if (item.kind === 'act' || item.kind === 'plan') return i + 1;
+    if (item.kind === 'act' || item.kind === 'plan' || (item.kind === 'input' && !item.inputState)
+      || (item.kind === 'text' && item.phase === 'commentary')) return i + 1;
   }
   return -1;
 }
@@ -137,7 +173,7 @@ export function answerStart<T extends ActivityRunItem>(items: readonly T[]): num
 export function countedSteps<T extends ActivityRunItem>(items: readonly T[]): number {
   let n = 0;
   for (const item of items) {
-    if (item.kind === 'act' && !(item.label && EPHEMERAL_ACT_LABELS.has(item.label))) n += 1;
+    if (item.kind === 'act' && !isEphemeral(item) && !unfinished(item)) n += 1;
   }
   return n;
 }

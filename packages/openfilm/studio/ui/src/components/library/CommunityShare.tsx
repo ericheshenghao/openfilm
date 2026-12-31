@@ -8,11 +8,9 @@
  *
  * Then what they shared so far, each with how its review went and the way to take it back (MySubmissions): the
  * Community's reviewers look at everything, and nothing shows there before.
- *
- * Also the head of an author's page: their name and words in the Community, for one who shares from OpenFilm.
  */
 import React from 'react';
-import { ArrowLeft, ArrowUpRight, Check, Clapperboard, Flag, Loader2, Upload } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Check, Clapperboard, Loader2 } from 'lucide-react';
 import { useLanguage, useT } from '@/i18n';
 import {
   askEditFilm, askPublishKind, namesFor, shareTutorialAgain, shareApi, wordsOf, worksApi,
@@ -25,12 +23,11 @@ import { tutorialsApi, type CommunityTutorial, type TutorialDraft } from '@/lib/
 import { exampleEntry } from '@/lib/community-social';
 import { wordIn } from '@/lib/community-words';
 import { byOpenFilm } from '@/lib/library';
-import { useMyName } from '@/lib/community-profiles';
-import { ReportButton } from './ReportDialog';
 import { ArticleBody, parseDoc } from './Article';
 import { useProviders } from '@/lib/providers';
 import { SettingsButton, SettingsGroup } from '../settings/ui';
 import { MenuSelect } from '../MenuSelect';
+import { ShareIcon } from '../ShareIcon';
 import { GuideBrief, GuideSheet } from './PublishGuide';
 
 /* a name in the Community: 3 to 30 lowercase letters and digits, words joined by single underscores, a letter at least */
@@ -38,6 +35,7 @@ const NAME = /^(?=.{3,30}$)(?=[a-z0-9_]*[a-z])[a-z0-9]+(?:_[a-z0-9]+)*$/;
 export const FIELD = 'h-9 min-w-0 rounded-[8px] border border-[var(--border)] bg-transparent px-3 text-[14px] text-[var(--text)] outline-none placeholder:text-[var(--text-faint)] focus:border-[var(--text-muted)] disabled:opacity-50';
 export const AREA = 'min-h-[72px] w-full resize-y rounded-[8px] border border-[var(--border)] bg-transparent px-3 py-2 text-[14px] leading-relaxed text-[var(--text)] outline-none placeholder:text-[var(--text-faint)] focus:border-[var(--text-muted)] disabled:opacity-50';
 export const PROBLEM: Record<ShareProblem, string> = {
+  'no-film': 'shareProblemFormat', outside: 'shareProblemFormat', 'no-look': 'shareProblemFormat',
   'not-media': 'shareProblemNotMedia', nested: 'shareProblemNested', format: 'shareProblemFormat', 'too-big': 'shareProblemTooBig', 'too-long': 'shareProblemTooLong', codec: 'shareProblemCodec', 'too-large': 'shareProblemTooLarge',
 };
 /** The refusals the editor says in its own words; any other is said as the service said it. */
@@ -248,7 +246,7 @@ function SendStep({ agree, license, ready, sharing, doneText, onShare, onDone }:
           {error ? <p role="alert" className="mt-3 text-[var(--warn)]">{error}</p> : null}
           <div className="mt-3 flex items-center gap-3">
             <SettingsButton variant="primary" disabled={!ready || !agreed || busy} onClick={onShare}>
-              {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Upload size={14} aria-hidden />}{t('assetDrawer.shareAction')}
+              {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <ShareIcon size={14} aria-hidden />}{t('assetDrawer.shareAction')}
             </SettingsButton>
             {busy ? (
               <span className="text-[13.5px] tabular-nums text-[var(--text-muted)]" data-share-progress={job?.state ?? 'preparing'}>
@@ -291,12 +289,11 @@ export function useDraft<T>(scope: string): { kept: T | null; keep: (value: T) =
   };
 }
 
-/** The kinds of film the Community's examples are sorted by (lib/film-kinds). */
-export { FILM_KINDS } from '@/lib/film-kinds';
 export const FILM_PROBLEM: Record<string, string> = {
-  'no-film': 'shareFilmProblem_no_film', 'no-length': 'shareFilmProblem_no_length', 'too-big': 'shareFilmProblem_too_big', 'render-long': 'shareFilmProblem_render_long', 'too-many': 'shareFilmProblem_too_many', secret: 'shareFilmProblem_secret', poster: 'shareFilmProblem_poster',
+  'playback-long': 'shareFilmProblem_playback_long', 'playback-large': 'shareFilmProblem_playback_large',
+  'project-changed': 'shareFilmProblem_project_changed', 'no-film': 'shareFilmProblem_no_film', 'no-length': 'shareFilmProblem_no_length', 'too-big': 'shareFilmProblem_too_big', 'render-long': 'shareFilmProblem_render_long', 'too-many': 'shareFilmProblem_too_many', secret: 'shareFilmProblem_secret', poster: 'shareFilmProblem_poster',
   'left-empty': 'shareFilmProblem_left_empty', 'left-name': 'shareFilmProblem_left_name', 'left-too-big': 'shareFilmProblem_left_too_big',
-  unreadable: 'shareFilmProblem_unreadable', 'render-name': 'shareFilmProblem_render_name', 'render-memory': 'shareFilmProblem_render_memory', 'render-graphics': 'shareFilmProblem_render_graphics', 'remix-missing': 'shareFilmProblem_remix_missing', 'remix-page': 'shareFilmProblem_remix_page',
+  unreadable: 'shareFilmProblem_unreadable', 'render-name': 'shareFilmProblem_render_name', 'render-memory': 'shareFilmProblem_render_memory', 'render-graphics': 'shareFilmProblem_render_graphics', 'remix-missing': 'shareFilmProblem_remix_missing', 'remix-outside': 'shareFilmProblem_remix_outside', 'video-unavailable': 'shareFilmProblem_video_unavailable', 'remix-page': 'shareFilmProblem_remix_page',
 };
 
 /**
@@ -522,41 +519,6 @@ export function MySubmissions({ stamp = 0 }: { stamp?: number }) {
             </div>
           ))}
     </SettingsGroup>
-  );
-}
-
-/**
- * The head of an author's page: who they are in the Community, when the name is an OpenFilm account's (one who shares
- * from OpenFilm), with the way to report them to its reviewers; nothing of the kind for a GitHub author's name.
- */
-export function AuthorHead({ name }: { name: string }) {
-  const t = useT();
-  const mine = useMyName();
-  const [profile, setProfile] = React.useState<CommunityProfile | null>(null);
-  React.useEffect(() => {
-    let live = true;
-    setProfile(null);
-    void shareApi.author(name).then((p) => { if (live) setProfile(p); });
-    return () => { live = false; };
-  }, [name]);
-  const year = profile ? new Date(profile.since).getFullYear() : NaN;
-  return (
-    <div className="mb-8 flex items-center gap-4" data-author={name}>
-      {profile ? (
-        <>
-          {profile.avatar ? <img src={profile.avatar} alt="" referrerPolicy="no-referrer" className="h-14 w-14 shrink-0 rounded-full bg-[var(--bg-field)] object-cover" />
-            : <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-[var(--bg-field)] text-[20px] font-semibold uppercase text-[var(--text-muted)]">{(profile.displayName || profile.name).slice(0, 1)}</span>}
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-[17px] font-semibold text-[var(--text)]">{profile.displayName} <span className="font-normal text-[var(--text-faint)]">@{profile.name}</span></p>
-            {profile.bio ? <p className="mt-0.5 text-[14px] leading-relaxed text-[var(--text-muted)]">{profile.bio}</p> : null}
-            {Number.isFinite(year) ? <p className="mt-0.5 text-[13px] text-[var(--text-faint)]">{t('assetDrawer.authorSince').replace('{year}', String(year))}</p> : null}
-          </div>
-        </>
-      ) : <div className="flex-1" />}
-      {profile && profile.name !== mine && !byOpenFilm(profile.name)
-        ? <ReportButton entry={`user:${profile.name}`} className="inline-flex shrink-0 items-center gap-1.5 text-[13px] text-[var(--text-faint)] transition hover:text-[var(--text)]"><Flag size={13} aria-hidden />{t('gallery.report')}</ReportButton>
-        : null}
-    </div>
   );
 }
 

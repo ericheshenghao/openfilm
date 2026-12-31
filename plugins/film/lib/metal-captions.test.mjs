@@ -188,8 +188,10 @@ test('a scripted title between captioned cuts sends only its own frames to the b
   const result = await render([dir], { timeline, out: join(dir, 'mixed.mp4'), fps: 8, silent: true, workers: 1,
     verifyDolbyPicture: { burn: false }, onProgress() {},
     onChunkRoute(e) { if (e?.state === 'completed') routes.push([e.from, e.to, e.route]); } });
-  assert.deepEqual(routes, [[0, 3, 'composition'], [3, 5, 'browser'], [5, 8, 'composition']]);
-  assert.equal(result.composed, 6);
+  // The app's own browser watches what the script reaches for, and hands its pictures over instead.
+  const watched = !!result.drawing.appBrowser;
+  assert.deepEqual(routes, watched ? [[0, 8, 'composition']] : [[0, 3, 'composition'], [3, 5, 'browser'], [5, 8, 'composition']]);
+  assert.equal(result.composed, watched ? 8 : 6);
   const patch = execFileSync('ffmpeg', ['-v', 'error', '-i', result.out, '-vf', 'crop=4:4:16:16',
     '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']);
   const blue = Array.from({ length: 8 }, (_, f) => patch[f * 48 + 2]);
@@ -205,12 +207,15 @@ test('H.264 over Metal captures a timed caption only at changes and keeps the br
   const result = await render([dir], { ...options, out: join(dir, 'gpu.mp4') });
   assert.equal(result.composed, 8);
   assert.equal(result.drawing?.overlayCaptures, 3, result.lines.join('\n'));
+  const prefix = await render([dir], { ...options, out: join(dir, 'prefix.mp4'), ranges: [[0, .375], [.375, .75]] });
+  assert.equal(prefix.drawing?.metalFrames, 6, 'adjacent spans from zero retain the source clock');
+  const reordered = await render([dir], { ...options, out: join(dir, 'reordered.mp4'), ranges: [[.375, .75], [0, .375]] });
+  assert.equal(reordered.drawing?.metalFrames, undefined, 'remapped spans keep their selected clock');
   const reference = await render([dir], { ...options, straight: false, out: join(dir, 'browser.mp4') });
   const colors = path => {
     const rgb = execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-vf', 'crop=120:42:100:135', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']);
     const stride = 120 * 42 * 3;
-    assert.equal(rgb.length, 8 * stride);
-    return Array.from({ length: 8 }, (_, f) => {
+    return Array.from({ length: rgb.length / stride }, (_, f) => {
       let red = 0, green = 0, black = 0;
       for (let i = f * stride; i < (f + 1) * stride; i += 3) {
         if (rgb[i] - rgb[i + 1] > 100) red++;
@@ -221,6 +226,8 @@ test('H.264 over Metal captures a timed caption only at changes and keeps the br
     });
   };
   assert.deepEqual(colors(result.out), ['empty', 'future', 'future', 'future', 'now', 'past', 'past', 'empty']);
+  assert.deepEqual(colors(prefix.out), ['empty', 'future', 'future', 'future', 'now', 'past']);
+  assert.deepEqual(colors(reordered.out), ['future', 'now', 'past', 'empty', 'future', 'future']);
   assert.deepEqual(colors(result.out), colors(reference.out));
 });
 
@@ -240,7 +247,7 @@ test('Windows overlaps the next transparent title with encoding without dropping
       { clips: [{ id: 'base', src: 'long.mp4', time: [0, 4] }] }]);
     const format = mp4ChipDelivery('h264_nvenc', 2e6, { gop: 32, quality: 'high' });
     const run = (name, available) => render([dir], { timeline, fps: 16, silent: true, workers: 1, out: join(dir, name),
-      format, machine: () => ({ cores: 4, available }), onProgress() {} });
+      format, cudaComposite: false, machine: () => ({ cores: 4, available }), onProgress() {} });
     const a = await run('ahead.mp4', 8 * 1024 ** 3);
     if (!a.drawing?.webgpuFrames) return t.skip('no hardware WebGPU adapter');
     assert.equal(a.drawing.overlayPrefetches, 1);
@@ -262,7 +269,7 @@ test('Windows NVENC rerenders original WebGPU layers only if the finished qualit
     const run = async (bits, name) => {
       const routes = [];
       const result = await render([dir], { timeline, fps: 16, silent: true, workers: 1, out: join(dir, name),
-        format: { ...format, ceiling: { ...format.ceiling, bits } }, onProgress() {},
+        cudaComposite: false, format: { ...format, ceiling: { ...format.ceiling, bits } }, onProgress() {},
         onChunkRoute(e) { if (e?.state === 'completed') routes.push(e.reason); } });
       return { routes, result };
     };

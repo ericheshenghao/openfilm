@@ -15,7 +15,8 @@
  * Everything renders on this machine, in Studio's server (see lib/export-jobs): the dialog closes as soon as the
  * exports are queued, and the export tray follows them.
  *
- * What was chosen last time for each destination is kept in this browser (localStorage) and comes back next time.
+ * What was chosen last time for each destination is kept in this browser (localStorage) and comes back next time; a
+ * frame rate only in the project it was picked in: any other starts at its own.
  */
 import {
   AlertTriangle, AudioLines, Captions, Check, ChevronRight, ChevronsUpDown, Clapperboard, Film, FolderArchive, FolderOpen, Images,
@@ -25,20 +26,19 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 
 import { useLanguage, useT } from 'openfilm/studio/react';
-import { CODEC_LABEL, coversApi, coverThumb, EXPORT_ALPHA_CODECS, exportCaptions, exportEstimateBytes, exportFilmPixels, exportFramedDims, exportGifDims, exportGifEstimateBytes, exportPreset, exportPresetsFor, exportProjectSizes, exportSettings, FILM_FRAME_IDS, filmFrameBox, filmFrameRatio, formatBytes, formatFilmTime, formatTimecode, FRAME_RATES, probeFps, PROJECT_PARTS, rangeMarks, sizeTargetBitrate, snapToFrame, sizeTargetLeast, stageRatioName, startExports, TARGET_CODECS, TARGET_MBPS, targetAudioBps, targetEstimateBytes, type CoverInfo, type ExportCapabilities, type ExportJob, type ExportQuality, type ExportRequest, type ExportVideoCodec, type FilmFrameBox, type FilmFrameFill, type FilmFrameId, type NleAlpha, type ProjectPart, type ProjectSizes, listExports } from '@openfilm/film/page';
+import { announceDeliveryLoudness, CODEC_LABEL, coversApi, coverThumb, DELIVERY_LOUDNESS, EXPORT_ALPHA_CODECS, exportCaptions, exportEstimateBytes, exportFilmPixels, exportFramedDims, exportGifDims, exportGifEstimateBytes, exportPreset, exportPresetsFor, exportProjectSizes, exportSettings, FILM_FRAME_IDS, filmFrameBox, filmFrameRatio, formatBytes, formatFilmTime, formatTimecode, FRAME_RATES, keptLoudness, probeFps, PROJECT_PARTS, rangeMarks, sizeTargetBitrate, snapToFrame, sizeTargetLeast, stageRatioName, startExports, TARGET_CODECS, TARGET_MBPS, targetAudioBps, targetEstimateBytes, type CoverInfo, type ExportCapabilities, type ExportJob, type ExportQuality, type ExportRequest, type ExportVideoCodec, type FilmFrameBox, type FilmFrameFill, type FilmFrameId, type NleAlpha, type ProjectPart, type ProjectSizes, listExports } from '@openfilm/film/page';
 import { type FilmRange } from '@openfilm/film/page';
 import { appHost as studioHost, pickFolder, shareFilm, usePart } from 'openfilm/studio';
 import { LARGE_DIALOG_BACKDROP, LARGE_DIALOG_SURFACE, MenuSelect, Popover, type MenuChoice, type MenuGroup } from 'openfilm/studio/ui';
 import { CoverLarge } from '../cover/CoverLarge';
-import { CustomFrame } from '../FramePicker';
+import { CustomFrame, PHONE_FRAME } from '../FramePicker';
 import { Segmented } from '../Segmented';
 import { missingExportFaces, type ExportTextFace, type ProjectFont } from '../../lib/font-menu';
 import { familyRenders } from '../../lib/use-fonts';
 import { applyRangeDelivery, missingExportMedia, type MissingMediaClip, EXPORT_RANGE_MAX, parseExportTime, readExportRange, readExportRanges, requestDurationMs, type ExportRangeDraft, type RangeDelivery } from '../../lib/export-range';
 import { capCutDraftHints, DEFAULT_NLE_MEDIA, NLE_APPS, nleLabel, readSavedNle } from '../../lib/nle-settings';
-import { DEFAULT_VIDEO_EXPORT, legacySocialVideo, patchVideoExport, readVideoExport, videoExportFps, videoExportPreset, type VideoExportSettings } from '../../lib/video-export-preset';
+import { DEFAULT_VIDEO_EXPORT, legacySocialVideo, patchVideoExport, readVideoExport, videoExportElsewhere, videoExportFps, videoExportPreset, type VideoExportSettings } from '../../lib/video-export-preset';
 import { subtitleFile, videoSidecar } from '../../lib/video-sidecar';
-import { announceDeliveryLoudness, DELIVERY_LOUDNESS, keptLoudness } from '../../lib/delivery-loudness';
 import { cleanMoments, filmFrameUrl, loadSharedMoments, momentAt, MOMENTS_MAX, momentSeconds, saveMoments } from '../../lib/export-moments';
 import capcutIcon from '../../assets/editors/capcut.png';
 import finalcutIcon from '../../assets/editors/finalcut.png';
@@ -106,6 +106,12 @@ const EDITOR_ICON = { jianying: jianyingIcon, capcut: capcutIcon, premiere: prem
 /** "As now" in a frame choice: the delivery frame picked beside the player. */
 type FrameChoice = FilmFrameId | 'current';
 
+/** Allow only the pixel of rounding used to make both dimensions even. */
+function sameFrame(stage: { w: number; h: number }, frame: FilmFrameId): boolean {
+  const ratio = filmFrameRatio(frame, stage);
+  return Math.abs(stage.w - stage.h * ratio) <= Math.max(1, ratio);
+}
+
 /** The stems the server makes (exports.mjs STEMS): a video's own sound is the footage's, whatever the timeline calls it. */
 type StemKind = 'voice' | 'music' | 'sfx' | 'footage';
 const STEM_KINDS: readonly StemKind[] = ['voice', 'music', 'sfx', 'footage'];
@@ -119,8 +125,8 @@ interface Settings {
   video: VideoExportSettings;
   gif: { width: number; fps: number; frame: FrameChoice; fill: FilmFrameFill };
   /** `source`: a block's clip id, or the whole film. */
-  alpha: { codec: ExportVideoCodec; source: string; shortEdge: number; scale: number; fps: number; audio: boolean };
-  /** `loudness`: the mix's, as a video's (lib/delivery-loudness); the stems stay as they are */
+  alpha: { codec: ExportVideoCodec; source: string; shortEdge: number; scale: number; fps: number | 'source'; audio: boolean };
+  /** `loudness`: the mix's, as a video's (the film library's lib/delivery-loudness); the stems stay as they are */
   audio: { format: 'wav' | 'm4a' | 'mp3'; mix: boolean; stems: boolean; loudness: number | null; loudnessChosen?: boolean };
   /** For an editing program: the sound as clips or as mixed stems. */
   /** the app it is for: `draft` 剪映 (in Chinese) or CapCut (elsewhere), the same draft; `auto`: the draft when that app
@@ -130,10 +136,12 @@ interface Settings {
     draftCaptions?: 'native' | 'srt';
     /** How the pages are written: for a draft, and for Premiere Pro or DaVinci Resolve (Final Cut Pro takes ProRes). */
     alphaDraft: NleAlpha; alphaXml: NleAlpha };
-  subtitles: { format: 'srt' | 'vtt' | 'txt' };
+  subtitles: { format: 'srt' | 'vtt' | 'txt'; timecodes?: boolean };
   images: { as: ImageOutput; format: 'png' | 'jpg'; shortEdge: number; frame: FrameChoice; fill: FilmFrameFill };
   /** The project itself: a zip or a folder, and which parts besides its work (conversations and logs are private). */
   project: { as: 'zip' | 'folder' } & Record<ProjectPart, boolean>;
+  /** The project the frame rates were picked in (its id). */
+  ratesOf: string;
   /** Where exports are written. Empty = the default folder. */
   folder: string;
   /** Advanced open: what most exports leave as it is, under its heading (kept as it was left). */
@@ -145,12 +153,13 @@ const DEFAULTS: Settings = {
   softwareEncoding: false,
   video: { ...DEFAULT_VIDEO_EXPORT },
   gif: { width: 640, fps: 15, frame: 'current', fill: 'contain' },
-  alpha: { codec: 'prores4444', source: WHOLE_FILM, shortEdge: 1080, scale: 1, fps: 30, audio: true },
+  alpha: { codec: 'prores4444', source: WHOLE_FILM, shortEdge: 1080, scale: 1, fps: 'source', audio: true },
   audio: { format: 'wav', mix: true, stems: false, loudness: DELIVERY_LOUDNESS },
   nle: { app: 'auto', fps: 'source', audio: 'clips', media: DEFAULT_NLE_MEDIA, mediaChosen: false, alphaDraft: 'auto', alphaXml: 'prores4444' },
   subtitles: { format: 'srt' },
   images: { as: 'files', format: 'png', shortEdge: 1080, frame: 'current', fill: 'contain' },
   project: { as: 'zip', history: false, chat: false, logs: false },
+  ratesOf: '',
   folder: '',
   advanced: false,
 };
@@ -158,8 +167,8 @@ const DEFAULTS: Settings = {
 const STORE_KEY = 'openfilm.exportCenter.v1';
 
 /** Retain previous settings, including projects last exported from the former social-platform page. */
-function loadSettings(language: string, projectFps: number): Settings {
-  const first = DEFAULTS;
+function loadSettings(language: string, projectFps: number, projectId: string): Settings {
+  const first = { ...DEFAULTS, ratesOf: projectId };
   try {
     const raw = JSON.parse(localStorage.getItem(STORE_KEY) ?? 'null') as (Omit<Partial<Settings>, 'dest' | 'nle'> & {
       nle?: Partial<Settings['nle']> & { footage?: unknown; subtitles?: unknown };
@@ -170,7 +179,7 @@ function loadSettings(language: string, projectFps: number): Settings {
     if (!raw || typeof raw !== 'object') return first;
     const { footage: _oldFootage, subtitles: _oldSubtitles, ...savedNle } = raw.nle ?? {};
     /* what this version understands of a saved choice */
-    const nle = { ...DEFAULTS.nle, ...savedNle, ...readSavedNle(savedNle) };
+    const nle = { ...DEFAULTS.nle, ...savedNle, ...readSavedNle(savedNle), ...(raw.ratesOf === projectId ? {} : { fps: 'source' as const }) };
     const images = { ...DEFAULTS.images, ...raw.images };
     if (!IMAGE_OUTPUTS.includes(images.as)) images.as = 'files';
     if (raw.dest === 'slides') {
@@ -181,9 +190,12 @@ function loadSettings(language: string, projectFps: number): Settings {
     const previousPlatform = Array.isArray(raw.presets)
       ? raw.presets.find((id) => offered.some((p) => p.id === id))
       : language === 'zh-CN' ? 'bilibili' : 'youtube';
-    const video = raw.dest === 'social'
+    /* rates picked in another project, or kept before it was known in which: this one's own again */
+    const elsewhere = raw.ratesOf !== projectId;
+    let video = raw.dest === 'social'
       ? legacySocialVideo(previousPlatform ?? 'default', raw.socialQuality, raw.socialSubs, projectFps)
       : readVideoExport(raw.video);
+    if (elsewhere) video = videoExportElsewhere(video);
     if (exportPreset(video.preset) && !offered.some((p) => p.id === video.preset)) video.preset = 'custom';
     return {
       ...DEFAULTS,
@@ -192,7 +204,7 @@ function loadSettings(language: string, projectFps: number): Settings {
       /* sound starts on each time: switched off for one export and kept, every later one came out silent unnoticed */
       video,
       gif: { ...DEFAULTS.gif, ...raw.gif },
-      alpha: { ...DEFAULTS.alpha, ...raw.alpha, audio: true },
+      alpha: { ...DEFAULTS.alpha, ...raw.alpha, ...(elsewhere ? { fps: 'source' as const } : {}), audio: true },
       audio: { ...DEFAULTS.audio, ...raw.audio, loudness: keptLoudness(raw.audio ? raw.audio.loudness : DELIVERY_LOUDNESS, raw.audio?.loudnessChosen === true) },
       nle,
       softwareEncoding: raw.softwareEncoding === true,
@@ -202,6 +214,7 @@ function loadSettings(language: string, projectFps: number): Settings {
          folder is kept */
       project: { ...DEFAULTS.project, ...(raw.project?.as === 'folder' ? { as: 'folder' } : {}) },
       advanced: raw.advanced === true,
+      ratesOf: projectId,
     };
   } catch {
     return first;
@@ -352,6 +365,7 @@ export function ExportCenter(props: ExportCenterProps) {
   const [coverPick, setCoverPick] = React.useState<readonly string[] | null>(null);
   /* the film's cover as the video's first frame (platforms that take the first frame show it) */
   const [coverFirst, setCoverFirst] = React.useState(false);
+  const [hlg, setHlg] = React.useState(false);
   const coversTicked = coverPick ?? (props.covers?.main ? [props.covers.main] : []);
   /* the cover looked at large (its folder) */
   const [coverPeek, setCoverPeek] = React.useState<string | null>(null);
@@ -422,7 +436,7 @@ export function ExportCenter(props: ExportCenterProps) {
 
   React.useEffect(() => {
     if (!open) { setHydrated(false); return; }
-    const loaded = loadSettings(language, props.projectFps ?? 30);
+    const loaded = loadSettings(language, props.projectFps ?? 30, props.projectId);
     const loadedAlphaClip = props.mgBlocks?.some((b) => b.clipId === loaded.alpha.source) ?? false;
     setMediaPicked(new Set(props.focusMediaIds));
     setS(props.focusMediaIds ? { ...loaded, dest: 'media' } : props.focusClipId
@@ -517,12 +531,13 @@ export function ExportCenter(props: ExportCenterProps) {
   const resolveFrame = (f: FrameChoice): FilmFrameId => (f === 'current' ? props.frame : f);
   /* 'source' is the project's own rate */
   const videoFps = videoExportFps(s.video, projectFps);
+  const alphaFps = s.alpha.fps === 'source' ? projectFps : s.alpha.fps;
 
   /* All four deliveries share the same picks. Read the old separate lists on first use, without losing a selection. */
   const [moments, setMoments] = React.useState<number[]>([]);
   React.useEffect(() => {
     if (!open || !(totalMs > 0)) return;
-    const output = loadSettings(language, projectFps).images.as;
+    const output = loadSettings(language, projectFps, props.projectId).images.as;
     const previous = output === 'pdf' || output === 'pptx' ? 'slides' : 'images';
     const list = cleanMoments(loadSharedMoments(props.projectId, previous) ?? [], totalMs, projectFps, MOMENTS_MAX.frames);
     setMoments(list);
@@ -568,11 +583,11 @@ export function ExportCenter(props: ExportCenterProps) {
     visibleTracks: props.visibleCaptionTracks ?? 0, captionCount,
   }), [props.visibleCaptionTracks, captionCount]);
   const sidecar = React.useMemo(() => videoSidecar({
-    ...captionOptions, codec: videoCodec, format: s.video.sidecar, merge: mergeSidecar,
-  }), [captionOptions, videoCodec, s.video.sidecar, mergeSidecar]);
+    ...captionOptions, codec: videoCodec, format: s.video.sidecar, timecodes: s.video.timecodes, merge: mergeSidecar,
+  }), [captionOptions, videoCodec, s.video.sidecar, s.video.timecodes, mergeSidecar]);
   const subtitles = React.useMemo(() => subtitleFile({
-    ...captionOptions, format: s.subtitles.format, merge: mergeSubtitles,
-  }), [captionOptions, s.subtitles.format, mergeSubtitles]);
+    ...captionOptions, format: s.subtitles.format, timecodes: s.subtitles.timecodes, merge: mergeSubtitles,
+  }), [captionOptions, s.subtitles.format, s.subtitles.timecodes, mergeSubtitles]);
   React.useEffect(() => {
     if (!sidecar.showMerge) setMergeSidecar(false);
     if (!subtitles.showMerge) setMergeSubtitles(false);
@@ -590,6 +605,8 @@ export function ExportCenter(props: ExportCenterProps) {
   /* a delivery's bitrate or size, for the codecs held to one on the processor (HEVC's needs libx265) */
   const targetable = TARGET_CODECS.includes(videoCodec) && (videoCodec !== 'hevc' || !can || can.hevcBitrate !== false);
   const videoTarget = targetable ? s.video.target : null;
+  const hlgAvailable = !!can?.hevcHlg && videoCodec === 'hevc' && !videoTarget && s.video.quality !== 'master' && !coverFirst;
+  React.useEffect(() => { if (!hlgAvailable) setHlg(false); }, [hlgAvailable]);
   const canPickEncoder = !videoTarget && (
     (videoCodec === 'h264' && can?.h264EncoderChoice) || (videoCodec === 'hevc' && can?.hevcEncoderChoice) ||
     ((videoCodec === 'prores422hq' || videoCodec === 'prores4444') && can?.proresEncoderChoice)
@@ -633,6 +650,7 @@ export function ExportCenter(props: ExportCenterProps) {
         return [{
           ...(canPickEncoder && s.softwareEncoding ? { hardware: false } : {}),
           kind: 'video', codec: videoCodec, frame: resolveFrame(v.frame), fill: v.fill, shortEdge: v.shortEdge, fps: videoFps,
+          ...(hlgAvailable && hlg ? { hdr: 'hlg' as const } : {}),
           ...(videoTarget === 'bitrate' ? { bitrate: Math.round(v.targetMbps * 1e6) } : videoTarget === 'size' ? {} : { quality: v.quality }),
           audio: true, label: selectedVideoPreset?.name ?? codecName(videoCodec),
           ...(selectedVideoPreset ? { preset: selectedVideoPreset.name } : {}),
@@ -644,8 +662,8 @@ export function ExportCenter(props: ExportCenterProps) {
       case 'alpha': {
         const a = s.alpha;
         return alphaBlock
-          ? [{ kind: 'video', codec: alphaCodec, clip: alphaBlock.clipId, scale: a.scale, fps: a.fps, quality: 'high', audio: a.audio, label: alphaBlock.label }]
-          : [{ kind: 'video', codec: alphaCodec, frame: 'native', shortEdge: a.shortEdge, fps: a.fps, quality: 'high', audio: a.audio, label: codecName(alphaCodec) }];
+          ? [{ kind: 'video', codec: alphaCodec, clip: alphaBlock.clipId, scale: a.scale, fps: alphaFps, quality: 'high', audio: a.audio, label: alphaBlock.label }]
+          : [{ kind: 'video', codec: alphaCodec, frame: 'native', shortEdge: a.shortEdge, fps: alphaFps, quality: 'high', audio: a.audio, label: codecName(alphaCodec) }];
       }
       case 'gif':
         return [{ kind: 'gif', frame: resolveFrame(s.gif.frame), fill: s.gif.fill, width: s.gif.width, fps: s.gif.fps, label: 'GIF' }];
@@ -678,7 +696,7 @@ export function ExportCenter(props: ExportCenterProps) {
         }];
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dest, s, can, nleApp, nleAlpha, draftApp, props.frame, blocks, videoFps, nleSourceFps, sidecar, subtitles, projectParts, moments, coverFirst, firstCover, scope, selectedMedia]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dest, s, can, nleApp, nleAlpha, draftApp, props.frame, blocks, videoFps, alphaFps, nleSourceFps, sidecar, subtitles, projectParts, moments, coverFirst, firstCover, scope, selectedMedia, hlg, hlgAvailable]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* the sound a video's size target leaves room for: none when the film is known to have none */
   const targetAudio = (r: ExportRequest) => (r.kind === 'video' && r.audio && !knownSilent ? targetAudioBps(r.codec) : 0);
@@ -826,6 +844,7 @@ export function ExportCenter(props: ExportCenterProps) {
   })();
 
   /* ── doing it ── */
+  const whyNot = (e: unknown) => (e instanceof TypeError ? t('plugin.cut.exportCenter.engineDown') : e instanceof Error ? e.message : String(e));
   const queue = async (jobs: ExportRequest[]) => {
     if (working || rangeInvalid || scopeUnavailable) return;
     setResult(null);
@@ -854,12 +873,25 @@ export function ExportCenter(props: ExportCenterProps) {
         previousVideo.current = { id: queued[0].id, key: videoKey };
         setPreviousJob(null);
       }
-      /* the others as their files are now (their pages save as they are edited) */
-      for (const other of otherTimelines) queued.push(...await startExports(other.id, forTimeline(other.label), s.folder || undefined));
+      /* the others as their files are now (their pages save as they are edited); one refused keeps no other from going
+         out, and is what stays ticked, so exporting again makes no second copy of the rest */
+      const refused: { id: string; text: string }[] = [];
+      for (const other of otherTimelines) {
+        try {
+          queued.push(...await startExports(other.id, forTimeline(other.label), s.folder || undefined));
+        } catch (e) {
+          refused.push({ id: other.id, text: t('plugin.cut.exportCenter.timelineRefused').replace(/\{(name|error)\}/g, (_, key: string) => (key === 'name' ? other.label : whyNot(e))) });
+        }
+      }
       props.onQueued?.(queued);
       /* the ticked covers, as pictures beside the video */
       if (dest === 'video' && scope !== 'timeline' && thisTimeline && props.covers && coversTicked.length) {
         void coversApi.draw(props.covers.projectId, [...coversTicked], 'jpg', { folder: folder || undefined, reveal: false }).catch(() => {});
+      }
+      if (refused.length) {
+        setPicked(new Set(refused.map((r) => r.id)));
+        setResult({ ok: false, text: refused.map((r) => r.text).join('\n') });
+        return;
       }
       onClose();
     } catch (e) {
@@ -867,7 +899,7 @@ export function ExportCenter(props: ExportCenterProps) {
         props.refreshPreview?.();
         setResult({ ok: false, text: t('plugin.cut.exportCenter.previewRefreshing') });
       } else {
-        setResult({ ok: false, text: e instanceof TypeError ? t('plugin.cut.exportCenter.engineDown') : (e instanceof Error ? e.message : String(e)) });
+        setResult({ ok: false, text: whyNot(e) });
       }
     } finally {
       setWorking(null);
@@ -1043,16 +1075,17 @@ export function ExportCenter(props: ExportCenterProps) {
       so the choice is not shown (River, 2026-12-07: no Fit when there is nothing to choose) */
   const frameFields = (value: FrameChoice, fill: FilmFrameFill, onFrame: (f: FrameChoice) => void, onFill: (f: FilmFrameFill) => void) => {
     const f = resolveFrame(value);
-    const same = f === 'native' || Math.abs(filmFrameRatio(f, stage) - stage.w / Math.max(1, stage.h)) < 0.01;
+    const same = sameFrame(stage, f);
     const frameField = (
       <Field key="frame" label={x('frame')}>
-        <FrameTiles value={value} current={props.frame} stage={stage} language={language} onChange={onFrame} t={t} />
+        <FrameTiles value={value} current={props.frame} stage={stage} language={language} video={dest === 'video'} onChange={onFrame} t={t} />
       </Field>
     );
     if (same) return [frameField];
     return [
       frameField,
-      <Field key="fill" label={x('fill')}>
+      <Field key="fill" label={x('fill')} note={dest === 'video' && f === PHONE_FRAME && fill === 'contain'
+        && !EXPORT_ALPHA_CODECS.includes(videoCodec) ? x('phoneFit') : undefined}>
         <Segmented
           label={x('fill')}
           value={fill}
@@ -1143,7 +1176,8 @@ export function ExportCenter(props: ExportCenterProps) {
         </Field>
       </Section>,
       <Section key="picture" title={x('sectionPicture')}>
-        {frameFields(v.frame, v.fill, (f) => patch('video', { frame: f }), (fill) => patch('video', { fill }))}
+        {frameFields(v.frame, v.fill, (f) => patch('video', f === PHONE_FRAME ? { frame: f, fill: 'contain' } : { frame: f }),
+          (fill) => patch('video', { fill }))}
         <Field label={x('resolution')}>
           <Popup
             label={x('resolution')}
@@ -1224,6 +1258,13 @@ export function ExportCenter(props: ExportCenterProps) {
           onPick={(fps) => patch('video', { fps: fps === projectFps ? 'source' : fps })} />
       </Field>,
     );
+    if (hlgAvailable) advanced.push(
+      <Field key="hdr" label="HDR">
+        <Segmented<'sdr' | 'hlg'> label="HDR" value={hlg ? 'hlg' : 'sdr'}
+          options={[{ value: 'sdr', label: 'SDR · BT.709' }, { value: 'hlg', label: 'HLG · BT.2020 · 10-bit' }]}
+          onChange={value => setHlg(value === 'hlg')} />
+      </Field>,
+    );
     if (qualityShown && targetable) {
       advanced.push(
         <Field key="rate" label={x('rateControl')}>
@@ -1276,11 +1317,18 @@ export function ExportCenter(props: ExportCenterProps) {
               { value: 'none', label: x('noSidecar') },
               { value: 'srt', label: 'SRT' },
               { value: 'vtt', label: 'VTT' },
+              { value: 'txt', label: 'TXT' },
             ]}
             onChange={(sidecar) => patch('video', { sidecar })}
           />
         </Field>,
       );
+      if (v.sidecar === 'txt') {
+        advanced.push(
+          <Toggle key="sidecar-timecodes" label={x('includeTimecodes')} note="[00:00:01.250]"
+            checked={!!v.timecodes} onChange={(timecodes) => patch('video', { timecodes })} />,
+        );
+      }
       if (sidecar.showMerge) {
         advanced.push(
           <Toggle key="merge-sidecar" label={x('mergeSidecar')} note={x('mergeSidecarHint')}
@@ -1336,7 +1384,7 @@ export function ExportCenter(props: ExportCenterProps) {
   if (dest === 'alpha') {
     const a = s.alpha;
     const chosen = alphaBlock ? alphaBlock.clipId : WHOLE_FILM;
-    stageInfo = `${codecName(alphaCodec)} · ${alphaBlock ? `${a.scale}×` : edgeName(a.shortEdge)} · ${a.fps} fps`;
+    stageInfo = `${codecName(alphaCodec)} · ${alphaBlock ? `${a.scale}×` : edgeName(a.shortEdge)} · ${alphaFps} fps`;
     /* the whole film only (no page of its own to take out): the stage as a video's, the picture and the strip under it;
        with pages, each a card to pick from */
     if (!blocks.length) stagePicture = filmFrameBox(stage, 'native', 'contain');
@@ -1403,10 +1451,11 @@ export function ExportCenter(props: ExportCenterProps) {
     footnote = x('alphaHint');
     advanced.push(
       <Field key="fps" label={x('fps')}>
-        <FpsPopup label={x('fps')} value={a.fps} rates={FPS_CHOICES} own={{ fps: projectFps, note: x('fpsProject') }} onPick={(fps) => patch('alpha', { fps })} />
+        <FpsPopup label={x('fps')} value={alphaFps} rates={FPS_CHOICES} own={{ fps: projectFps, note: x('fpsProject') }}
+          onPick={(fps) => patch('alpha', { fps: fps === projectFps ? 'source' : fps })} />
       </Field>,
     );
-    summary.push(`${a.fps} fps`);
+    summary.push(`${alphaFps} fps`);
   }
 
   if (dest === 'nle') {
@@ -1421,7 +1470,7 @@ export function ExportCenter(props: ExportCenterProps) {
       { value: 'finalcut' as const, label: NLE_APPS.finalcut.name, icon: EDITOR_ICON.finalcut },
       { value: 'otio' as const, label: NLE_APPS.otio.name, icon: EDITOR_ICON.otio },
     ];
-    const nleFps = s.nle.fps === 'source' ? (nleSourceFps ?? 30) : s.nle.fps;
+    const nleFps = s.nle.fps === 'source' ? (nleSourceFps ?? projectFps) : s.nle.fps;
     stageInfo = `${stageRatioName(stage)} · ${stage.w} × ${stage.h} · ${nleFps} fps`;
     /* the editors as their own icons, the one picked lit; what that one gets said under them; the timelines after.
        Centred in the stage while it all fits; when it does not, the list of timelines gives up its room and scrolls
@@ -1533,8 +1582,8 @@ export function ExportCenter(props: ExportCenterProps) {
     advanced.push(
       <Field key="fps" label={x('fps')}>
         <FpsPopup label={x('fps')} value={nleFps} rates={NLE_FPS}
-          own={nleSourceFps ? { fps: nleSourceFps, note: x('fpsSource') } : null}
-          onPick={(fps) => patch('nle', { fps: fps === nleSourceFps ? 'source' : fps })} />
+          own={nleSourceFps ? { fps: nleSourceFps, note: x('fpsSource') } : { fps: projectFps, note: x('fpsProject') }}
+          onPick={(fps) => patch('nle', { fps: fps === (nleSourceFps ?? projectFps) ? 'source' : fps })} />
       </Field>,
       <Field key="sound" label={x('nleAudio')} note={<span data-export-nle-sound={nleSilent ? 'silent' : s.nle.audio}>{nleSoundNote}</span>}>
         <Segmented
@@ -1633,6 +1682,10 @@ export function ExportCenter(props: ExportCenterProps) {
             onChange={(format) => patch('subtitles', { format })}
           />
         </Field>
+        {s.subtitles.format === 'txt' ? (
+          <Toggle label={x('includeTimecodes')} note="[00:00:01.250]"
+            checked={!!s.subtitles.timecodes} onChange={(timecodes) => patch('subtitles', { timecodes })} />
+        ) : null}
         {subtitles.showMerge ? (
           <Toggle label={x('mergeSidecar')} note={x('mergeSidecarHint')}
             checked={mergeSubtitles} onChange={setMergeSubtitles} />
@@ -1727,12 +1780,23 @@ export function ExportCenter(props: ExportCenterProps) {
       label={x('timelines')}
       text={pickedLabels.length ? `${pickedLabels[0]}${pickedLabels.length > 1 ? ` +${pickedLabels.length - 1}` : ''}` : x('pickTimeline')}
     >
-      <div data-export-timelines="" className="flex flex-col p-1">
-        {props.timelines!.map((tl) => {
-          const here = tl.id === props.projectId;
-          const off = range && !here;
-          return timelineCheck(tl.id, tl.label, here ? thisTimeline : !off && picked.has(tl.id), off || (here && range), toggleIn(setPicked, tl.id));
-        })}
+      <div data-export-timelines="" className="flex min-h-0 flex-col p-1">
+        {range ? null : <>
+          <label data-export-timelines-all="" className="flex h-8 shrink-0 cursor-pointer items-center gap-2.5 rounded-[7px] px-2 text-[13px] text-[var(--text)] hover:bg-[var(--bg-hover)]">
+            <input type="checkbox" className="h-[15px] w-[15px] shrink-0 accent-[var(--accent)]" checked={pickedLabels.length === props.timelines!.length}
+              ref={(input) => { if (input) input.indeterminate = pickedLabels.length > 0 && pickedLabels.length < props.timelines!.length; }}
+              onChange={(e) => { setPicked(new Set(e.currentTarget.checked ? props.timelines!.map((tl) => tl.id) : [])); setResult(null); }} />
+            <span className="min-w-0 flex-1 truncate">{x('timelinesAll').replace('{n}', String(props.timelines!.length))}</span>
+          </label>
+          <div aria-hidden className="mx-2 my-1 h-px shrink-0 bg-[var(--border)]" />
+        </>}
+        <div className="min-h-0 overflow-y-auto overscroll-contain">
+          {props.timelines!.map((tl) => {
+            const here = tl.id === props.projectId;
+            const off = range && !here;
+            return timelineCheck(tl.id, tl.label, here ? thisTimeline : !off && picked.has(tl.id), off || (here && range), toggleIn(setPicked, tl.id));
+          })}
+        </div>
         {timelinesNote(range ? x('timelinesRange') : undefined)}
       </div>
     </TimelinesButton>
@@ -2017,7 +2081,7 @@ export function ExportCenter(props: ExportCenterProps) {
               {result ? (
                 <span className={`flex items-center justify-end gap-1.5 text-[12.5px] leading-[1.35] ${result.ok ? 'text-[var(--ok)]' : 'text-[var(--text)]'}`}>
                   {result.ok ? null : <AlertTriangle size={15} className="shrink-0 text-[var(--warn)]" />}
-                  <span className="min-w-0">{result.text}</span>
+                  <span className="min-w-0 whitespace-pre-line">{result.text}</span>
                 </span>
               ) : emptyReason ? (
                 <span data-export-reason="" className="block text-[12px] leading-[1.4] text-[var(--text-faint)]">{emptyReason}</span>
@@ -2316,23 +2380,31 @@ function AspectGlyph({ frame, stage, on = false, scale = 1 }: { frame: FilmFrame
  * The frame a delivery is cut to: the film's own shape and three common ones as tiles, the rest (and a ratio typed)
  * under "More". The 4th is 3:4 in Chinese (Xiaohongshu's) and 4:5 elsewhere (Instagram's).
  */
-function FrameTiles({ value, current, stage, language, onChange, t }: {
+function FrameTiles({ value, current, stage, language, video, onChange, t }: {
   value: FrameChoice;
   current: FilmFrameId;
   stage: { w: number; h: number };
   language: string;
+  video: boolean;
   onChange: (f: FrameChoice) => void;
   t: (k: string) => string;
 }) {
   const [open, setOpen] = React.useState(false);
   const resolved = value === 'current' ? current : value;
-  const own = stage.w / Math.max(1, stage.h);
-  const sameShape = (f: FilmFrameId) => f === 'native' || Math.abs(filmFrameRatio(f, stage) - own) < 0.01;
+  const sameShape = (f: FilmFrameId) => sameFrame(stage, f);
   const common: FilmFrameId[] = ['16:9', '9:16', language === 'zh-CN' ? '3:4' : '4:5', '1:1'];
   const tiles: FilmFrameId[] = (['native', ...common.filter((f) => !sameShape(f))] as FilmFrameId[]).slice(0, 4);
-  const lit = tiles.includes(resolved) ? resolved : sameShape(resolved) ? 'native' : null;
+  const phone = video && resolved === PHONE_FRAME;
+  const lit = tiles.includes(resolved) ? resolved : !phone && sameShape(resolved) ? 'native' : null;
   const name = (f: FilmFrameId) => (f === 'native' ? stageRatioName(stage) : f);
-  const pick = (f: FilmFrameId) => { setOpen(false); if (f !== resolved) onChange(f === current ? 'current' : f); };
+  const options = FILM_FRAME_IDS.flatMap<FilmFrameId>(f => video && f === '9:16' ? [f, PHONE_FRAME] : [f]);
+  if (!options.includes(resolved)) options.push(resolved);
+  const pick = (f: FilmFrameId) => {
+    setOpen(false);
+    // Picking the phone again restores Fit even if the last export was cropped.
+    if (video && f === PHONE_FRAME) onChange(f);
+    else if (f !== resolved) onChange(f === current ? 'current' : f);
+  };
   const tile = (on: boolean) => `flex h-[46px] w-full min-w-0 flex-col items-center justify-center gap-[5px] rounded-[8px] text-[11px] leading-3 tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent)_45%,transparent)] ${
     on ? 'bg-[color-mix(in_srgb,var(--accent)_16%,transparent)] text-[var(--text)] shadow-[inset_0_0_0_1px_var(--accent)]'
       : 'bg-[var(--bg-field)] text-[var(--text-muted)] shadow-[inset_0_0_0_0.5px_var(--border)] hover:bg-[var(--bg-pressed)] hover:text-[var(--text)] dark:bg-[rgba(255,255,255,0.07)] dark:shadow-[inset_0_0_0_0.5px_rgba(255,255,255,0.07)] dark:hover:bg-[rgba(255,255,255,0.11)]'
@@ -2348,16 +2420,18 @@ function FrameTiles({ value, current, stage, language, onChange, t }: {
       ))}
       <Popover open={open} onOpenChange={setOpen} placement="auto" align="end" clampToViewport block trigger={(
         <button type="button" aria-haspopup="listbox" aria-expanded={open} aria-pressed={lit === null}
+          aria-label={phone ? `${t('plugin.cut.viewer.ratioPhone')} · ${PHONE_FRAME}` : undefined}
           title={t('plugin.cut.exportCenter.frameMore')} className={tile(lit === null)}>
           {lit === null ? <AspectGlyph frame={resolved} stage={stage} on /> : <MoreHorizontal size={18} strokeWidth={1.6} aria-hidden className="h-[18px]" />}
-          <span className="max-w-full truncate px-0.5">{lit === null ? name(resolved) : t('plugin.cut.exportCenter.frameMore')}</span>
+          <span className="max-w-full truncate px-0.5">{phone ? `${(5.8).toLocaleString(language)}″` : lit === null ? name(resolved) : t('plugin.cut.exportCenter.frameMore')}</span>
         </button>
       )}>
         <div role="listbox" aria-label={t('plugin.cut.exportCenter.frame')} className="of-menu max-h-[min(440px,var(--popover-max-h))] overflow-y-auto" style={{ minWidth: 220 }}>
-          {[...FILM_FRAME_IDS, ...(FILM_FRAME_IDS.includes(resolved) ? [] : [resolved])].map((f) => (
+          {options.map((f) => (
             <button key={f} type="button" role="option" aria-selected={f === resolved} onClick={() => pick(f)} className="of-menu-item">
               <span className="of-menu-icon"><AspectGlyph frame={f} stage={stage} scale={0.76} /></span>
-              <span className="min-w-0 flex-1 truncate">{f === 'native' ? `${t('plugin.cut.exportCenter.frameNative')} · ${name(f)}` : f}</span>
+              <span className="min-w-0 flex-1 truncate">{f === 'native' ? `${t('plugin.cut.exportCenter.frameNative')} · ${name(f)}`
+                : video && f === PHONE_FRAME ? `${t('plugin.cut.viewer.ratioPhone')} · ${f}` : f}</span>
               {f === resolved ? <Check aria-hidden /> : null}
             </button>
           ))}
@@ -2409,7 +2483,7 @@ function TimelinesButton({ label, text, children }: { label: string; text: strin
         <ChevronsUpDown size={12} aria-hidden className="shrink-0 text-[var(--text-faint)]" />
       </button>
     )}>
-      <div className="of-menu w-[280px]">{children}</div>
+      <div className="of-menu flex max-h-[min(420px,var(--popover-max-h,420px))] w-[280px] flex-col">{children}</div>
     </Popover>
   );
 }

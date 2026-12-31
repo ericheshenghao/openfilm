@@ -34,7 +34,7 @@
  * app's chat offers the same list (apps/desktop).
  */
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { cp, mkdir, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -43,17 +43,17 @@ import { recycle } from '../studio/server/recycle-bin.mjs';
 import { pictureType } from '../studio/server/cover.mjs';
 import { parseRepoUrl } from '../studio/server/fetch-repo.mjs';
 import { libraryDefault, setSharedPref, sharedHome, sharedPref } from './locations.mjs';
-import { examplesOf, extendsOf, hooksOf, opensOf, placingOf, PLUGINS, programIn, pluginSkillDir, pluginStates, profileOf, showcaseOf, skillNames, tabOf } from './plugins.mjs';
+import { examplesOf, extendsOf, hooksOf, opensOf, placingOf, PLUGINS, programIn, pluginSkillDir, pluginStates, profileOf, showcaseOf, skillNames, tabOf, tookPlaceOf } from './plugins.mjs';
 import { readBlocks } from './plugin-blocks.mjs';
 import { NAME, UID, VERSION, nameFrom } from './plugin-rules.mjs';
 import { assertInstallable } from './plugin-check.mjs';
 import { parseSkillFile } from './skill-file.mjs';
 import { actionsOf } from './actions.mjs';
-import { forWhere } from './system-prompt.mjs';
+import { forWhere, whereNow } from './system-prompt.mjs';
 import { isPluginFolder, readManifest, readMcpServers } from './plugin-manifest.mjs';
 import { serviceOf } from './service-manifest.mjs';
 import { localOf } from './local-connector.mjs';
-import { userConfigOf } from './user-config.mjs';
+import { signInOf, userConfigOf } from './user-config.mjs';
 
 /** `text` without the runs at its ends of the characters `edge` takes, one pass each way (an end-anchored regex such as `-+$` scans every run again: quadratic on a long one) */
 const trimEnds = (/** @type {string} */ text, /** @type {(c: string) => boolean} */ edge) => {
@@ -344,7 +344,7 @@ export { parseSkillFile };
  *   scripts: string[], over?: SkillSource[], shown?: SkillShown, version?: string, page?: string, commands?: Record<string, string>, program?: string, element?: string,
  *   manifest?: import('./plugin-manifest.mjs').Manifest['from'], skills?: string[], license?: string, actions?: import('./actions.mjs').Action[],
  *   service?: import('./service-manifest.mjs').ServiceDecl, mcpServers?: Record<string, import('./plugin-manifest.mjs').McpServer>,
- *   local?: import('./local-connector.mjs').LocalDecl, userConfig?: Record<string, import('./user-config.mjs').Ask> } & SkillLook} Skill
+ *   local?: import('./local-connector.mjs').LocalDecl, userConfig?: Record<string, import('./user-config.mjs').Ask>, signIn?: false | import('./user-config.mjs').SignIn } & SkillLook} Skill
  *   `uid`: whose it is and its name (SKILL_UID). `over`: the places that had the same skill (its uid), which this one
  *   takes the place of. `version`: its openfilm.json's, else its front matter's. `page`: its surface (SKILL_PAGE), when
  *   it has one. `commands`: the commands it brings (commandsIn), by name. `program`: its server code (programIn, `server.mjs`). `element`: the element it brings
@@ -367,7 +367,7 @@ export { parseSkillFile };
  *   plugin's server code answers (hooksOf)
  *   the files of a project a plugin writes (`permissions.files`: patterns as `opens` writes them, `**` + `/*.cube`), held
  *   to them where Studio writes for it (its page's: studio/server/plugin-pages.mjs); `spend`: it spends money through the
- *   services the person connected (`permissions.spend`), each time asked as an agent's spending is
+ *   services the person connected (`permissions.spend`), disclosed before the plugin is enabled
  *   where an app shows it and what it builds on (openfilm.json, each optional): `requires` the skills an agent reads
  *   before it (by name: ownSkills), `kind` a way of working or a look, `order` among its kind,
  *   `icon` a mark's name, `cover` a picture and `preview` a video in its folder, `repository` where its source is read,
@@ -555,6 +555,8 @@ function readPluginFolder(folder, source, manifest) {
   const mcpServers = readMcpServers(folder);
   const local = mcpServers && Object.values(mcpServers).some((s) => s.type === 'stdio') ? localOf(/** @type {any} */ (manifest.openfilm)?.local, folder) : undefined;
   const userConfig = mcpServers && Object.values(mcpServers).some((s) => s.type === 'http') ? userConfigOf(/** @type {any} */ (manifest.openfilm)?.userConfig) : undefined;
+  /* a remote one signed in to otherwise than its server says (as plugins.mjs reads OpenFilm's own) */
+  const signIn = mcpServers && !userConfig && Object.values(mcpServers).some((s) => s.type === 'http') ? signInOf(/** @type {any} */ (manifest.openfilm)?.signIn) : undefined;
   /* the service it brings, when what it declares is one */
   const declared = manifest.openfilm?.service === undefined ? null : serviceOf(manifest.openfilm.service);
   const uid = skillUid(source, name, origin);
@@ -566,6 +568,7 @@ function readPluginFolder(folder, source, manifest) {
     scripts: manifest.skills.length || commands ? scriptsIn(folder).filter((path) => path !== element) : [], ...extra, manifest: manifest.from, skills: manifest.skills, ...(manifest.license ? { license: manifest.license } : {}), ...(actions.length ? { actions } : {}),
     ...(existsSync(join(folder, SKILL_PAGE)) ? { page: SKILL_PAGE } : {}), ...(commands ? { commands } : {}), ...(program ? { program } : {}), ...(element ? { element } : {}),
     ...(declared && 'service' in declared ? { service: declared.service } : {}), ...(mcpServers ? { mcpServers } : {}), ...(local ? { local } : {}), ...(userConfig ? { userConfig } : {}),
+    ...(signIn !== undefined ? { signIn } : {}),
   };
 }
 
@@ -614,6 +617,8 @@ export function listSkills({ project = null, mine = mySkillsDir(), official = of
   for (const [dir, source] of places) {
     if (!dir) continue;
     for (const skill of skillsIn(dir, source)) {
+      /* one installed from the Community that OpenFilm brings itself now: its own is the one there is */
+      if (source === 'official' && tookPlaceOf(skill.uid)) continue;
       const first = byUid.get(skill.uid);
       if (first) first.over = [...(first.over ?? []), source];
       else byUid.set(skill.uid, skill);
@@ -1013,11 +1018,13 @@ export function givenCatalogue({ home, ...where } = {}) {
 /**
  * What `openfilm` alone prints after the system prompt (bin/openfilm.mjs): the skills given here, as every agent's
  * catalogue lists them (catalogueLines), and what one of them builds on that OpenFilm has not, said so the agent works
- * without it knowingly. Nothing of a plugin that is off.
+ * without it knowingly. Nothing of a plugin that is off, nor, outside the app, of one whose actions only the app's own
+ * agents have (`where` app).
  * @param {{ home?: string, project?: string | null, mine?: string, official?: string }} [where]
  */
 export function promptSkills(where = {}) {
-  const skills = givenCatalogue(where);
+  const apart = new Set(whereNow() === 'app' ? [] : pluginStates(where.home).filter((p) => p.actions?.length && p.actions.every((a) => a.where === 'app')).flatMap((p) => p.skills.map((name) => `openfilm/${name}`)));
+  const skills = givenCatalogue(where).filter((s) => !apart.has(s.name));
   const { missing } = ownSkills(where.home);
   const lines = skills.length ? [CATALOGUE_HEAD, ...catalogueLines(skills)] : ['Skills: none, no OpenFilm plugin is on.'];
   if (missing.size) lines.push(`- Not here, though required: ${[...missing].map(([name, by]) => `\`${name}\` (by ${by.join(', ')})`).join('; ')}.`);
@@ -1053,7 +1060,7 @@ export function skillCatalogue(given) {
 
 /**
  * The catalogue's skills, a line each, in the order given (catalogueOrder): every one given, in full, however many the
- * person turned on, as Pi and Claude Code list theirs. What is on is what they want used; what is off is not there.
+ * person turned on. What is on is what they want used; what is off is not there.
  * @param {readonly { name: string, after: readonly string[], description: string }[]} skills
  */
 export const catalogueLines = (skills) => skills.map((s) => catalogueLine(s));
@@ -1285,26 +1292,6 @@ export function folderSize(dir) {
     }
   };
   walk(dir);
-  return total;
-}
-
-/**
- * The same walk, read without holding the event loop. `doctor` runs inside Studio too (Settings → Developer's Copy
- * report and the diagnostics file): a library on a network drive or a cold disk would hold the whole app for seconds
- * if the folders were read synchronously. The synchronous `folderSize` stays for the CLI's skill preview, which is
- * called synchronously by the desktop app and its tests.
- * @param {string} dir @returns {Promise<number>}
- */
-export async function folderSizeAsync(dir) {
-  let total = 0;
-  let entries = [];
-  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return 0; }
-  for (const e of entries) {
-    if (e.name === '.git') continue;
-    const p = join(dir, e.name);
-    if (e.isDirectory()) total += await folderSizeAsync(p);
-    else { try { total += (await stat(p)).size; } catch { /* gone */ } }
-  }
   return total;
 }
 

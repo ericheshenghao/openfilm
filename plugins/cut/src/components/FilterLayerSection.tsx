@@ -3,9 +3,9 @@
  * grades every layer under it, 0–100. Its strength is the grade's amount in the clip's `backdrop-filter` (lib/grade),
  * painted on the picture while dragged and written when let go.
  */
-import { useLanguage, useT } from 'openfilm/studio/react';
-import { gradeFilter, gradeOf } from '@openfilm/film/page';
-import { BUILT_IN, builtInItem, nameOf } from 'openfilm/studio';
+import { useLanguage, useLibraryIndex, useOwnFilter, useT } from 'openfilm/studio/react';
+import { filterNamed, gradeFilter, gradeOf } from '@openfilm/film/page';
+import { nameOf } from 'openfilm/studio';
 import { Section, SliderField } from './inspector-fields';
 
 const BACKDROP = /(^|;)\s*backdrop-filter\s*:\s*([^;]*)/i;
@@ -25,12 +25,14 @@ export function FilterLayerSection({ css, onPreview, onCommit }: {
 }) {
   const t = useT();
   const lang = useLanguage();
+  const index = useLibraryIndex();
   const graded = gradeOf(BACKDROP.exec(css)?.[2]?.trim());
-  const item = graded ? builtInItem(`${BUILT_IN}/${graded.id}`) : null;
-  const at = (n: number) => (item?.grade && graded ? withBackdrop(css, gradeFilter(graded.id, item.grade, n / 100)) : null);
+  /* one of the person's own is in no index: read from its file */
+  const own = useOwnFilter(graded?.id);
+  const item = graded ? filterNamed(graded.id, index?.items ?? []) ?? own : null;
+  const at = (n: number) => (item?.grade ? withBackdrop(css, gradeFilter(item.id, item.grade, n / 100)) : null);
   return (
-    <Section id="filter" title={item ? nameOf(item.name, lang) : t('plugin.cut.filterLayer.title')}>
-      <p className="text-[11px] leading-[1.5] text-[var(--text-muted)]">{t('plugin.cut.filterLayer.hint')}</p>
+    <Section id="filter-layer" title={item ? nameOf(item.name, lang) : t('plugin.cut.filterLayer.title')}>
       <SliderField
         label={t('plugin.cut.filterLayer.strength')}
         value={graded ? Math.round(graded.amount * 100) : undefined}

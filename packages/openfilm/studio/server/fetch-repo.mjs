@@ -20,6 +20,7 @@ import { fetchHostedProject, parseHosted } from './fetch-hosted.mjs';
 import { SKILL_FILE, holdsSkills } from '../../src/skills.mjs';
 import { FetchError } from './fetch-error.mjs';
 import { downloadFiles, listFiles, resolveCommit } from './fetch-github.mjs';
+import { dropAgentFiles, steersAgents } from './agent-files.mjs';
 import { errorText } from './http.mjs';
 
 export { FetchError };
@@ -48,11 +49,13 @@ const SEGMENT = /^[^\u0000-\u001f\u007f*?[\]\\]+$/;
  * module is loaded here, when it is needed, not with this one: it reaches the providers, whose local one reads
  * src/local-models.mjs as it loads, and that reads the library, which reads this through src/skills.mjs.
  * @param {{ owner: string, name: string }} film
+ * @param {string | null} folder @param {string | null} before
  */
-async function remixed(film) {
-  const { accountKey, ask } = await import('./community-share.mjs');
+async function remixed(film, folder, before) {
+  const { accountKey, ask, remixOrigin } = await import('./community-share.mjs');
   const key = await accountKey().catch(() => null);
-  if (!key) return;
+  if (!key || key !== before) return;
+  if (folder) await remixOrigin(key, folder, `example:${film.owner}/${film.name}`).catch(() => {});
   await ask('PUT', `/v1/community/remixes?id=${encodeURIComponent(`example:${film.owner}/${film.name}`)}`, { key, timeoutMs: 15_000 }).catch(() => {});
 }
 
@@ -207,7 +210,7 @@ async function folderSize(dir) {
  * How a fetch is going: `phase` ('lookup': asking the host about the repository, 'download', 'checkout': writing the
  * files, 'copy': putting them in the library); `bytes` downloaded so far, of `total` when that is known (GitHub's API
  * says it; git does not), and the `percent` done: of the bytes, or git's own when only it knows.
- * @typedef {{ phase: 'lookup' | 'download' | 'checkout' | 'copy', percent: number | null, bytes: number, total: number | null }} FetchProgress
+ * @typedef {{ phase: 'lookup' | 'download' | 'checkout' | 'verify' | 'copy', percent: number | null, bytes: number, total: number | null }} FetchProgress
  */
 
 /**
@@ -240,7 +243,7 @@ export async function cloneInto({ cloneUrl, ref, folder, dir, signal, onLine }) 
 
 /**
  * Fetch a film into `library`: the repository or folder `source` points at, as a folder of its own named after it
- * ("one-prompt", "one-prompt 2", …), without `.git`. Resolves to that folder. A folder that is missing, or has no
+ * ("one-prompt", "one-prompt 2", …), without `.git` and without what steers an agent (agent-files.mjs). Resolves to that folder. A folder that is missing, or has no
  * film.html, leaves nothing behind. GitHub's public repositories come over https (fetch-github.mjs); the others, and
  * any GitHub's API cannot list, through git. `skill`: what is fetched is a skill, or a folder of skills (a SKILL.md
  * in place of film.html: src/skills.mjs).
@@ -297,7 +300,8 @@ export async function fetchProject(source, { library, onProgress = () => {}, sig
   /** Over https: the list of files and their sizes first, so nothing is downloaded for a folder that is not a project. */
   const overHttp = async (/** @type {{ owner: string, repo: string }} */ at) => {
     const { commit, folder } = await resolveCommit(at, source.tree, source.blob, { signal: control.signal, hosts });
-    const files = await listFiles(at, commit, folder, { signal: control.signal, hosts });
+    /* a film brings nothing that tells an agent what to do or run (agent-files.mjs); a skill is such a thing, and asked for */
+    const files = (await listFiles(at, commit, folder, { signal: control.signal, hosts })).filter((file) => skill || !steersAgents(file.path));
     /* a skill (a SKILL.md, anywhere in it) or a plugin (its manifest: plugin.json, or a Claude Code or Codex one) */
     const manifest = (/** @type {string} */ path) => /(^|\/)(?:\.(?:claude|codex)-plugin\/)?plugin\.json$/.test(path);
     const fits = skill ? files.some((file) => file.path === SKILL_FILE || file.path.endsWith(`/${SKILL_FILE}`) || manifest(file.path)) : files.some((file) => marks.includes(file.path));
@@ -352,6 +356,7 @@ export async function fetchProject(source, { library, onProgress = () => {}, sig
     if (skill ? !holdsSkills(from) : !marks.some((mark) => existsSync(join(from, mark)))) throw notThere(folder);
     /* the copy is the person's own: no history of where it came from, no remote */
     await rm(join(from, '.git'), { recursive: true, force: true });
+    if (!skill) await dropAgentFiles(from);
     return { from, folder };
   };
 
@@ -388,19 +393,19 @@ function freeName(/** @type {string} */ root, /** @type {string} */ name) {
 /**
  * The fetches running in Studio, each a job the editor asks after (`get`) until it is done or failed. A finished job
  * is kept a while, then forgotten. `open` makes the fetched folder a project.
- * @param {{ library: () => string, open: (folder: string) => Promise<{ id: string }>, maxBytes?: number, timeoutMs?: number }} options
+ * @param {{ library: () => string, open: (folder: string) => Promise<{ id: string }>, preview?: (folder: string, check: (base: string) => Promise<void>) => Promise<void>, maxBytes?: number, timeoutMs?: number }} options
  */
-export function createFetches({ library, open, maxBytes, timeoutMs }) {
+export function createFetches({ library, open, preview, maxBytes, timeoutMs }) {
   /**
    * @typedef {{ id: string, url: string, label: string, state: 'running' | 'done' | 'failed', phase: FetchProgress['phase'],
-   *   percent: number | null, bytes: number, total: number | null, error?: string, code?: string, project?: { id: string } }} FetchJob
+   *   percent: number | null, bytes: number, total: number | null, error?: string, code?: string, videoOnly?: boolean, project?: { id: string } }} FetchJob
    */
   /** @type {Map<string, { job: FetchJob, control: AbortController }>} */
   const jobs = new Map();
   const KEEP_MS = 10 * 60 * 1000;
   return {
     /** Start fetching `url` (refused at once when it is not an address Studio fetches). */
-    start(/** @type {unknown} */ url) {
+    start(/** @type {unknown} */ url, videoOnly = false) {
       /* a film shared in the Community from OpenFilm is in no repository: OpenFilm's service has its files (fetch-hosted.mjs) */
       const hosted = parseHosted(url);
       const source = hosted ? null : parseRepoUrl(url);
@@ -408,18 +413,22 @@ export function createFetches({ library, open, maxBytes, timeoutMs }) {
       const control = new AbortController();
       const label = hosted ? `${hosted.owner} / ${hosted.name}` : source ? [source.web.replace(/^https:\/\/[^/]+\//, ''), ...(source.tree ?? []).slice(1)].join(' / ') : '';
       /** @type {FetchJob} */
-      const job = { id, url: String(url).trim(), label, state: 'running', phase: 'lookup', percent: null, bytes: 0, total: null };
+      const job = { id, url: String(url).trim(), label, ...(hosted && videoOnly ? { videoOnly } : {}), state: 'running', phase: 'lookup', percent: null, bytes: 0, total: null };
       jobs.set(id, { job, control });
+      const member = hosted ? import('./community-keepsakes.mjs').then(m => m.communityMember()).catch(() => null) : null;
       const fetched = hosted
-        ? fetchHostedProject(hosted, { library: library(), signal: control.signal, ...(maxBytes ? { maxBytes } : {}), onProgress: (p) => Object.assign(job, p) })
+        ? fetchHostedProject(hosted, { preview, videoOnly, library: library(), signal: control.signal, ...(maxBytes ? { maxBytes } : {}), onProgress: (p) => Object.assign(job, p) })
         : fetchProject(/** @type {RepoSource} */ (source), {
           library: library(), signal: control.signal, ...(maxBytes ? { maxBytes } : {}), ...(timeoutMs ? { timeoutMs } : {}),
           onProgress: (p) => Object.assign(job, p),
         });
       void fetched
-        .then(open)
-        .then((project) => { Object.assign(job, { state: 'done', project }); if (hosted) remixed(hosted).catch(() => {}); })
-        .catch((e) => Object.assign(job, { state: 'failed', error: errorText(e), code: e instanceof FetchError ? e.code : 'failed' }))
+        .then(async folder => {
+          const project = await open(folder);
+          Object.assign(job, { state: 'done', project });
+          if (hosted) remixed(hosted, videoOnly ? null : folder, await member).catch(() => {});
+        })
+        .catch((e) => Object.assign(job, { state: 'failed', error: errorText(e), code: e instanceof FetchError ? (hosted && ['network', 'access'].includes(e.code) ? `community-${e.code}` : e.code) : 'failed' }))
         .finally(() => setTimeout(() => jobs.delete(id), KEEP_MS).unref());
       return { ...job };
     },

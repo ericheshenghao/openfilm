@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cueNodes, cuePlain, readVtt, voiceTranscriptText, vttSeconds, vttTime, writeVtt } from './webvtt.mjs';
+import { cueLayout, cueNodes, cuePlain, readVtt, voiceTranscriptText, vttSeconds, vttTime, writeVtt } from './webvtt.mjs';
 
 test('decimal cue boundaries align with the frame at that time', () => {
   const { cues } = readVtt('WEBVTT\n\n00:00:03.280 --> 00:00:04.560\nOne cue.\n');
@@ -20,6 +20,23 @@ test('a WebVTT file read and written again is the same file, laid out one way', 
   assert.deepEqual([vttSeconds('1:01:02.500'), vttTime(62.5)], [3662.5, '00:01:02.500']);
 });
 
+test('editing a cue keeps the WebVTT header and its timestamp map', () => {
+  const header = 'WEBVTT - Captions\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\nLanguage: en';
+  const file = header + '\n\n00:00:01.000 --> 00:00:02.000\nHello\n';
+  const vtt = readVtt(file.replaceAll('\n', '\r\n'));
+  vtt.cues[0].text = 'Hi';
+  assert.equal(writeVtt(vtt), file.replace('Hello', 'Hi'));
+});
+
+test('a cue written straight after the header, or in a file without one, is read', () => {
+  const cues = '00:01.000 --> 00:02.000\nFirst\n\n00:03.000 --> 00:04.000\nSecond\n';
+  for (const [file, header] of [[`WEBVTT\n${cues}`, 'WEBVTT'], [`WEBVTT\nLanguage: en\n${cues}`, 'WEBVTT\nLanguage: en'], [cues, 'WEBVTT']]) {
+    const vtt = readVtt(file);
+    assert.deepEqual([vtt.header, vtt.cues.map((c) => c.text)], [header, ['First', 'Second']], file);
+    assert.deepEqual(readVtt(writeVtt(vtt)), vtt);
+  }
+});
+
 test('a voice-over\'s transcript is said without the voice generator\'s controls', () => {
   const body = 'WEBVTT\n\n00:00.000 --> 00:01.000\nHi &lt;break time="0.5s" /&gt; there\n';
   assert.equal(cuePlain(readVtt(voiceTranscriptText('assets/audio/vo/a.wav.vtt', body)).cues[0].text).replace(/\s+/g, ' '), 'Hi there');
@@ -36,4 +53,40 @@ test('cue text leaves out-of-range numeric entities and Object.prototype names l
   assert.equal(nodes[0].type, 'tag');
   assert.equal(nodes[0].annotation, '&constructor;');
   assert.deepEqual(nodes[0].children, [{ type: 'text', text: '&#x110000;', t: null }]);
+});
+
+test('a cue sits at its position, no wider than fits about it, as WebVTT lays it out', () => {
+  const box = (settings) => { const { left, width } = cueLayout(settings); return [left, width]; };
+  assert.deepEqual(box(''), [0, 100]);
+  assert.deepEqual(box('position:20%'), [0, 40]);
+  assert.deepEqual(box('line:10% position:80%'), [60, 40]);
+  assert.deepEqual(box('position:80% size:70%'), [60, 40], 'a size too wide for its position');
+  assert.deepEqual(box('position:20% size:30%'), [5, 30], 'a size that fits');
+  assert.deepEqual(box('position:25% align:start'), [25, 75]);
+  assert.deepEqual(box('position:75% align:end'), [0, 75]);
+  assert.deepEqual(box('position:20%,line-left'), [20, 80]);
+  assert.deepEqual(box('position:70%,line-right size:50%'), [20, 50]);
+  /* no position of WebVTT's: as without one */
+  for (const position of ['120%', '-5%', '20', '10%,start']) assert.deepEqual(box(`position:${position} size:80% align:start`), [0, 80], position);
+});
+
+test('a cue leaves its region for a line, a size or a direction of its own, not for the default ones', () => {
+  const mode = (settings) => cueLayout(settings, new Set(['low'])).mode;
+  for (const settings of ['', 'size:100%', 'line:auto', 'line:auto size:100% position:30% align:start']) {
+    assert.equal(mode(`region:low ${settings}`), 'region', settings);
+  }
+  assert.equal(mode('region:low size:80%'), 'auto');
+  assert.equal(mode('region:low line:10%'), 'placed');
+  assert.notEqual(mode('region:low vertical:rl'), 'region');
+  assert.equal(mode('region:other size:100%'), 'auto', 'a region the file does not have');
+});
+
+test('ignore an invalid position as a whole without collapsing the cue or erasing a valid position', () => {
+  const layout = (settings) => cueLayout(readVtt(`WEBVTT\n\n00:00.000 --> 00:01.000 ${settings}\nHello\n`).cues[0].settings);
+  for (const bad of ['%', '1e1%', '0x10%', '+5%', '.5%', '5.%', '20%,center,foo', '20%,', '20%,line-left,', '101%']) {
+    assert.deepEqual(layout(`position:${bad}`), layout(''), bad);
+    assert.deepEqual(layout(`position:20%,line-left position:${bad}`), layout('position:20%,line-left'), bad);
+  }
+  assert.deepEqual(layout('position:20% position:002.50%,line-right'), { mode: 'auto', left: 0, width: 2.5, align: 'center' });
+  assert.deepEqual(layout('position:0%'), { mode: 'auto', left: 0, width: 0, align: 'center' });
 });

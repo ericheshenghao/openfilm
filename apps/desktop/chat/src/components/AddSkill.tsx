@@ -7,7 +7,9 @@
  */
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, ArrowRight, BookOpenText, Check, ChevronRight, FolderPlus, Loader2, X } from 'lucide-react';
+import { TOOL_ICONS } from 'openfilm/studio-ui/components/tool-kind-icons.ts';
+import { AlertTriangle, ArrowRight, Check, ChevronRight, FolderPlus, Loader2, X } from 'lucide-react';
+import { formatSkillSize } from 'openfilm/studio-ui/lib/byte-sizes.ts';
 import { keepFocus } from './Popover';
 import { useT } from '@/i18n';
 import { chatLayer } from '@/lib/chat-layer';
@@ -28,9 +30,6 @@ const dragsFiles = (e: React.DragEvent) => e.dataTransfer.types.includes('Files'
 /** A skill named in a message, as its pill. */
 /** `title`: as people see it, when the picker knows it before the chat's list does (a skill just installed) */
 export interface PickedSkill { name: string; description: string; title?: string }
-
-/** a size as people read it */
-const sizeOf = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 export function AddSkillDialog({ onClose, onAdded, onPick, onMake }: {
   onClose: () => void; onAdded: () => Promise<void>;
@@ -105,7 +104,7 @@ export function AddSkillDialog({ onClose, onAdded, onPick, onMake }: {
   const replaces = (fetched?.skills ?? []).filter((s) => s.replaces).map((s) => s.name);
   const item = (s: { name: string; description: string }, facts?: string, editable = false) => (
     <div key={s.name} className="flex items-start gap-3 rounded-[10px] bg-[var(--bg-field)] px-3 py-2.5">
-      <span className="mt-[1px] flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-[8px] bg-[var(--bg-raised)] text-[var(--text-muted)]">{covers[s.name] ? <img src={covers[s.name]} alt="" className="h-full w-full object-cover" /> : <BookOpenText size={15} strokeWidth={1.75} />}</span>
+      <span className="mt-[1px] flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-[8px] bg-[var(--bg-raised)] text-[var(--text-muted)]">{covers[s.name] ? <img src={covers[s.name]} alt="" className="h-full w-full object-cover" /> : <TOOL_ICONS.skill size={15} strokeWidth={1.75} />}</span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-medium text-[var(--text)]">{s.name}</span>
         {s.description ? <span className="mt-0.5 line-clamp-2 block text-[12px] leading-[17px] text-[var(--text-muted)]">{s.description}</span> : null}
@@ -136,7 +135,7 @@ export function AddSkillDialog({ onClose, onAdded, onPick, onMake }: {
     body = (
       <>
         <div className="flex max-h-[260px] flex-col gap-2 overflow-y-auto">
-          {fetched.skills.map((s) => item(s, [sizeOf(s.size), s.scripts.length ? t('skills.scriptsCount').replace('{n}', String(s.scripts.length)) : null].filter(Boolean).join(' · '), true))}
+          {fetched.skills.map((s) => item(s, [formatSkillSize(s.size), s.scripts.length ? t('skills.scriptsCount').replace('{n}', String(s.scripts.length)) : null].filter(Boolean).join(' · '), true))}
         </div>
         <p className="mt-2 text-[11.5px] text-[var(--text-faint)]">{t('skills.coverHint')}</p>
         {error ? <p role="alert" className="mt-2 text-[12px] text-[var(--warn)]">{error}</p> : null}
@@ -185,7 +184,7 @@ export function AddSkillDialog({ onClose, onAdded, onPick, onMake }: {
             <div className={`${LABEL} mt-5`}>{t('skills.makeTitle')}</div>
             <button type="button" onMouseDown={keepFocus} onClick={() => { onMake(); onClose(); }} disabled={busy}
               className="flex w-full items-center gap-3 rounded-[10px] border border-[var(--border)] px-3 py-2.5 text-left transition hover:bg-[var(--bg-hover)] disabled:opacity-50">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--bg-field)] text-[var(--text-muted)]"><BookOpenText size={15} strokeWidth={1.75} /></span>
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] bg-[var(--bg-field)] text-[var(--text-muted)]"><TOOL_ICONS.skill size={15} strokeWidth={1.75} /></span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[13px] text-[var(--text)]">{t('skills.make')}</span>
                 <span className="block text-[11.5px] leading-[16px] text-[var(--text-muted)]">{t('skills.makeHint')}</span>

@@ -1,12 +1,17 @@
 // @ts-check
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BrowserMemoryError } from 'openfilm/kernel/browser-memory';
 import { FootageDecodeError } from './encoder-wait.mjs';
 import { FrameError, GraphicsStuck, PageFrameError } from './host.mjs';
 import { failureOf, keepRendering } from './render-retry.mjs';
 
 const CRASHED = new Error('the browser drawing the page closed (it crashed, or the system ended it)');
+/* as Playwright throws it */
+const NOT_LOADED = Object.assign(new Error('page.goto: Timeout 60000ms exceeded.\nCall log:\n  - navigating to "http://127.0.0.1:4000/film.html", waiting until "load"'), { name: 'TimeoutError' });
 const coded = (/** @type {string} */ message, /** @type {string} */ code) => Object.assign(new Error(message), { code });
 
 /**
@@ -20,7 +25,8 @@ async function drawn(steps, { browsers = 4, again = false, ...how } = {}) {
   const starts = [];
   /** @type {{ failure: string, memory: boolean, browsers: number, kept: number }[]} */
   const retries = [];
-  const result = await keepRendering(async (start, onKept, onBrowsers) => {
+  const result = await keepRendering(async ({ partsOf, ...start }, onKept, onBrowsers) => {
+    assert.equal(partsOf, process.pid);
     starts.push(start);
     onBrowsers(Math.min(browsers, start.startWith ?? Infinity));
     onKept(kept);
@@ -35,7 +41,7 @@ async function drawn(steps, { browsers = 4, again = false, ...how } = {}) {
 }
 
 test('what a render failed for: what another try can mend, and what it cannot', () => {
-  for (const error of [CRASHED, new Error('frame(1.2) did not finish within 60 s'), new BrowserMemoryError(9000),
+  for (const error of [CRASHED, NOT_LOADED, new Error('page.goto: net::ERR_ABORTED; maybe frame was detached?'), new Error('frame(1.2) did not finish within 60 s'), new BrowserMemoryError(9000),
     new Error('browserType.launch: Target page, context or browser has been closed'), new Error('browserType.launch: spawn UNKNOWN'),
     coded("EBUSY: resource busy or locked, unlink 'drawing-0-30.mp4'", 'EBUSY'), coded('spawn UNKNOWN', 'UNKNOWN'),
     /* graphics that stopped answering (#705): new browsers, another way where there is one */
@@ -48,6 +54,8 @@ test('what a render failed for: what another try can mend, and what it cannot', 
   assert.equal(failureOf(coded('ffmpeg ran out of memory with 4 browsers rendering at once', 'ENCODER_OOM')), 'memory');
   /* a graphics chip's own memory and its sessions are no shortage of the computer's */
   assert.equal(failureOf(new Error('ffmpeg: OpenEncodeSessionEx failed: out of memory (10)')), 'encoder');
+  /* nor is a filter ffmpeg would not set up, as 0.6.1 had of a long volume line with 19 GB free */
+  assert.equal(failureOf(new Error('ffmpeg: [Parsed_aeval_32 @ 000001ac] Failed to configure output pad on Parsed_aeval_32\r\n[fc#0 @ 000001ac] Error reinitializing filters!\r\n[fc#0 @ 000001ac] Task finished with error code: -12 (Cannot allocate memory)')), 'encoder');
   assert.equal(failureOf(coded('ffmpeg: encoder stopped responding for 60 s', 'ENCODER_STALLED')), 'encoder');
   assert.equal(failureOf(coded('write ENOSPC', 'ENOSPC')), 'disk');
   assert.equal(failureOf(new Error('ffmpeg: av_interleaved_write_frame(): No space left on device')), 'disk');
@@ -73,6 +81,44 @@ test('a render goes on from what it finished, from the second crash with half th
   assert.deepEqual(retries[0], { failure: 'passing', memory: false, browsers: 5, kept: 60 });
   assert.equal(retries.at(-1)?.kept, 720);
   assert.equal(waited, 0, 'it got further: nothing to wait for');
+});
+
+test('a page that did not load in time is loaded again, even before anything is kept (#899)', async () => {
+  const { result, retries } = await drawn([[0, NOT_LOADED]]);
+  assert.equal(result, 'movie');
+  assert.deepEqual(retries.map(({ failure, kept }) => ({ failure, kept })), [{ failure: 'passing', kept: 0 }]);
+  /* one that never loads is given up */
+  assert.equal((await drawn([[0, NOT_LOADED]], { again: true })).result, NOT_LOADED);
+});
+
+test('a render drawn in a folder of its own goes on from it, and takes it away in the end (#899)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-apart-'));
+  try {
+    for (const drawnToItsEnd of [true, false]) {
+      const own = join(dir, `.parts-${process.pid}-ab`);
+      /** @type {(string | undefined)[]} */
+      const given = [];
+      const result = await keepRendering(async ({ partsIn }, onKept) => {
+        given.push(partsIn);
+        mkdirSync(own, { recursive: true });
+        onKept(partsIn ? 300 : 0, own);
+        if (!partsIn) onKept(300, own);
+        /* an error not known: tried again only because something was finished */
+        if (given.length < 3 || !drawnToItsEnd) throw new Error('something else');
+        return 'movie';
+      }, { wait: async () => {} }).catch((error) => error);
+      assert.deepEqual(given, [undefined, own, own]);
+      assert.equal(existsSync(own), false);
+      if (drawnToItsEnd) assert.equal(result, 'movie');
+      else assert.equal(result.kept, 0, 'nothing is left for a later render');
+    }
+    /* the folder it shares with later renders stays */
+    const shared = join(dir, '.chunks-ab');
+    mkdirSync(shared);
+    const stopped = await keepRendering(async (_, onKept) => { onKept(300, shared); throw new PageFrameError('frame(9) threw: x'); }).catch((error) => error);
+    assert.equal(stopped.kept, 300);
+    assert.ok(existsSync(shared));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a render that gets no further is given up, with what is kept', async () => {
@@ -102,6 +148,15 @@ test('what another try cannot mend is told at once', async () => {
     assert.equal((await drawn([[60, error]])).result, 'movie', `${error.message}: once it worked, it is tried again`);
     assert.equal((await drawn([[60, error], [0, error]], { again: true })).starts.length, 3);
   }
+});
+
+test('a program that says it has no memory while there is a lot of it met another limit: its own error is told, and soon', async () => {
+  const refused = new Error('ffmpeg: Cannot allocate memory');
+  const { result, starts } = await drawn([[60, refused], [0, refused]], { again: true, plenty: () => true });
+  assert.equal(result, refused);
+  assert.equal(result.code, undefined, 'not said to be short of memory');
+  assert.equal(starts.length, 3);
+  assert.equal(result.kept, 60);
 });
 
 test('short memory is waited for, then tried in all the same', async () => {

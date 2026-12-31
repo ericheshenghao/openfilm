@@ -3,6 +3,7 @@ No compiler, CUDA redistributables or FFmpeg DLLs are shipped in the app.
 """
 import argparse
 import ctypes as ct
+import hashlib
 import json
 import os
 import pathlib
@@ -45,7 +46,8 @@ def compile_ptx(sdk):
         library = sdk / 'nvidia/cuda_nvrtc/lib/libnvrtc.so.12'
     api = ct.CDLL(str(library))
     program = ct.c_void_p()
-    if api.nvrtcCreateProgram(ct.byref(program), (SRC / 'grade.cu').read_bytes(), b'grade.cu', 0, None, None):
+    source = b'\n'.join((SRC / name).read_bytes() for name in ('grade.cu', 'composite.cu'))
+    if api.nvrtcCreateProgram(ct.byref(program), source, b'grade.cu', 0, None, None):
         raise RuntimeError('nvrtcCreateProgram failed')
     try:
         options = (ct.c_char_p * 2)(b'--gpu-architecture=compute_60', b'--std=c++14')
@@ -64,6 +66,13 @@ def compile_ptx(sdk):
         return ptx.value.decode('ascii')
     finally:
         api.nvrtcDestroyProgram(ct.byref(program))
+
+
+def record():
+    # What the program in the repository was built from (grade-source.test.mjs).
+    files = sorted(path for path in SRC.iterdir() if path.suffix in ('.cpp', '.h', '.cu', '.exe'))
+    said = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    (SRC / 'built.json').write_bytes((json.dumps(said, indent=2) + '\n').encode('ascii'))
 
 
 def build():
@@ -94,9 +103,11 @@ def build():
         subprocess.run([str(compiler), 'cc', '-target', 'x86_64-windows-gnu', '-std=c++17',
                         '-O2', '-s', '-fno-exceptions', '-fno-rtti', '-DNDEBUG', '-municode',
                         '-I', str(includes / 'include'), '-I', work, str(SRC / 'windows.cpp'),
-                        '-o', str(exe)], check=True)
+                        '-lole32', '-lwindowscodecs', '-o', str(exe)], check=True)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_bytes(exe.read_bytes())
+    if args.output.resolve() == SRC / 'openfilm-grade.exe':
+        record()
 
 
 if __name__ == '__main__':

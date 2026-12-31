@@ -7,6 +7,7 @@
 import React from 'react';
 import { studioHost } from './host.ts';
 import { currentLanguage, lookup, useLanguage, type Language } from '../i18n/index.ts';
+import { keepsakeScope, observeSignIn } from './keepsakes.ts';
 import { accountOf } from './account.ts';
 
 export type ProviderVerb = 'voice' | 'tts' | 'sts' | 'sfx' | 'music' | 'asr' | 'cutout' | 'image-search' | 'video-search' | 'image' | 'video' | 'translate' | 'web-search' | 'web-fetch';
@@ -16,8 +17,11 @@ export interface OwnProvider {
   id: string;
   name: string;
   verbs: ProviderVerb[];
-  /** the models it can make each kind of media with, its default first, each with the name people know it by */
-  models: Partial<Record<ProviderVerb, { id: string; name: string; spec?: import('./make').ModelSpec }[]>>;
+  /** OpenFilm's first model list is still missing, independently of sign-in. */
+  modelsStatus?: 'loading' | 'unavailable';
+  /** the models it can make each kind of media with, its default first, each with the name people know it by; `legacy`: a
+      newer one took its place, so no menu lists it */
+  models: Partial<Record<ProviderVerb, { id: string; name: string; spec?: import('./make').ModelSpec; legacy?: boolean }[]>>;
   /** the provider's page for making a key */
   keysUrl: string;
   /** the provider's own pricing page */
@@ -47,6 +51,8 @@ export interface OwnProvider {
   last4: string | null;
   /** connected by signing in on its website instead of pasting a key (OpenFilm) */
   signIn: boolean;
+  /** Opaque local identity used to invalidate the isolated view after a switch. */
+  accountId?: string;
   /** signed in: the account's email */
   account: string | null;
   /** signed in to OpenFilm: the account's name and picture as its website shows them (studio/server/account-profile.mjs) */
@@ -100,6 +106,11 @@ export interface ProvidersState {
   translateWith?: { agent: string; options: Record<string, string | number | boolean> } | null;
   /** translating turned off (None): nothing translates subtitles, posts or comments */
   translateOff?: boolean;
+  /** what hears a person speak instead of typing: a model on this computer, or null, OpenFilm's (`voiceService`: its name, and whether it is free now) */
+  voiceInput?: string | null;
+  voiceService?: { name: string; free: boolean };
+  /** the models on this computer that can, installed and on */
+  voiceModels?: { id: string; name: string }[];
 }
 
 /**
@@ -230,10 +241,21 @@ let poll: number | undefined;
 let channel: BroadcastChannel | undefined;
 let stopAgents: (() => void) | undefined;
 const subscribers = new Set<() => void>();
+const localReaders = new Set<() => void>();
 const current = () => snapshot;
 const announce = () => channel?.postMessage('changed');
 const refresh = () => { void readProviders().catch(() => {}); };
-const invalidate = () => { revision++; refresh(); };
+const invalidate = () => {
+  const started = ++revision;
+  const previous = snapshot;
+  // A switch in another window must not wait on unrelated services or overwrite a newer identity.
+  if (!previous) for (const read of localReaders) read();
+  const local = previous && readLocalAccount().then(next => {
+    if (revision === started && snapshot === previous) publish(withAccount(previous, next));
+  }, () => {});
+  refresh();
+  return local;
+};
 const refreshVisible = () => { if (document.visibilityState === 'visible') refreshNow(); };
 /* back in the window (from the browser a sign-in opened): read again, and a sign-in waiting asked of at once */
 const refreshNow = () => { refresh(); if (snapshot?.signingIn?.provider) void checkSignIn(); };
@@ -247,6 +269,31 @@ function followSignIn() {
   }
 }
 
+/* Settings and all open nodes share one retry. A successful /api/providers read can still
+   be missing OpenFilm's catalog. Back off while offline and stop once the list arrives. */
+let modelsTimer: number | undefined;
+let retryDelay = 5000;
+function followModels() {
+  const own = snapshot?.providers.find((p) => p.id === 'openfilm');
+  const loading = own?.modelsStatus === 'loading';
+  if (!subscribers.size || !own?.modelsStatus || (!loading && !own.source)) {
+    window.clearTimeout(modelsTimer);
+    modelsTimer = undefined;
+    retryDelay = 5000;
+    return;
+  }
+  if (modelsTimer !== undefined) {
+    if (!loading) return;
+    window.clearTimeout(modelsTimer);
+  }
+  modelsTimer = window.setTimeout(() => {
+    modelsTimer = undefined;
+    if (document.visibilityState === 'hidden') return;
+    if (!loading) retryDelay = Math.min(60_000, retryDelay * 2);
+    void readProviders().catch(followModels);
+  }, loading ? 1000 : retryDelay);
+}
+
 /* A sign-in waiting in the browser, asked of Studio's own account every second: what Studio keeps, no network. The
    moment it ended, the account signed in shows, and everything is read again under it. The whole state reaches
    OpenFilm's service and others, seconds that read as the app not noticing the browser said yes; it is still read
@@ -257,9 +304,10 @@ async function checkSignIn() {
   if (checkingSignIn) return;
   checkingSignIn = true;
   try {
-    const local = await call<LocalAccount>('/openfilm/account', { signal: AbortSignal.timeout(4000) });
+    const started = revision;
+    const local = await readLocalAccount();
     const was = snapshot;
-    if (!was?.signingIn?.provider) return;
+    if (started !== revision || !was?.signingIn?.provider) return;
     if (!local.account || !local.signingIn || local.signingIn.provider) {
       if (++signInChecks % 3 === 0) refresh();
       return;
@@ -279,8 +327,8 @@ function withAccount(state: ProvidersState, local: LocalAccount): ProvidersState
     signingIn: local.signingIn,
     providers: state.providers.map((p) => {
       if (p.id !== 'openfilm') return p;
-      const { profile: _profile, others: _others, connectionError: _error, ...rest } = p;
-      return { ...rest, ...local.account };
+      const { accountId: _accountId, profile: _profile, others: _others, connectionError: _error, ...rest } = p;
+      return { ...rest, last4: p.accountId && p.accountId === local.account.accountId ? p.last4 : null, ...local.account };
     }),
   };
 }
@@ -290,9 +338,10 @@ function withAccount(state: ProvidersState, local: LocalAccount): ProvidersState
  * (lib/community-profiles, as the window's `openfilm:account`): another account signed in, switched to or signed out.
  */
 let toldAccount: string | null | undefined;
-function tellAccount(own: Pick<OwnProvider, 'source' | 'account'> | undefined) {
-  if (!own || typeof window === 'undefined') return;
-  const account = accountOf(own);
+function tellAccount(own: Pick<OwnProvider, 'source' | 'account' | 'accountId' | 'connectionError'> | undefined) {
+  if (typeof window === 'undefined') return;
+  observeSignIn(own && leaving !== own.accountId ? own : null);
+  const account = keepsakeScope() ? accountOf(own) : null;
   if (account === toldAccount) return;
   toldAccount = account;
   window.dispatchEvent(new CustomEvent<string | null>('openfilm:account', { detail: account }));
@@ -305,14 +354,105 @@ function publish(next: ProvidersState) {
   PROVIDER_GROUPS = groupsOf(next.providers);
   tellAccount(next.providers.find((p) => p.id === 'openfilm'));
   followSignIn();
+  followModels();
   for (const notify of subscribers) notify();
   if (finished) announce();
 }
 
-function readProviders() {
+// The local write and the website's acknowledgement have different lifetimes. Keep only
+// an opaque pending id and a generic warning in this window, even if Settings closes.
+let signOutEpoch = 0;
+let leaving: string | null = null;
+let revokeUnconfirmed: false | 'pending' | 'manual' = false;
+let warningRevision = 0;
+function showRevokeWarning(value: typeof revokeUnconfirmed) {
+  warningRevision++;
+  revokeUnconfirmed = value;
+  notifySignOut();
+}
+async function checkPendingLogout(method: 'GET' | 'POST' | 'DELETE' = 'GET') {
+  const stamp = warningRevision;
+  try {
+    const { pending, manual } = await call<{ pending: boolean; manual?: boolean }>('/openfilm/pending-logout', {
+      method, signal: AbortSignal.timeout(12_000),
+    });
+    if (stamp !== warningRevision || revokeUnconfirmed === 'manual') return;
+    if (manual) {
+      if (method !== 'DELETE') showRevokeWarning('manual');
+      return;
+    }
+    if (pending !== Boolean(revokeUnconfirmed)) showRevokeWarning(pending ? 'pending' : false);
+  } catch { /* Leave the last confirmed state in place. */ }
+}
+function backOnline() {
+  void checkPendingLogout('POST');
+  invalidate();
+}
+
+const signOutListeners = new Set<() => void>();
+function watchSignOut(notify: () => void) {
+  signOutListeners.add(notify);
+  return () => { signOutListeners.delete(notify); };
+}
+function notifySignOut() {
+  for (const notify of signOutListeners) notify();
+}
+
+async function disconnectAccount(id: string) {
+  if (leaving) return false;
+  leaving = id;
+  if (keepsakeScope() === id) observeSignIn(null);
+  notifySignOut();
+  try {
+    const response = await fetch(`/api/providers/openfilm/accounts/${encodeURIComponent(id)}`, {
+      method: 'DELETE', cache: 'no-store', redirect: 'error', headers: { 'x-openfilm-sign-out': 'local-first' },
+    });
+    if (!response.ok) throw new Error();
+    const localFirst = response.headers.get('x-openfilm-sign-out') === 'local';
+    if (!localFirst) {
+      // A Studio from before local-first returns the full providers response.
+      const next = await response.json() as ProvidersState;
+      revision++;
+      publish(next);
+    } else {
+      // Headers arrive only after the credentials have been removed. Never publish
+      // an identity from the later cloud reply, which can outlive another sign-in.
+      void response.json().then(result => {
+        if (result?.revoked !== true) showRevokeWarning(result?.pending === true ? 'pending' : 'manual');
+      }, () => showRevokeWarning('manual'));
+    }
+    signOutEpoch++;
+    announce();
+    if (localFirst) {
+      // Use Studio's choice of the next account. If the local read fails, never
+      // show an identity we already know was removed.
+      await invalidate();
+      const account = snapshot?.providers.find(p => p.id === 'openfilm');
+      if (snapshot && account?.accountId === id) {
+        publish(withAccount(snapshot, { signingIn: snapshot.signingIn, account: {
+          source: null, account: null, env: account.env, keysUrl: account.keysUrl,
+        } }));
+      } else if (snapshot && account?.others?.some(a => a.id === id)) {
+        publish({ ...snapshot, providers: snapshot.providers.map(p => p !== account ? p :
+          { ...p, others: p.others?.filter(a => a.id !== id) }) });
+      }
+    }
+    return true;
+  } catch {
+    // A lost response is not proof the local write succeeded or failed.
+    invalidate();
+    return false;
+  } finally {
+    leaving = null;
+    notifySignOut();
+  }
+}
+
+function readProviders(retryModels = false) {
   if (reading?.revision === revision) return reading.result;
   const started = revision;
-  const result = call('').then((next) => {
+  const request = retryModels ? call('/openfilm/refresh', { method: 'POST' }) : call('');
+  const result = request.then((next) => {
     // A read started before a successful change must not put its older state back.
     if (started === revision) publish(next);
   }).finally(() => { if (reading?.result === result) reading = null; });
@@ -324,6 +464,7 @@ function subscribe(notify: () => void) {
   subscribers.add(notify);
   if (subscribers.size === 1) {
     window.addEventListener('focus', refreshNow);
+    window.addEventListener('online', backOnline);
     document.addEventListener('visibilitychange', refreshVisible);
     try {
       channel = new BroadcastChannel('openfilm.providers');
@@ -339,12 +480,15 @@ function subscribe(notify: () => void) {
       }
     });
     followSignIn();
+    followModels();
   }
   return () => {
     subscribers.delete(notify);
     if (subscribers.size) return;
     followSignIn();
+    followModels();
     window.removeEventListener('focus', refreshNow);
+    window.removeEventListener('online', backOnline);
     document.removeEventListener('visibilitychange', refreshVisible);
     channel?.close();
     channel = undefined;
@@ -382,12 +526,14 @@ export interface ProvidersHook {
   chooseModel: (verb: ProviderVerb, key: string, via?: string) => Promise<void>;
   /** the library searched by meaning at OpenFilm's service, or by its words alone */
   setLibrarySearch: (on: boolean) => Promise<void>;
+  /** voice input by a model on this computer; null: OpenFilm's */
+  setVoiceInput: (model: string | null) => Promise<void>;
   /** the agent, model and thinking that translate; null: the agent the chat is on */
   setTranslateWith: (model: { agent: string; options: Record<string, string | number | boolean> } | null) => Promise<void>;
   /** translating turned off (None): nothing translates until an agent's model is chosen again */
   turnTranslateOff: () => Promise<void>;
-  /** the state asked again (what Local services makes changed) */
-  reload: () => Promise<void>;
+  /** Read the latest state, optionally retrying a missing OpenFilm catalog right away. */
+  reload: (retry?: 'openfilm') => Promise<void>;
   /** one of the person's own services added (id null) or changed; resolves whether it was kept */
   saveService: (id: string | null, fields: OwnServiceFields) => Promise<boolean>;
   removeService: (id: string) => Promise<void>;
@@ -409,7 +555,7 @@ export const providerIcon = (id: string): string | undefined => snapshot?.provid
 export const siteOf = (p: Pick<OwnProvider, 'id' | 'site'>): string | undefined => p.site ?? PROVIDER_SITES[p.id];
 
 /** The shared providers, with errors and changes in progress local to the control using them. */
-export function useProviders(): ProvidersHook {
+export function useProviders(accountOnly = false): ProvidersHook {
   const shared = React.useSyncExternalStore(subscribe, current, current);
   const language = useLanguage();
   const state = React.useMemo(() => shared && { ...shared, providers: shared.providers.map((p) => ({ ...p, name: providerName(p, language) })) }, [shared, language]);
@@ -418,6 +564,9 @@ export function useProviders(): ProvidersHook {
   const [busy, setBusy] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    // Opening Account on an already subscribed page reuses its live snapshot.
+    // Services, the first subscriber and foreground changes still refresh it.
+    if (accountOnly && snapshot && subscribers.size > 1) return;
     let live = true;
     let timer = 0;
     /* asked again a few times when it fails: Studio restarting, or busy for a moment, must not leave Settings empty */
@@ -433,13 +582,19 @@ export function useProviders(): ProvidersHook {
     };
     load(0);
     return () => { live = false; window.clearTimeout(timer); };
-  }, []);
+  }, [accountOnly]);
 
   const change = React.useCallback(async (what: string, path: string, init: { method: string; json?: unknown }) => {
     setBusy(what);
     setProblem(null);
+    const started = signOutEpoch;
     try {
       const next = await call(path, init);
+      if (started !== signOutEpoch) {
+        invalidate();
+        announce();
+        return true;
+      }
       revision++;
       publish(next);
       announce();
@@ -449,50 +604,66 @@ export function useProviders(): ProvidersHook {
     finally { setBusy(null); }
   }, []);
 
+  const signOutAccount = async (id: string, account: string) => {
+    if (id !== 'openfilm') return change(id, `/${encodeURIComponent(id)}/accounts/${encodeURIComponent(account)}`, { method: 'DELETE' });
+    setProblem(null);
+    const ok = await disconnectAccount(account);
+    if (!ok) { setProblemFor(id); setProblem(lookup('appMenu.signOutFailed', language)); }
+    return ok;
+  };
+
   return {
     state, problem, problemFor, busy,
     saveKey: (id, key) => change(id, `/${encodeURIComponent(id)}/key`, { method: 'PUT', json: { key } }),
-    removeKey: async (id) => { await change(id, `/${encodeURIComponent(id)}/key`, { method: 'DELETE' }); },
+    removeKey: async (id) => {
+      const account = id === 'openfilm' && state?.providers.find(p => p.id === id)?.accountId;
+      if (account) await signOutAccount(id, account);
+      else await change(id, `/${encodeURIComponent(id)}/key`, { method: 'DELETE' });
+    },
     useEnvKey: (id) => change(id, `/${encodeURIComponent(id)}/key`, { method: 'PUT', json: { env: true } }),
     signIn: async (id, options) => { await change(id, `/${encodeURIComponent(id)}/sign-in`, { method: 'POST', ...(options?.add ? { json: { add: true } } : {}) }); },
     switchAccount: (id, account) => change(id, `/${encodeURIComponent(id)}/accounts/${encodeURIComponent(account)}/use`, { method: 'POST' }),
-    signOutAccount: (id, account) => change(id, `/${encodeURIComponent(id)}/accounts/${encodeURIComponent(account)}`, { method: 'DELETE' }),
+    signOutAccount,
     cancelSignIn: async (id) => { await change(id, `/${encodeURIComponent(id)}/sign-in/cancel`, { method: 'POST' }); },
     choose: async (verb, provider, pick) => { await change(verb, '/use', { method: 'PUT', json: { verb, provider: provider || null, ...pick } }); },
     turnOff: async (verb) => { await change(verb, '/use', { method: 'PUT', json: { verb, off: true } }); },
     chooseModel: async (verb, key, via) => { await change(verb, '/use', { method: 'PUT', json: { verb, key, ...(via ? { via } : {}) } }); },
     setLibrarySearch: async (on) => { await change('library-search', '/library-search', { method: 'PUT', json: { on } }); },
+    setVoiceInput: async (model) => { await change('voice-input', '/voice-input', { method: 'PUT', json: { model } }); },
     setTranslateWith: async (model) => { await change('translate-with', '/translate-with', { method: 'PUT', json: { model } }); },
     turnTranslateOff: async () => { await change('translate-with', '/translate-with', { method: 'PUT', json: { off: true } }); },
     saveService: (id, fields) => change(id ?? 'custom', id ? `/custom/${encodeURIComponent(id)}` : '/custom', { method: id ? 'PUT' : 'POST', json: fields }),
     removeService: async (id) => { await change(id, `/custom/${encodeURIComponent(id)}`, { method: 'DELETE' }); },
     /* asked again: what Local services makes changed (a model came, went, or was turned on or off) */
-    reload: async () => {
+    reload: async (retry) => {
       revision++;
-      await readProviders().then(announce, () => {});
+      await readProviders(retry === 'openfilm').then(announce, () => {});
     },
   };
 }
 
 type LocalAccount = {
-  account: Pick<OwnProvider, 'source' | 'env' | 'account' | 'keysUrl' | 'profile' | 'connectionError' | 'others'>;
+  account: Pick<OwnProvider, 'source' | 'env' | 'account' | 'accountId' | 'keysUrl' | 'profile' | 'connectionError' | 'others'>;
   signingIn: ProvidersState['signingIn'];
 };
 
-let readingAccount: Promise<LocalAccount> | null = null;
-function readLocalAccount() {
-  readingAccount ??= call<LocalAccount>('/openfilm/account', { signal: AbortSignal.timeout(4000) }).then((next) => {
+let readingAccount: { revision: number; result: Promise<LocalAccount> } | null = null;
+function readLocalAccount(): Promise<LocalAccount> {
+  if (readingAccount?.revision === revision) return readingAccount.result;
+  const started = revision;
+  const result = call<LocalAccount>('/openfilm/account', { signal: AbortSignal.timeout(4000) }).then((next) => {
     if (!next.account || !next.signingIn) throw new Error('Studio did not return the OpenFilm account.');
     /* the services' own read wins once it is there */
-    if (!snapshot) tellAccount(next.account);
+    if (started === revision && !snapshot) tellAccount(next.account);
     return next;
-  }).finally(() => { readingAccount = null; });
-  return readingAccount;
+  }).finally(() => { if (readingAccount?.result === result) readingAccount = null; });
+  readingAccount = { revision: started, result };
+  return result;
 }
 
 /** The local account can be shown while the shared Services snapshot is still waiting for the cloud. */
 export function useOpenFilmAccount() {
-  const providers = useProviders();
+  const providers = useProviders(true);
   const own = providers.state?.providers.find((p) => p.id === 'openfilm');
   const loaded = Boolean(own);
   const [local, setLocal] = React.useState<LocalAccount | null>(null);
@@ -502,23 +673,49 @@ export function useOpenFilmAccount() {
     if (loaded) return;
     let live = true;
     let timer: number | undefined;
-    setFailed(false);
     const load = (retry: boolean) => {
-      void readLocalAccount().then((next) => { if (live) setLocal(next); }, () => {
-        if (!live) return;
+      const started = revision;
+      void readLocalAccount().then((next) => { if (live && started === revision) setLocal(next); }, () => {
+        if (!live || started !== revision) return;
         if (retry) timer = window.setTimeout(() => load(false), 750);
         else setFailed(true);
       });
     };
-    load(true);
-    return () => { live = false; window.clearTimeout(timer); };
+    // Another window can switch accounts even before the first catalog finishes.
+    const read = () => {
+      window.clearTimeout(timer);
+      setLocal(null);
+      setFailed(false);
+      load(true);
+    };
+    localReaders.add(read);
+    read();
+    return () => { live = false; localReaders.delete(read); window.clearTimeout(timer); };
   }, [loaded, attempt]);
 
   return {
     ...providers,
+    leaving: React.useSyncExternalStore(watchSignOut, () => leaving, () => null),
     own: own ?? local?.account,
     signingIn: providers.state?.signingIn ?? local?.signingIn,
     accountLoadFailed: !loaded && failed,
     retryAccount: () => { setFailed(false); setAttempt((n) => n + 1); },
   };
+}
+
+/** Only Settings needs the status. No credentials leave Studio. */
+export function useLogoutWarning() {
+  const warning = React.useSyncExternalStore(watchSignOut, () => revokeUnconfirmed, () => false as const);
+  React.useEffect(() => {
+    void checkPendingLogout();
+  }, []);
+  React.useEffect(() => {
+    if (warning !== 'pending') return;
+    const timer = window.setInterval(() => void checkPendingLogout(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [warning]);
+  return { warning, dismiss: () => {
+    showRevokeWarning(false);
+    void checkPendingLogout('DELETE');
+  } };
 }

@@ -33,10 +33,11 @@
  *
  * Pure: every plan is film.html's operations, one write and one undo step.
  */
+import { shiftMotion, type Motion } from '../../lib/clip-motion.mjs';
 import type { Op, PropValue } from './records.ts';
 import { filmTrackBadges } from './film.ts';
 import {
-  TOUCH_MS, draftOf, findInDraft, follow, linkedIds, planOf, rippleAt, setStart, trackAt,
+  TOUCH_MS, carry, draftOf, findInDraft, follow, linkedIds, mainTrackOf, planOf, ridersOf, rippleAt, joinPart, sameTrackFlags, shotPairs, setEnd, setStart, trackAt,
   type Draft, type EditClip, type EditModel, type EditTrack, type TrackDest,
 } from './timeline-edit.ts';
 
@@ -57,10 +58,42 @@ export interface ClipFacts {
   white?: boolean;
   /** Its file (`src` without its fragment): the head of a shot and its rest are one file. */
   src?: string;
+  /** Read the clip's keyframes only for a shot split by an overlap. */
+  motion?: () => Motion;
   /** The move it comes in by on a cut (its name, how long, ms): the incoming clip of a move. */
   moveIn?: { slug: string; ms: number };
 }
 export type FactsOf = (id: string) => ClipFacts | undefined;
+
+const TIME_OFF = 0.0021;
+/** Two keyframes' values that say the same, as film.html rounds them. */
+const alike = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.0011, Math.abs(a) * 1.1e-4) || (Math.abs(a) >= 1 && Math.abs(a - b) <= 0.0051);
+export const sameMotionKeys = (a: Motion[keyof Motion] = [], b: Motion[keyof Motion] = []) => a.length === b.length && a.every((k, i) => {
+  const o = b[i]!, v = [k.v].flat(), w = [o.v].flat();
+  return Math.abs(k.t - o.t) <= TIME_OFF && (k.ease ?? 'linear') === (o.ease ?? 'linear') && v.length === w.length && v.every((n, x) => alike(n, w[x]!));
+});
+
+/**
+ * The rest starts at the old cut, but the first part has already played over the outgoing shot.
+ * On resize, keep properties edited separately and only retime ones still following the head.
+ * Older transitions copied the entire motion to the rest, restarting it at the join.
+ */
+function continueMotion(facts: FactsOf, head: string, rest: string, ms: number, previousMs?: number): Op[] {
+  const whole = facts(head)?.motion?.();
+  if (!whole || !Object.keys(whole).length) return [];
+  const next = shiftMotion(whole, -ms / 1000);
+  const current = facts(rest)?.motion?.() ?? {};
+  const before = previousMs == null ? null : shiftMotion(whole, -previousMs / 1000);
+  const motion = { ...current };
+  let changed = false;
+  for (const prop of Object.keys(whole) as (keyof Motion)[]) {
+    if (before && !sameMotionKeys(current[prop], before[prop]) && !sameMotionKeys(current[prop], whole[prop])) continue;
+    if (before && sameMotionKeys(current[prop], next[prop])) continue;
+    motion[prop] = next[prop]!;
+    changed = true;
+  }
+  return changed ? [{ op: 'props', edits: [{ clip: rest, prop: 'motion', value: motion }] }] : [];
+}
 
 /** A cut: the clip ending there (`a`) and the one starting there (`b`); one of them alone is a clip's edge. */
 export interface CutRef { a: string | null; b: string | null }
@@ -125,6 +158,8 @@ export interface TransitionOpts {
   ripple: boolean;
   /** Linked clips go with each other (the Linked switch, unless ⌥). */
   linked: boolean;
+  /** What rides on the main track (titles, effects over its shots) stays on its footage as an overlap closes it up. */
+  linkage?: boolean;
   /** The white page's path (dip to white). */
   whiteSrc?: string;
 }
@@ -148,9 +183,20 @@ const EPS = 1.5; // ms: times are kept to the ms, each rounded alone
 
 const allClips = (model: EditModel): { clip: EditClip; track: EditTrack }[] => model.flatMap((track) => track.clips.map((clip) => ({ clip, track })));
 
+/** An incoming move or fade over an outgoing clip, which can stay whole under a picture above it. */
+function overlapKind(ta: EditTrack, fa: ClipFacts, tb: EditTrack, fb: ClipFacts, lap: number): FoundKind | undefined {
+  if (lap <= EPS || ta.index === tb.index || fa.white || fa.picture !== fb.picture) return;
+  const above = fa.picture && tb.index < ta.index;
+  if (above && fb.moveIn && Math.abs(fb.moveIn.ms - lap) <= EPS) return 'move';
+  if (Math.abs(fb.fade[0] - lap) <= EPS && (Math.abs(fa.fade[1] - lap) <= EPS || (above && fa.fade[1] <= EPS))) {
+    return fa.picture ? 'dissolve' : 'crossfade';
+  }
+}
+
 /** The transitions the fades on the timeline make (see the top). */
 export function findTransitions(model: EditModel, facts: FactsOf): FilmTransition[] {
   const clips = allClips(model);
+  const pairs = shotPairs(model, facts);
   const used = new Set<string>();
   const out: FilmTransition[] = [];
   const whites = clips.filter(({ clip }) => facts(clip.id)?.white);
@@ -162,15 +208,17 @@ export function findTransitions(model: EditModel, facts: FactsOf): FilmTransitio
     for (const { clip: b, track: tb } of incoming) {
       const fb = facts(b.id);
       if (!fb || b.id === a.id || fb.white || fb.picture !== fa.picture || (!(fb.fade[0] > 0) && !fb.moveIn) || used.has(`b:${b.id}`)) continue;
-      /* an overlap the incoming clip fades in over: the outgoing one fades out with it, or (a picture under it) stays whole */
-      const lap = a.endMs - b.startMs;
-      /* or one it comes in over by a move of its own, above the outgoing one */
-      const moved = Boolean(fa.picture && fb.moveIn && lap > EPS && tb.index < ta.index && Math.abs(fb.moveIn.ms - lap) <= EPS);
-      const overlap = moved || (lap > EPS && tb.index !== ta.index && Math.abs(fb.fade[0] - lap) <= EPS
-        && (Math.abs(fa.fade[1] - lap) <= EPS || (fa.picture && fa.fade[1] <= EPS && tb.index < ta.index)));
+      const overlap = overlapKind(ta, fa, tb, fb, a.endMs - b.startMs);
       const touch = fa.fade[1] > 0 && Math.abs(b.startMs - a.endMs) <= EPS && tb.index === ta.index;
       if (!overlap && !touch) continue;
-      let kind: FoundKind = moved ? 'move' : overlap ? (fa.picture ? 'dissolve' : 'crossfade') : 'dip-black';
+      /* The clip against the rest on its own track takes precedence over a concurrent overlay. */
+      const continuation = overlap ? pairs.get(b.id)?.rest : undefined;
+      if (continuation && continuation.track !== ta && continuation.track.clips.some((c) => {
+        if (c.link === b.link || Math.abs(c.endMs - continuation.clip.startMs) > EPS || used.has(`a:${c.id}`)) return false;
+        const f = facts(c.id);
+        return f && overlapKind(continuation.track, f, tb, fb, c.endMs - b.startMs);
+      })) continue;
+      let kind: FoundKind = overlap ?? 'dip-black';
       const startMs = overlap ? b.startMs : a.endMs - fa.fade[1];
       const endMs = overlap ? a.endMs : b.startMs + fb.fade[0];
       let white: string | undefined;
@@ -181,10 +229,10 @@ export function findTransitions(model: EditModel, facts: FactsOf): FilmTransitio
       used.add(`a:${a.id}`);
       used.add(`b:${b.id}`);
       /* on one track: the incoming shot's rest against the cut, the mark drawn on the outgoing clip's track */
-      const rest = overlap ? restOf(model, facts, b)?.clip.id : undefined;
+      const rest = continuation?.clip.id;
       out.push({
         key: `${a.id}|${b.id}`, kind, a: a.id, b: b.id, startMs, endMs, on: rest ? a.id : overlap ? b.id : a.id, cutMs: a.endMs,
-        ...(white ? { white } : {}), ...(moved ? { move: fb.moveIn!.slug } : {}), ...(rest ? { rest } : {}),
+        ...(white ? { white } : {}), ...(kind === 'move' ? { move: fb.moveIn!.slug } : {}), ...(rest ? { rest } : {}),
       });
       break;
     }
@@ -211,34 +259,14 @@ function across(model: EditModel, track: EditTrack, c: EditClip, edge: 'in' | 'o
 const REST_MIN_MS = 40;
 
 /**
- * The clip that carries on from `h` where it ends, cut from the same shot: on another track, starting where `h` ends,
- * of its kind and file, linked to it, its source going on from `h`'s (a still: any). The rest of a one-track
- * transition's incoming clip, `h` its head.
- */
-function restOf(model: EditModel, facts: FactsOf, h: EditClip): { clip: EditClip; track: EditTrack } | undefined {
-  const fh = facts(h.id);
-  if (!fh || !h.link) return undefined;
-  const home = model.find((t) => t.clips.some((c) => c.id === h.id))?.index;
-  return allClips(model).find(({ clip: r, track }) => {
-    if (r.id === h.id || track.index === home || r.link !== h.link || Math.abs(r.startMs - h.endMs) > EPS) return false;
-    const fr = facts(r.id);
-    if (!fr || fr.picture !== fh.picture || (fh.src != null && fr.src !== fh.src)) return false;
-    if (h.still || r.still) return Boolean(h.still && r.still);
-    if (r.speed !== h.speed || Boolean(r.reverse) !== Boolean(h.reverse)) return false;
-    const first = h.reverse ? r : h;
-    const next = h.reverse ? h : r;
-    return Math.abs(next.inMs - (first.inMs + lengthOf(first) * first.speed)) <= EPS * Math.max(1, h.speed);
-  });
-}
-
-/**
- * The heads of the transitions on one track, and the clips going with each at that edge (their sounds' heads): what
- * the timeline folds away (foldHeads).
+ * The heads of the transitions on one track, and the clips going with each at that edge (their sounds' heads), and the
+ * white pages under the dips: what the timeline folds away (foldHeads).
  */
 export function headsOf(model: EditModel, transitions: readonly FilmTransition[]): Set<string> {
   const clips = allClips(model).map(({ clip }) => clip);
   const out = new Set<string>();
   for (const tr of transitions) {
+    if (tr.white) out.add(tr.white);
     if (!tr.rest) continue;
     out.add(tr.b);
     const link = clips.find((c) => c.id === tr.b)?.link;
@@ -248,7 +276,7 @@ export function headsOf(model: EditModel, transitions: readonly FilmTransition[]
 }
 
 /**
- * The timeline's rows with the heads of the transitions on one track folded away: a row holding nothing but heads is
+ * The timeline's rows with the heads of the transitions folded away: a row holding nothing but them is
  * drawn as none (each transition shown by its mark on the track it comes in over), the rows numbered as if it were
  * not there.
  */
@@ -315,16 +343,46 @@ const free = (track: EditTrack, startMs: number, endMs: number, skip: ReadonlySe
   (c) => !skip.has(c.id) && c.startMs < endMs - TOUCH_MS && c.endMs > startMs + TOUCH_MS,
 );
 
+/** A ripple run with the one-track transitions kept: a head goes as far as its rest does. */
+function keepingHeads(d: Draft, model: EditModel, facts: FactsOf, run: () => void): void {
+  const pairs = findTransitions(model, facts).filter((tr) => tr.rest)
+    .flatMap((tr) => piecesOf(d, model, facts, tr, { ripple: true, linked: true }))
+    .filter(({ h }) => !lockedIn(d, [h.id]))
+    .map(({ h, r }) => ({ h, r, apart: r.startMs - h.startMs }));
+  run();
+  for (const { h, r, apart } of pairs) {
+    const by = r.startMs - h.startMs - apart;
+    h.startMs += by;
+    h.endMs += by;
+  }
+}
+
 /** A ripple from a transition's edit, on the tracks it changes (timeline-edit follow). */
 function rippleThrough(
   d: Draft,
+  model: EditModel,
+  facts: FactsOf,
   point: number,
   deltaMs: number,
   edited: Iterable<number>,
   skip?: ReadonlySet<string>,
 ): void {
   const f = follow(d, edited);
-  rippleAt(d, point, deltaMs, f.tracks, skip, f.bound);
+  keepingHeads(d, model, facts, () => rippleAt(d, point, deltaMs, f.tracks, skip, f.bound));
+}
+
+/**
+ * What rides on the main track put back on its footage once an edit moved it (the white pages under the dips always).
+ * `halves`: each shot cut in two or joined again, by the id its riders know it by: the clip that shows its other part
+ * now. `skip`: the clips the edit places itself.
+ */
+function keepRiders(d: Draft, model: EditModel, opts: TransitionOpts, skip: ReadonlySet<string>, halves: ReadonlyMap<string, EditClip>): void {
+  const rides = ridersOf(model, opts.linkage, mainTrackOf(model), skip);
+  if (!rides.size) return;
+  const cut = d.cut;
+  d.cut = new Map(halves);
+  carry(d, rides);
+  d.cut = cut;
 }
 
 function fadeOf(fades: Fades, facts: FactsOf, id: string): [number, number] {
@@ -370,7 +428,7 @@ const secs = (ms: number) => Math.round(ms) / 1000;
 let openedSeq = 0;
 function openTrack(d: Draft, clip: EditClip, from: EditTrack, insertAt: number) {
   from.clips = from.clips.filter((c) => c.id !== clip.id);
-  d.tracks.push({ index: 1_000_000 + openedSeq++, clips: [clip] });
+  d.tracks.push({ index: 1_000_000 + openedSeq++, clips: [clip], hidden: from.hidden, muted: from.muted });
   d.opened.set(clip.id, insertAt);
 }
 function moveTo(clip: EditClip, from: EditTrack, to: EditTrack) {
@@ -407,6 +465,17 @@ export function planTransition(model: EditModel, facts: FactsOf, kind: Transitio
     const off = takeOff(d, model, facts, there, opts, fades);
     if (off) return off;
     cut = { a: there.a, b: there.b };
+  }
+  /* a dip there already: asked for again it is made this long, else it goes first, its white page with it */
+  const dip = cut.a && cut.b && !there
+    ? findTransitions(model, facts).find((x) => (x.kind === 'dip-black' || x.kind === 'dip-white') && x.a === cut.a && x.b === cut.b) : undefined;
+  if (dip?.kind === kind) return planResizeTransition(model, facts, dip, durationMs, opts);
+  if (dip) {
+    const white = dip.white ? findInDraft(d, dip.white) : null;
+    if (white?.track.locked) return { error: 'locked' };
+    if (white) white.track.clips = white.track.clips.filter((c) => c.id !== white.clip.id);
+    for (const c of atEdge(d, model, dip.a, 'out', opts)) setFade(fades, facts, c, 'out', 0);
+    for (const c of atEdge(d, model, dip.b, 'in', opts)) setFade(fades, facts, c, 'in', 0);
   }
   const a = cut.a ? findInDraft(d, cut.a) : null;
   const b = cut.b ? findInDraft(d, cut.b) : null;
@@ -454,7 +523,7 @@ export function planTransition(model: EditModel, facts: FactsOf, kind: Transitio
   const ids = new Set(incoming.map((c) => c.id));
   if (opts.ripple) {
     const tracks = [a.track.index, ...incoming.map((c) => findInDraft(d, c.id)!.track.index)];
-    closeAfter(d, b.clip.endMs, -overlap, [...tracks, ...chainedTracks(model, facts, ids)], tracks, ids, headsAfter(d, model, facts, ids, opts));
+    closeAfter(d, model, facts, b.clip.endMs, -overlap, [...tracks, ...chainedTracks(model, facts, ids)], tracks, ids, headsAfter(d, model, facts, ids, opts));
   }
   const taken = new Set(allClips(model).map(({ clip }) => clip.id));
   const splits: Op[] = [];
@@ -476,25 +545,27 @@ export function planTransition(model: EditModel, facts: FactsOf, kind: Transitio
       : x.still ? { end: secs(lengthOf(rest)) } : { start: secs(rest.inMs) };
     splits.push({
       op: 'split', clip: x.id, left: {}, rightId: restId,
-      right: { at: secs(cutMs), ...restTrim, ...(x.link ? {} : { link }) },
+      right: { at: secs(cutMs), ...restTrim, ...(rest.speed !== x.speed ? { speed: rest.speed } : {}), ...(x.link ? {} : { link }) },
     });
     pieces.push({ head: x.id, rest: restId });
-    if (x.reverse) x.inMs += lengthOf(rest) * x.speed;
+    setEnd(x, x.startMs + overlap);
     x.startMs = cutMs - overlap;
     x.endMs = cutMs;
     x.link = link;
     home.clips.push(rest);
     home.clips.sort((p, q) => p.startMs - q.startMs);
     /* the head beside the clip it comes in over: a picture's above it, a sound's below */
-    const against = partnerTrack(d, facts, x, cutMs, ids) ?? home.index;
+    const ownCut = outgoing.some((c) => home.clips.includes(c) && Math.abs(c.endMs - cutMs) <= EPS);
+    const against = ownCut ? home.index : partnerTrack(d, facts, x, cutMs, ids) ?? home.index;
     const side = trackAt(d, picture ? against - 1 : against + 1);
-    if (side && side !== home && !side.locked && !side.captions && (picture ? side.role !== 'audio' : side.role === 'audio') && free(side, x.startMs, x.endMs, ids)) moveTo(x, home, side);
+    if (side && side !== home && sameTrackFlags(side, home) && !side.locked && !side.captions && (picture ? side.role !== 'audio' : side.role === 'audio') && free(side, x.startMs, x.endMs, ids)) moveTo(x, home, side);
     else openTrack(d, x, home, picture ? against : against + 1);
   }
   for (const c of outgoing) if (fadesIn(kind, facts, c.id)) setFade(fades, facts, c, 'out', holds(d, facts, c.id, b.clip.id) ? 0 : overlap);
   for (const c of incoming) if (fadesIn(kind, facts, c.id)) setFade(fades, facts, c, 'in', overlap);
+  keepRiders(d, model, opts, ids, new Map(pieces.flatMap((p) => { const rest = findInDraft(d, p.rest)?.clip; return rest ? [[p.head, rest] as const] : []; })));
   /* the cuts first (each half a copy of the clip), then the heads moved and what follows closed up */
-  const plan = opsOf(d, fades, [], overlap);
+  const plan = opsOf(d, fades, pieces.flatMap(({ head, rest }) => continueMotion(facts, head, rest, overlap)), overlap);
   return { ...plan, ops: [...splits, ...plan.ops], pieces };
 }
 
@@ -510,13 +581,15 @@ function headsAfter(d: Draft, model: EditModel, facts: FactsOf, ids: ReadonlySet
  * What follows `point` closed up (`deltaMs` below 0) or opened (above) on `tracks`, as far as `bound` has room, `skip`
  * staying; the next transitions' heads across the point (`heads`) moved by as much.
  */
-function closeAfter(d: Draft, point: number, deltaMs: number, tracks: readonly number[], bound: readonly number[], skip: ReadonlySet<string>, heads: readonly EditClip[]): void {
+function closeAfter(d: Draft, model: EditModel, facts: FactsOf, point: number, deltaMs: number, tracks: readonly number[], bound: readonly number[], skip: ReadonlySet<string>, heads: readonly EditClip[]): void {
   const lanes = heads.map((h) => findInDraft(d, h.id)?.track.index).filter((i): i is number => i != null);
-  const moved = rippleAt(d, point, deltaMs, [...new Set([...tracks, ...lanes])], new Set([...skip, ...heads.map((h) => h.id)]), bound);
-  for (const h of heads) {
-    h.startMs += moved;
-    h.endMs += moved;
-  }
+  keepingHeads(d, model, facts, () => {
+    const moved = rippleAt(d, point, deltaMs, [...new Set([...tracks, ...lanes])], new Set([...skip, ...heads.map((h) => h.id)]), bound);
+    for (const h of heads) {
+      h.startMs += moved;
+      h.endMs += moved;
+    }
+  });
 }
 
 /**
@@ -533,16 +606,21 @@ function takeOff(d: Draft, model: EditModel, facts: FactsOf, tr: FilmTransition,
   const rests = new Set(pairs.map(({ r }) => r.id));
   if (opts.ripple) {
     const tracks = [a.track.index, ...pairs.map(({ r }) => findInDraft(d, r.id)!.track.index)];
-    closeAfter(d, Math.max(...pairs.map(({ r }) => r.endMs)), lap, [...tracks, ...chainedTracks(model, facts, rests)], tracks,
+    closeAfter(d, model, facts, Math.max(...pairs.map(({ r }) => r.endMs)), lap, [...tracks, ...chainedTracks(model, facts, rests)], tracks,
       new Set([...rests, ...pairs.map(({ h }) => h.id)]), headsAfter(d, model, facts, rests, opts));
   }
   const links = new Map<string, number>();
+  const joined = new Map<string, EditClip>();
   for (const { clip } of allClips(model)) if (clip.link) links.set(clip.link, (links.get(clip.link) ?? 0) + 1);
   for (const { h, r } of pairs) {
     const home = findInDraft(d, r.id)!.track;
     home.clips = home.clips.filter((c) => c.id !== r.id);
     const hl = lengthOf(h);
-    if (h.reverse) h.inMs = r.inMs;
+    if (h.curve) joinPart(h, r);
+    else if (h.reverse) h.inMs = r.inMs;
+    /* a still's moments are counted from where each piece starts: the rest's begin where its head's ended */
+    if (h.still) h.vin = (r.vin ?? 0) - hl;
+    joined.set(r.id, h);
     h.startMs = r.startMs;
     h.endMs = r.endMs + hl;
     moveTo(h, findInDraft(d, h.id)!.track, home);
@@ -552,14 +630,15 @@ function takeOff(d: Draft, model: EditModel, facts: FactsOf, tr: FilmTransition,
     fades.set(h.id, [fadesIn(tr.kind, facts, h.id) ? 0 : fh[0], facts(r.id)?.fade[1] ?? 0]);
   }
   for (const c of outgoing) if (fadesIn(tr.kind, facts, c.id)) setFade(fades, facts, c, 'out', 0);
+  keepRiders(d, model, opts, new Set([...rests, ...joined.values()].map((x) => (typeof x === 'string' ? x : x.id))), joined);
   return null;
 }
 
 /** A one-track transition's heads (its incoming clip's and those going with it) and each one's rest. */
 function piecesOf(d: Draft, model: EditModel, facts: FactsOf, tr: FilmTransition, opts: TransitionOpts): { h: EditClip; r: EditClip }[] {
+  const pairs = shotPairs(model, facts);
   return atEdge(d, model, tr.b, 'in', opts).flatMap((h) => {
-    const mh = allClips(model).find(({ clip }) => clip.id === h.id)?.clip;
-    const rid = mh ? restOf(model, facts, mh)?.clip.id : undefined;
+    const rid = pairs.get(h.id)?.rest.clip.id;
     const r = rid ? findInDraft(d, rid)?.clip : undefined;
     return r ? [{ h, r }] : [];
   });
@@ -626,7 +705,7 @@ export function planRemoveTransition(model: EditModel, facts: FactsOf, tr: FilmT
     /* where each goes back to: against the clip it overlaps, on that one's track */
     const homes = moving.map((m) => ({ m, home: partnerTrack(d, facts, m.clip, m.clip.startMs + back, skip) }));
     const reached = new Set([a.track.index, ...homes.flatMap((h) => (h.home != null ? [h.home] : [])), ...chainedTracks(model, facts, skip)]);
-    if (opts.ripple) rippleThrough(d, a.clip.endMs, back, reached, skip);
+    if (opts.ripple) rippleThrough(d, model, facts, a.clip.endMs, back, reached, skip);
     for (const { m, home } of homes) {
       m.clip.startMs += back;
       m.clip.endMs += back;
@@ -641,6 +720,7 @@ export function planRemoveTransition(model: EditModel, facts: FactsOf, tr: FilmT
   }
   for (const c of outgoing) if (fadesIn(tr.kind, facts, c.id)) setFade(fades, facts, c, 'out', 0);
   for (const c of incoming) if (fadesIn(tr.kind, facts, c.id)) setFade(fades, facts, c, 'in', 0);
+  if (!tr.white && opts.ripple) keepRiders(d, model, opts, new Set(incoming.map((c) => c.id)), new Map());
   return opsOf(d, fades, extra);
 }
 
@@ -664,22 +744,23 @@ function resizeOneTrack(model: EditModel, facts: FactsOf, tr: FilmTransition, du
   const rests = new Set(pairs.map(({ r }) => r.id));
   if (delta && opts.ripple) {
     const tracks = [a.track.index, ...pairs.map(({ r }) => findInDraft(d, r.id)!.track.index)];
-    closeAfter(d, Math.max(...pairs.map(({ r }) => r.endMs)), -delta, [...tracks, ...chainedTracks(model, facts, rests)], tracks,
+    closeAfter(d, model, facts, Math.max(...pairs.map(({ r }) => r.endMs)), -delta, [...tracks, ...chainedTracks(model, facts, rests)], tracks,
       new Set([...rests, ...pairs.map(({ h }) => h.id)]), headsAfter(d, model, facts, rests, opts));
   }
   for (const { h, r } of pairs) {
-    if (h.reverse) h.inMs -= delta * h.speed;
-    h.startMs -= delta;
-    r.endMs -= delta;
-    if (!r.still && !r.reverse) r.inMs += delta * r.speed;
+    /* the cut between the head and its rest moves by as much of the footage; both then start that much sooner */
+    setEnd(h, h.endMs + delta);
+    setStart(r, r.startMs + delta);
+    for (const c of [h, r]) { c.startMs -= delta; c.endMs -= delta; }
   }
+  if (delta) keepRiders(d, model, opts, new Set([...rests, ...pairs.map(({ h }) => h.id)]), new Map(pairs.flatMap(({ h, r }) => (h.still ? [] : [[r.id, h] as const]))));
   for (const c of outgoing) if (fadesIn(kind, facts, c.id)) setFade(fades, facts, c, 'out', holds(d, facts, c.id, tr.b) ? 0 : want);
   for (const { h } of pairs) {
     if (fadesIn(kind, facts, h.id)) setFade(fades, facts, h, 'in', want);
     /* a dissolve made a move: its picture no longer fades in */
     else if (tr.kind !== kind) setFade(fades, facts, h, 'in', 0);
   }
-  return opsOf(d, fades, [], want);
+  return opsOf(d, fades, pairs.flatMap(({ h, r }) => continueMotion(facts, h.id, r.id, want, lap)), want);
 }
 
 /**
@@ -721,25 +802,11 @@ export function planResizeTransition(model: EditModel, facts: FactsOf, tr: FilmT
   const delta = want - now;
   if (Math.abs(delta) < 0.5) return { ops: [], shortMs: 0 };
   for (const m of moving) { m.clip.startMs -= delta; m.clip.endMs -= delta; }
-  if (opts.ripple) rippleThrough(d, a.clip.endMs, -delta, [a.track.index, ...chainedTracks(model, facts, skip)], skip);
+  if (opts.ripple) {
+    rippleThrough(d, model, facts, a.clip.endMs, -delta, [a.track.index, ...chainedTracks(model, facts, skip)], skip);
+    keepRiders(d, model, opts, skip, new Map());
+  }
   for (const c of outgoing) if (fadesIn(tr.kind, facts, c.id)) setFade(fades, facts, c, 'out', holds(d, facts, c.id, tr.b) ? 0 : want);
   for (const c of incoming) if (fadesIn(tr.kind, facts, c.id)) setFade(fades, facts, c, 'in', want);
   return opsOf(d, fades, [], want);
 }
-
-/** The white page under a dip to white: white, the stage's size, still. */
-export const WHITE_PAGE = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8">
-<title>White</title>
-<style>html, body { margin: 0; height: 100%; background: #fff; }</style>
-</head>
-<body>
-<script>
-/* a still white picture, under a dip to white (OpenFilm Studio's Transitions) */
-window.film = { frame() {} };
-</script>
-</body>
-</html>
-`;

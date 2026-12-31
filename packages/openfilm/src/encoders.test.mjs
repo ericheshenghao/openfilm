@@ -1,4 +1,4 @@
-import { legacyMpegColor } from './encoders.mjs';
+import { legacyMpegColor, playbackColor, playbackColorKey, playbackColorTarget } from './encoders.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
@@ -74,6 +74,30 @@ test('which encoders can be held to a quality: H.264 and HEVC on a chip that tak
   /* one that gave up while held is given its bitrate from then on */
   unheld('hevc_videotoolbox');
   assert.equal(await holdsQuality('hevc_videotoolbox'), false);
+});
+
+test('HEVC Main 10 needs its own ten-bit trial even when eight-bit NVENC works', async t => {
+  const calls = [];
+  const exec = t.mock.method(childProcess, 'execFile', (_file, args, _options, done) => {
+    calls.push(args);
+    done(args.includes('main10') ? new Error('10 bit encode not supported') : null);
+  });
+  syncBuiltinESMExports();
+  try {
+    const fresh = await import('./encoders.mjs?main10');
+    const ordinary = () => fresh.hardwareEncoder('hevc', new Set(['hevc_nvenc']), 'win32');
+    assert.equal(await ordinary(), 'hevc_nvenc');
+    assert.deepEqual(await Promise.all([fresh.nvencMain10(), fresh.nvencMain10()]), [false, false]);
+    assert.equal(await ordinary(), 'hevc_nvenc');
+    assert.equal(calls.length, 2);
+    const trial = calls[1];
+    assert.match(trial[trial.indexOf('-i') + 1], /,format=p010le$/);
+    assert.equal(trial[trial.indexOf('-pix_fmt') + 1], '+p010le');
+    assert.equal(trial[trial.indexOf('-c:v') + 1], 'hevc_nvenc');
+  } finally {
+    exec.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('AMF quality trials and retries at small sizes leave full-size exports alone', async (t) => {
@@ -611,6 +635,12 @@ test('a conversion that fails on the chip is made again without what failed', ff
   stopped.abort();
   await assert.rejects(onTheChip('fake_encoder', async () => { throw new Error('ffmpeg: cancelled'); }, stopped.signal), /cancelled/);
   if (chip.length) {
+    for (const message of ["No such filter: 'transpose_cuda'", "Unrecognized option 'display_rotation:v:0'"]) {
+      await onTheChip('fake_encoder', async (_, options) => {
+        if (options.length) throw new Error(message);
+      });
+      assert.deepEqual(await hardwareDecoding(), chip, 'missing orientation support is local to the rotated source');
+    }
     /* a narrow per-file chroma/profile error falls back to CPU for that file without disabling GPU decoding globally */
     const unsupported = await onTheChip('fake_encoder', async (e, d) => {
       if (d.length) throw new Error('ffmpeg: [h264] Chroma format 4:2:2 is not supported by hardware decoder');
@@ -760,6 +790,21 @@ test('Mac legacy MPEG-2 proxy preparation converts only complete standard-defini
     assert.equal(legacyMpegColor('camera.mpg', { ...input, [key]: value }), null);
   }
   assert.equal(legacyMpegColor('unrelated.mkv', input), null);
+});
+
+test('Windows full-range MJPEG conversion is restricted to AVI with a known matrix and no HDR or gamut change', () => {
+  const jpeg = { codec_name: 'mjpeg', color_range: 'pc', color_space: 'bt470bg' };
+  const win = process.platform === 'win32';
+  assert.equal(playbackColorTarget('clip.AVI'), win);
+  assert.equal(Boolean(playbackColorKey('clip.avi')), win);
+  assert.equal(playbackColorKey('clip.mov'), '');
+  assert.equal(playbackColorKey('clip.mpg'), process.platform === 'darwin' ? ' 601 gamut 1' : '');
+  assert.equal(playbackColor('clip.avi', jpeg)?.tags.color_range, win ? 'tv' : undefined);
+  assert.equal(playbackColor('clip.mov', jpeg), null);
+  for (const other of [{ codec_name: 'h264' }, { color_space: 'bt709' }, { color_range: 'tv' },
+    { color_primaries: 'bt2020' }, { color_transfer: 'smpte2084' }, { color_transfer: 'arib-std-b67' }]) {
+    assert.equal(playbackColor('clip.avi', { ...jpeg, ...other }), null);
+  }
 });
 
 test('Windows target bitrate preserves peak, buffer and GOP for each supported hardware encoder', () => {

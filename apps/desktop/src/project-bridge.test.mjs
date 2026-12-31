@@ -4,9 +4,12 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { DESKTOP_TITLEBAR_HEIGHT, workspaceChatWidth } from '../../../packages/openfilm/studio/ui/src/lib/workspaces.ts';
-import { linkIntoPart, referenceIntoPart, referenceOutOfPart } from '../../../packages/openfilm/studio/ui/src/lib/references.ts';
+import { parseLink } from '../../../packages/openfilm/studio/ui/src/lib/links.ts';
+import { buildTold } from '../../../packages/openfilm/studio/ui/src/lib/fresh-page.ts';
+import { fileAroundPart, linkIntoPart, referenceId, referenceIntoPart, referenceOutOfPart } from '../../../packages/openfilm/studio/ui/src/lib/references.ts';
 
 const bridgeSource = readFileSync(new URL('../shell/bridge.ts', import.meta.url), 'utf8');
+const initialTheme = readFileSync(new URL('../shell/index.html', import.meta.url), 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const apiSource = readFileSync(new URL('../../../packages/openfilm/studio/ui/src/api.ts', import.meta.url), 'utf8');
 
 // Run the real bridge and API together; only their native, DOM and network boundaries are replaced.
@@ -14,8 +17,10 @@ function loadSource(context, source) {
   const js = ts.transpileModule(source.replace(/^import .*;\n/gm, ''), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   vm.runInContext(js.replace(/^export /gm, '').replace(/^\{\s*\};?$/gm, ''), context);
 }
-function harness(pathname = '/projects/a') {
-  const requests = [], sockets = [], timers = [];
+function harness(pathname = '/projects/a', { saved = null, dark = false } = {}) {
+  const requests = [], sockets = [], timers = [], themes = [];
+  let themeObserver;
+  const parts = { now: null, told: [], asked: [] };
   const events = new Map();
   const element = () => ({ style: {}, dataset: {}, toggleAttribute() {} });
   const column = element();
@@ -24,15 +29,22 @@ function harness(pathname = '/projects/a') {
     platform: 'linux',
     hello: async () => ({ chatOpen: true, chatWidth: 420, chatMin: 340, studioMin: 640, fullScreen: false }),
     agents: {}, localAgents: {}, chat: {}, skills: {},
+    social: { bilibili: async request => ({ status: 'opened', request }) },
+    onPausePreview() {}, previewResumed() {},
     conversations: { onSelect() {}, onEdit() {} },
-    setTheme() {}, setLanguage() {}, onFullScreen() {}, onToggleChat() {}, zoomFactor: () => 1, zoomed() {},
+    setTheme(mode) { themes.push(mode); }, setLanguage() {}, onFullScreen() {}, onToggleChat() {}, zoomFactor: () => 1, zoomed() {},
   };
   const context = vm.createContext({
-    window: { openfilmNative: native },
+    window: { openfilmNative: native, addEventListener: (name, listener) => events.set(name, listener) },
     location,
+    localStorage: { getItem: (key) => key === 'openfilm.theme' ? saved : null },
+    matchMedia: (query) => ({ matches: query === '(prefers-color-scheme: dark)' && dark }),
     history: Object.fromEntries(['pushState', 'replaceState'].map((method) => [method, (_state, _title, url) => { location.pathname = url; }])),
     document: { documentElement: element(), getElementById: () => column, createElement: element, head: { append() {} } },
-    MutationObserver: class { observe() {} },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(_, options) { if (options.attributeFilter?.includes('data-theme-mode')) themeObserver = this.callback; }
+    },
     WebSocket: class {
       constructor(url) { this.url = url; sockets.push(this); }
       close() { this.closed = true; }
@@ -43,9 +55,11 @@ function harness(pathname = '/projects/a') {
     innerWidth: 1280,
     DESKTOP_TITLEBAR_HEIGHT,
     workspaceChatWidth,
-    linkIntoPart, referenceIntoPart, referenceOutOfPart,
-    /* Studio's record of a project's parts (lib/part-tabs), which the bridge reads and tells: none here */
-    partTabs: { get: () => null, subscribe: () => () => {} }, setRunningTurns() {}, showPart() {}, setPartAim() {}, answerPartTabs: () => () => {},
+    parseLink, fileAroundPart, linkIntoPart, referenceId, referenceIntoPart, referenceOutOfPart,
+    /* Studio's record of a project's parts (lib/part-tabs), which the bridge reads and tells: none until a test lists some */
+    partTabs: { get: () => parts.now, subscribe: (listener) => { parts.told.push(listener); return () => {}; } }, setRunningTurns() {}, showPart: (id) => { parts.asked.push(id); }, setPartAim() {}, answerPartTabs: () => () => {},
+    /* what a window that loads itself anew is told of it (lib/fresh-page): the real one, nothing asks it here */
+    buildTold,
     /* the projects page's word that a project was renamed (lib/projects-page): no other list here to tell */
     notifyProjectRenamed() {},
     addEventListener: (name, listener) => events.set(name, listener),
@@ -54,6 +68,7 @@ function harness(pathname = '/projects/a') {
       requests.push({ url, init, respond: (body, status = 200) => resolve({ ok: status < 400, status, json: async () => body }) });
     }),
   });
+  vm.runInContext(initialTheme, context);
   loadSource(context, bridgeSource);
   context.studioHost = context.window.openfilmHost;
   loadSource(context, apiSource);
@@ -64,9 +79,15 @@ function harness(pathname = '/projects/a') {
   bridge.onProject((project) => changed.push({ ...project }));
   return {
     api, bridge, native, requests, changed, sockets, column, host: context.window.openfilmHost, panel: context.window.openfilmHost.panel, notifications: context.window.openfilmHost.notifications,
+    themes, initialColor: context.document.documentElement.dataset.theme, showTheme: (themeMode, theme) => {
+      Object.assign(context.document.documentElement.dataset, { themeMode, theme });
+      themeObserver();
+    },
     subscribe: (id = 'a', listener = () => {}) => projectEvents(id, listener),
     reconnect: () => { sockets.at(-1).onclose(); timers.at(-1)(); sockets.at(-1).onopen(); },
     navigate: (path) => context.history.pushState(null, '', path),
+    /* the parts shown as they went to `showPart`, and Studio saying which are there and which is in front */
+    partsAsked: parts.asked, listParts: (next) => { parts.now = next; for (const listener of parts.told) listener(); },
   };
 }
 const project = (name = 'Untitled', id = 'a') => ({ id, name, path: `/projects/${name}`, openedAt: 1, missing: false });
@@ -76,6 +97,25 @@ async function opened(h) {
   h.requests[0].respond({ projects: [project()] });
   await h.bridge.hello();
 }
+
+test('the built-in creator browser receives the same account-scoped request through the Studio bridge', async () => {
+  const h = harness();
+  const request = { op: 'login', owner: 'local', accountId: 'bilibili' };
+  assert.deepEqual(await h.host.social.bilibili(request), { status: 'opened', request });
+});
+
+test('a sidebar click while local drafts load opens the requested draft once and only in its project', async () => {
+  const h = harness();
+  await opened(h);
+  const selected = [];
+  const select = (id, message) => selected.push([id, message]);
+  await h.host.conversations.open('a', 'unsent');
+  h.bridge.onSelectConversation('other', select)();
+  assert.deepEqual(selected, []);
+  h.bridge.onSelectConversation('a', select)();
+  h.bridge.onSelectConversation('a', select)();
+  assert.deepEqual(selected, [['unsent', undefined]]);
+});
 
 test('the conversation is docked at the window edge below the project titlebar', async () => {
   const h = harness();
@@ -115,6 +155,51 @@ test('the chat places its own column from its menu, and Studio and the chat are 
   h.bridge.setAssetsOpen(true);
   assert.equal(h.bridge.assetsOverlay(), true, 'in the column, over the chat');
   assert.equal(h.column.style.top, `${DESKTOP_TITLEBAR_HEIGHT}px`);
+});
+
+test('reopening the sidebar after a download shows the same ready update as the bell', async () => {
+  const { native, host } = harness('/');
+  const listeners = new Set();
+  let state = { status: 'downloading', availableVersion: '1.1.0' };
+  native.updateState = async () => state;
+  native.onUpdate = listener => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const bell = [], card = [];
+  const stopBell = host.update.onChange(value => bell.push(value));
+  const open = () => host.update.onChange(value => card.push(value));
+  const close = open();
+  await tick();
+  assert.deepEqual(card, [null]);
+  close();
+  state = { ...state, status: 'ready' };
+  for (const listener of listeners) listener(state);
+  assert.equal(bell.at(-1).version, '1.1.0');
+  assert.deepEqual(card, [null]);
+  const closeAgain = open();
+  await tick();
+  assert.deepEqual(card.at(-1), bell.at(-1));
+  closeAgain();
+  stopBell();
+  assert.equal(listeners.size, 0);
+});
+
+test('a pending update snapshot cannot undo a newer event or reach a closed sidebar', async () => {
+  const { native, host } = harness('/');
+  const pending = Promise.withResolvers();
+  native.updateState = () => pending.promise;
+  let publish;
+  native.onUpdate = listener => { publish = listener; return () => {}; };
+  const seen = [];
+  const stop = host.update.onChange(value => seen.push(value?.status));
+  stop();
+  const close = host.update.onChange(value => seen.push(value?.status));
+  publish({ status: 'ready', availableVersion: '1.1.0' });
+  pending.resolve({ status: 'downloading' });
+  await tick();
+  assert.deepEqual(seen, ['ready']);
+  close();
 });
 
 test('the notification bridge defaults missing preferences to off and keeps explicit choices', async () => {
@@ -298,10 +383,8 @@ test('a timeline of the project shown (a project in a folder of it): the chat st
 
   h.bridge.showInStudio(refers.at(-1));
   assert.deepEqual(commands.at(-1), { type: 'show-reference', reference: clip }, 'shown in Studio as Studio named it');
-  const before = commands.length;
-  h.bridge.showInStudio(clip);
   h.bridge.openInStudio('film.html#t=3');
-  assert.equal(commands.length, before, 'the main film is not in the timeline shown');
+  assert.deepEqual(commands.at(-1), { type: 'open', link: 'film.html' }, 'the main film is not in the timeline shown: the edit first, which lists the project\'s timelines');
   h.bridge.openInStudio('timelines/Vertical/film.html#t=3');
   assert.deepEqual(commands.at(-1), { type: 'open', link: 'film.html#t=3' });
   h.bridge.draftRefsInStudio([refers.at(-1), clip]);
@@ -309,6 +392,136 @@ test('a timeline of the project shown (a project in a folder of it): the chat st
 
   h.navigate('/projects/a');
   assert.equal(h.bridge.shownPart(), '', 'the project itself again');
+});
+
+test('what an unsent message points at is told to Studio once it listens: after a reload the chat is there first', async () => {
+  const h = harness();
+  await opened(h);
+  h.native.takeLink = async () => null;
+  h.native.onOpenLink = () => {};
+  const box = { id: 'film.html#t=0&xywh=1,2,30,40', link: 'film.html#t=0&xywh=1,2,30,40', owner: '', kind: 'region', label: 'c1', facts: '' };
+  const listen = () => { const commands = []; h.host.onCommand((command) => commands.push(JSON.parse(JSON.stringify(command)))); return commands; };
+  h.bridge.draftRefsInStudio([box]);
+  assert.deepEqual(listen().map((c) => [c.type, c.references.map((r) => r.id)]), [['draft-references', [box.id]]]);
+  h.bridge.draftRefsInStudio([]);
+  assert.deepEqual(listen(), [], 'a message that points at nothing any more: nothing to tell');
+});
+
+test('another timeline shown is told what the message points at anew: a mark on the one left is not one on it', async () => {
+  const h = harness();
+  await opened(h);
+  h.native.takeLink = async () => null;
+  h.native.onOpenLink = () => {};
+  const commands = [];
+  h.host.onCommand((command) => commands.push(JSON.parse(JSON.stringify(command))));
+  const tabs = [{ id: 'a', label: 'Timeline 01', file: 'film.html' }, { id: 'b', label: 'Teaser', file: 'timelines/Teaser/film.html' }];
+  const show = (shown) => h.listParts({ owner: 'a', shown, tabs });
+  const box = { id: 'film.html#t=0&xywh=1,2,30,40', link: 'film.html#t=0&xywh=1,2,30,40', owner: '', kind: 'region', label: 'c1', facts: '' };
+  show('a');
+  h.bridge.draftRefsInStudio([box]);
+  assert.deepEqual(commands.at(-1).references.map((r) => r.link), [box.link]);
+  show('b');
+  assert.deepEqual(commands.at(-1).references.map((r) => [r.id, r.link]), [[`chat:${box.id}`, undefined]]);
+  show('a');
+  assert.deepEqual(commands.at(-1).references.map((r) => r.link), [box.link], 'back on it, the mark is there again');
+  const told = commands.length;
+  show('a');
+  assert.equal(commands.length, told, 'the same one still shown: nothing told');
+});
+
+test('a moment or a clip of another timeline pressed in the chat: that timeline comes to the front, then the place in it', async () => {
+  const h = harness();
+  await opened(h);
+  h.native.takeLink = async () => null;
+  h.native.onOpenLink = () => {};
+  const commands = [];
+  h.host.onCommand((command) => commands.push(JSON.parse(JSON.stringify(command))));
+  const tabs = [{ id: 'a', label: 'Timeline 01', file: 'film.html' }, { id: 't5', label: '05', file: 'timelines/05 Same budget/film.html' }, { id: 't6', label: '06', file: 'timelines/06/film.html' }];
+  const front = async (shown) => { h.listParts(shown && { owner: 'a', shown, tabs }); await tick(); };
+  const pill = (link, more) => ({ id: link, link, owner: '', kind: 'time', label: 'film.html', facts: link, ...more });
+  await front('a');
+
+  h.bridge.showInStudio(pill('timelines/05 Same budget/film.html#t=0'));
+  assert.deepEqual(h.partsAsked, ['t5']);
+  assert.equal(commands.length, 0, 'nothing is told to the timeline it leaves');
+  await front(null); // between two pages
+  assert.equal(commands.length, 0);
+  await front('t5');
+  assert.deepEqual(commands, [{ type: 'show-reference', reference: pill('film.html#t=0', { facts: 'timelines/05 Same budget/film.html#t=0' }) }]);
+  await front('t5');
+  assert.equal(commands.length, 1, 'told once');
+
+  /* the one shown already: at once; a link with its folder written as an address writes it; a link's own menu */
+  h.bridge.openInStudio('timelines/05%20Same%20budget/film.html#s3');
+  assert.deepEqual([commands.at(-1), h.partsAsked.length], [{ type: 'open', link: 'film.html#s3' }, 1]);
+  h.bridge.openInStudio('film.html#t=2');
+  await front('a');
+  assert.deepEqual([commands.at(-1), h.partsAsked.at(-1)], [{ type: 'open', link: 'film.html#t=2' }, 'a'], 'and back to the project\'s own film');
+
+  /* two pressed one after the other: the last one's place, and nothing in the one passed on the way */
+  const told = commands.length;
+  h.bridge.openInStudio('timelines/05 Same budget/film.html#t=1');
+  h.bridge.openInStudio('timelines/06/film.html#t=6');
+  await front('t5');
+  assert.deepEqual([commands.length, h.partsAsked.slice(-2)], [told, ['t5', 't6']]);
+  await front('t6');
+  assert.deepEqual(commands.slice(told), [{ type: 'open', link: 'film.html#t=6' }]);
+
+  /* another workbench shown, which lists no timelines: the edit first, then the same */
+  await front(null);
+  h.bridge.showInStudio(pill('timelines/05 Same budget/film.html#t=4'));
+  assert.deepEqual(commands.at(-1), { type: 'open', link: 'film.html' });
+  await front('t6');
+  assert.equal(h.partsAsked.at(-1), 't5');
+  await front('t5');
+  assert.equal(commands.at(-1).reference.link, 'film.html#t=4');
+
+  /* a timeline that is gone leaves things as they are */
+  const asked = h.partsAsked.length;
+  h.bridge.openInStudio('timelines/07/film.html#t=1');
+  assert.equal(h.partsAsked.length, asked);
+});
+
+test('the project\'s media and boards pressed in the chat while a timeline is shown are shown there', async () => {
+  const h = harness();
+  await opened(h);
+  h.native.takeLink = async () => null;
+  h.native.onOpenLink = () => {};
+  const commands = [];
+  h.host.onCommand((command) => commands.push(JSON.parse(JSON.stringify(command))));
+  const tabs = [{ id: 'a', label: 'Timeline 01', file: 'film.html' }, { id: 't5', label: '05', file: 'timelines/05/film.html' }];
+  const last = () => commands.at(-1);
+  h.listParts({ owner: 'a', shown: 't5', tabs });
+
+  const media = { id: 'assets/a.mp4', link: 'assets/a.mp4', owner: '', kind: 'file', label: 'a.mp4', facts: 'assets/a.mp4' };
+  h.bridge.showInStudio(media);
+  assert.deepEqual(last(), { type: 'show-file', path: '../../assets/a.mp4' }, 'as the timeline\'s library lists it');
+  h.bridge.openInStudio('assets/two%20words.mp4#t=3,6');
+  assert.deepEqual(last(), { type: 'show-file', path: '../../assets/two words.mp4' });
+  h.bridge.openInStudio('timelines/05/still.png');
+  assert.deepEqual(last(), { type: 'open', link: 'still.png' }, 'its own');
+  h.bridge.openInStudio('.openfilm/canvas.json#n7');
+  assert.deepEqual(last(), { type: 'open', link: '.openfilm/canvas.json#n7' }, 'a board is the project\'s');
+
+  /* one pointed at in the timeline (its library, its canvas) is the project's to the chat, and shown wherever it is pressed */
+  const refers = [];
+  h.bridge.onRefer((reference) => refers.push(reference));
+  h.navigate('/projects/t5');
+  h.requests[1].respond({ projects: [project()] });
+  await tick();
+  h.requests[2].respond({ project: { id: 't5', name: '05', path: '/projects/Untitled/timelines/05' } });
+  await tick();
+  h.host.refer({ ...media, id: '../../assets/a.mp4', link: '../../assets/a.mp4', owner: 'library', data: { kind: 'file', path: '../../assets/a.mp4', fileKind: 'video' } });
+  await tick();
+  assert.equal(refers.at(-1).link, 'assets/a.mp4');
+  h.host.refer({ id: '.openfilm/canvas.json#n7', link: '.openfilm/canvas.json#n7', owner: 'canvas', kind: 'node', label: 'n7', facts: 'node n7' });
+  await tick();
+  assert.equal(refers.at(-1).link, '.openfilm/canvas.json#n7');
+  h.bridge.showInStudio(refers.at(0));
+  assert.deepEqual(last(), { type: 'show-file', path: '../../assets/a.mp4' });
+  h.listParts({ owner: 'a', shown: 'a', tabs });
+  h.bridge.showInStudio(refers.at(0));
+  assert.deepEqual([last().type, last().reference.link], ['show-reference', 'assets/a.mp4']);
 });
 
 test('a page opened on a timeline (reloaded there, the app reopened on it): the chat is the project\'s around it', async () => {
@@ -336,4 +549,31 @@ test('a page opened on a timeline (reloaded there, the app reopened on it): the 
   /* its events again (a reconnect): it stays the project's */
   h.sockets[0].emit({ type: 'project', project: vertical });
   assert.equal(h.changed.at(-1).id, 'a');
+  /* Even if the rename was missed, the reconnected timeline belongs to the same chat. */
+  h.reconnect();
+  const parent = project('Renamed');
+  h.sockets.at(-1).emit({ type: 'project', parent, project: { ...vertical, path: parent.path + '/timelines/Vertical' } });
+  assert.deepEqual(h.changed.at(-1), shown(parent));
+  assert.equal(h.bridge.shownPart(), 'timelines/Vertical/');
+});
+
+test('the first paint follows the system without locking Electron to its current color', () => {
+  for (const [saved, dark, mode, color] of [
+    [null, false, 'system', 'light'], [null, true, 'system', 'dark'],
+    ['system', true, 'system', 'dark'], ['invalid', false, 'system', 'light'],
+    ['light', true, 'light', 'light'], ['dark', false, 'dark', 'dark'],
+  ]) {
+    const h = harness('/', { saved, dark });
+    assert.equal(h.initialColor, color);
+    assert.deepEqual(h.themes, [mode]);
+  }
+});
+
+test('switching to System reaches Electron even when the current colour stays dark', () => {
+  const h = harness();
+  h.showTheme('dark', 'dark');
+  h.showTheme('system', 'dark');
+  h.showTheme('system', 'light');
+  h.showTheme('light', 'light');
+  assert.deepEqual(h.themes.slice(-4), ['dark', 'system', 'system', 'light']);
 });

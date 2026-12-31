@@ -6,6 +6,7 @@
  * A caller uses the processor's own encoder when the chip has none, and when the chip's fails partway (`broken`).
  */
 import { execFile, spawn } from 'node:child_process';
+import { parseFfprobeJson } from './ffprobe-json.mjs';
 import { readdirSync } from 'node:fs';
 
 /** @typedef {'h264' | 'hevc' | 'av1' | 'prores'} ChipCodec */
@@ -227,13 +228,14 @@ function works(encoder, { key, dimensions }) {
 }
 
 /** Try a moment of video. A probe occupies a real session just like a render.
- * @param {string[]} options @param {string} [size] @returns {Promise<Trial>} */
-function encoderTrial(options, size = '640x360') {
+ * @param {string[]} options @param {string} [size] @param {string} [inputFormat] @returns {Promise<Trial>} */
+function encoderTrial(options, size = '640x360', inputFormat = '') {
   const encoder = options[options.indexOf('-c:v') + 1];
   return withNvencSlot(encoder, () => new Promise((done) => {
     // Use a single frame for large dimensions. A hung driver needs SIGKILL.
     const frames = size.split('x').some(n => Number(n) > 2160) ? '1' : '10';
-    const proc = execFile('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=30`, '-frames:v', frames,
+    const source = `testsrc2=size=${size}:rate=30` + (inputFormat ? `,format=${inputFormat}` : '');
+    const proc = execFile('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', source, '-frames:v', frames,
       ...options, '-f', 'null', '-'], { timeout: 20_000, killSignal: 'SIGKILL', windowsHide: true }, (error, _stdout, stderr) => {
         if (!error) done('ok');
         else if (nvencBusy(encoder, stderr || error)) done('busy');
@@ -241,6 +243,18 @@ function encoderTrial(options, size = '640x360') {
       });
     watchProbe(proc);
   }));
+}
+
+// An eight-bit HEVC session does not establish Main 10 support. Feed the encoder
+// ten-bit frames and forbid an implicit conversion back to eight bits.
+export async function nvencMain10() {
+  const key = 'hevc_nvenc:main10';
+  if (!tried.has(key)) {
+    rememberTrial(tried, key, encoderTrial([
+      ...hardwareOptions('hevc_nvenc', 2e6), '-profile:v', 'main10', '-pix_fmt', '+p010le',
+    ], undefined, 'p010le'));
+  }
+  return await tried.get(key) === 'ok';
 }
 
 /** Request a software-only Main 10 session with the VideoToolbox options tested on macOS. */
@@ -556,7 +570,7 @@ export function cudaScale() {
  * cannot run on the hardware decoder (e.g. 10-bit 4:2:2 H.264, software-decoded ProRes fed to `scale_cuda`, or a
  * rotated clip hitting a CPU transpose filter on CUDA frames), rather than a broken GPU driver.
  */
-const FILE_UNSUPPORTED_DECODE = /No support for codec .+ profile|Chroma format .+ is not supported|Impossible to convert between the formats supported by the filter/i;
+const FILE_UNSUPPORTED_DECODE = /No support for codec .+ profile|Chroma format .+ is not supported|Impossible to convert between the formats supported by the filter|transpose_cuda|display_rotation/i;
 /**
  * Specific NVENC session-limit / transient VRAM allocation errors that should fall back for the current clip without
  * permanently disabling NVENC for the rest of this launch.
@@ -687,12 +701,35 @@ export function legacyMpegColor(file, tags) {
   };
 }
 
+// The cache is addressed before probing. Keep unrelated files and existing
+// Mac MPEG cache keys unchanged when the Windows AVI conversion changes.
+/** @param {string} file */
+const windowsAvi = file => process.platform === 'win32' && /\.avi$/i.test(file);
+/** @param {string} file */
+export const playbackColorTarget = file => legacyMpegTarget(file) || windowsAvi(file);
+/** @param {string} file */
+export const playbackColorKey = file => legacyMpegTarget(file) ? ' 601 gamut 1' : windowsAvi(file) ? ' mjpeg 601 full 1' : '';
+
+/** @param {string} file @param {Record<string, string>} tags */
+export function playbackColor(file, tags) {
+  if (!windowsAvi(file)) return legacyMpegColor(file, tags);
+  // Windows browser playback can interpret the full-range JPEG compatibility
+  // copy as limited-range HD. Convert the samples and label the copy together.
+  if (tags.codec_name !== 'mjpeg' || tags.color_range !== 'pc' || tags.color_space !== 'bt470bg' ||
+      [tags.color_primaries, tags.color_transfer].some(v => v && !['unknown', 'bt709'].includes(v))) return null;
+  return {
+    filter: 'scale=iw:ih:flags=lanczos:in_color_matrix=bt601:out_color_matrix=bt709:in_range=pc:out_range=tv,' +
+      'scale=iw:ih:flags=lanczos,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv',
+    tags: { color_primaries: 'bt709', color_transfer: 'bt709', color_space: 'bt709', color_range: 'tv' },
+  };
+}
+
 /** The color tags of a video's first picture stream (none when ffprobe can't say). @param {string} file @param {boolean} [includeCodec] */
 export function colorTagsOf(file, includeCodec = false) {
   return new Promise((done) => {
     execFile('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', `stream=color_primaries,color_transfer,color_space,color_range${includeCodec ? ',codec_name' : ''}`, '-of', 'json', file],
       { windowsHide: true }, (error, stdout) => {
-        try { done(error ? {} : JSON.parse(String(stdout)).streams?.[0] ?? {}); } catch { done({}); }
+        try { done(error ? {} : parseFfprobeJson(String(stdout)).streams?.[0] ?? {}); } catch { done({}); }
       });
   });
 }

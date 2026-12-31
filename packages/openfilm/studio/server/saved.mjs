@@ -24,12 +24,15 @@ import { existsSync, createReadStream, realpathSync } from 'node:fs';
 import { copyFile, cp, lstat, mkdir, readFile, readdir, readlink, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, sep } from 'node:path';
 import { clipKind } from '../../src/media-kind.mjs';
-import { chosenFolder, savedRoot } from '../../src/locations.mjs';
+import { chosenFolder, inAssetFolder, savedRoot } from '../../src/locations.mjs';
 import { readableLink } from '../../src/media-links.mjs';
 import { HttpError } from './http.mjs';
-import { bringIn, cleanName, importFile, inProject, inside, kindOf, readable } from './files.mjs';
+import { addCredits } from './credits.mjs';
+import { bringIn, byPath, cleanName, importFile, inProject, inside, kindOf, listingEntries, readable } from './files.mjs';
 import { BUILT_IN, builtInRoot, fetchLibrary, libraryIndex } from './library.mjs';
 import { fromPlugins } from './plugin-hooks.mjs';
+import { activeFileSpace, requireSpace } from './file-spaces.mjs';
+import { ensureConfiguredSaved } from './saved-location.mjs';
 
 /** `text` without the runs at its ends of the characters `edge` takes, one pass each way (an end-anchored regex such as `-+$` scans every run again: quadratic on a long one) */
 const trimEnds = (/** @type {string} */ text, /** @type {(c: string) => boolean} */ edge) => {
@@ -70,7 +73,7 @@ const BUNDLE = 'saved.json';
 export async function libraryRoot() {
   const root = savedRoot();
   if (!process.env.OPENFILM_SAVED && chosenFolder('savedFolder')) {
-    if (!(await stat(root).catch(() => null))?.isDirectory()) throw new HttpError(409, `The asset library is unavailable at ${root}. Reconnect its disk and try again.`);
+    if (!await ensureConfiguredSaved(root)) throw new HttpError(409, `The asset library is unavailable at ${root}. Reconnect its disk and try again.`);
   } else {
     await mkdir(root, { recursive: true });
   }
@@ -94,29 +97,34 @@ export const libraryPath = (/** @type {string} */ rel) => (rel ? `${LIBRARY}/${r
 /**
  * Read one directory. Recursive reads are reserved for an explicit search; directory links are never traversed
  * merely because they appear in a listing. Known link kinds avoid stat/realpath calls into unopened NAS folders.
- * @param {{ at?: string; recursive?: boolean; known?: { folders: string[]; files: { path: string; kind: string; size: number; mtime: number; added: number; saved?: object }[]; links: Record<string, { to: string; missing?: true }> } | null }} [options]
+ * @param {{ at?: string; recursive?: boolean; skipFolder?: string; known?: { folders: string[]; files: { path: string; kind: string; size: number; mtime: number; added: number; saved?: object }[]; links: Record<string, { to: string; missing?: true }> } | null }} [options]
  */
-export async function listLibrary({ at = '', recursive = false, known = null } = {}) {
+export async function listLibrary({ at = '', recursive = false, skipFolder, known = null } = {}) {
   const root = await libraryRoot();
   const rel = libraryRel(at);
   /** @type {{ path: string, kind: string, size: number, mtime: number, added: number, saved?: object }[]} */ const files = [];
   /** @type {string[]} */ const folders = [];
   /** @type {Record<string, { to: string, missing?: true }>} */ const links = {};
   const knownFolders = new Set(known?.folders ?? []);
-  const knownFiles = new Map((known?.files ?? []).map(file => [file.path, file]));
+  // Only a symbolic link needs its previous file entry. Most local walks see none.
+  /** @type {Map<string, typeof files[number]> | undefined} */
+  let knownFiles;
   let missing = false;
   const external = Object.keys(known?.links ?? {}).some(path => knownFolders.has(path) && (libraryPath(rel) === path || libraryPath(rel).startsWith(`${path}/`)));
   async function walk(/** @type {string} */ here) {
     const absDir = here ? join(root, here) : root;
     const entries = await readdir(absDir, { withFileTypes: true });
-    const visit = async (/** @type {import('node:fs').Dirent} */ entry) => {
+    const visit = async (/** @type {import('node:fs').Dirent} */ entry, /** @type {import('node:fs').Stats | null | undefined} */ found = undefined) => {
       if (entry.name.startsWith('.')) return;
       const path = here ? `${here}/${entry.name}` : entry.name;
+      /* the folders OpenFilm keeps their subjects, boards and materials in have places of their own in Assets */
+      if (inAssetFolder(path)) return;
       const key = libraryPath(path);
       const abs = join(root, path);
       if (entry.isSymbolicLink()) {
         const to = await readlink(abs).catch(() => '');
         const target = isAbsolute(to) ? to : join(dirname(abs), to);
+        knownFiles ??= new Map((known?.files ?? []).map(file => [file.path, file]));
         const oldFile = knownFiles.get(key);
         const oldLink = known?.links[key];
         // App-created connections are registered at creation. Legacy unclassified links need one kind lookup.
@@ -131,16 +139,20 @@ export async function listLibrary({ at = '', recursive = false, known = null } =
         const bundle = external ? null : await readBundle(abs);
         if (bundle) { files.push(bundleEntry(path, bundle)); return; }
         folders.push(key);
-        if (recursive) await walk(path);
+        if (recursive && path !== skipFolder) await walk(path);
         return;
       }
       if (!entry.isFile()) return;
-      const info = await stat(abs).catch(() => null);
+      const info = found === undefined ? await stat(abs).catch(() => null) : found;
       if (info) files.push({ path: key, kind: kindOf(entry.name), size: info.size, mtime: Math.round(info.mtimeMs), added: Math.round(info.birthtimeMs || info.mtimeMs) });
     };
+    if (recursive) {
+      for await (const { entry, info } of listingEntries(absDir, entries)) await visit(entry, info);
+      return;
+    }
     let next = 0;
     const worker = async () => { while (next < entries.length) await visit(entries[next++]); };
-    await Promise.all(Array.from({ length: Math.min(recursive ? 1 : 8, entries.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(8, entries.length) }, worker));
   }
   try { if (rel) await stat(readable(root, rel)); await walk(rel); }
   catch (error) {
@@ -148,7 +160,7 @@ export async function listLibrary({ at = '', recursive = false, known = null } =
     if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EIO', 'ENOTCONN', 'ESTALE'].includes(code ?? '') && !Object.keys(known?.links ?? {}).some(path => libraryPath(rel) === path || libraryPath(rel).startsWith(`${path}/`))) throw error;
     missing = true;
   }
-  files.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }));
+  files.sort(byPath);
   folders.sort();
   return { files, folders, made: folders, pages: [], links, at: libraryPath(rel), missing };
 }
@@ -288,19 +300,37 @@ export const bundleSizes = (/** @type {{ durationMs?: number, w?: number, h?: nu
  * @param {string} root @param {string} rel @param {Omit<SaveOptions, 'poster'> & { poster?: () => Promise<Buffer | null> }} [o]
  */
 export async function saveFile(root, rel, o = {}) {
+  const save = await prepareSaveFile(root, rel, o);
+  return save();
+}
+
+/**
+ * Resolve every source before publishing the first item in a batch. Keep the
+ * copy lazy so a bad file or page dependency leaves its valid siblings alone.
+ * @param {string} root @param {string} rel @param {Omit<SaveOptions, 'poster'> & { poster?: () => Promise<Buffer | null> }} [o]
+ */
+export async function prepareSaveFile(root, rel, o = {}) {
   if (typeof rel !== 'string' || !rel || rel.startsWith('/') || rel.split('/').includes('..')) throw new SavedError('a file of the project, please', 400);
   const source = inProject(root, rel);
-  if (!source || !(await stat(source).catch(() => null))?.isFile()) throw new SavedError('That file is not in the project any more.', 404);
+  const info = source ? await stat(source).catch(() => null) : null;
+  if (!source || !info?.isFile()) throw new SavedError('That file is not in the project any more.', 404);
+  if (!info.size) throw new SavedError('the file is empty', 400);
   const into = libraryRel(o.into ?? LIBRARY);
   if (clipKind(rel) === 'page') {
     const files = await pageNeeds(root, rel);
     if (!files.includes(rel)) files.unshift(rel);
     const name = o.name?.trim() || rel.split('/').pop()?.replace(/\.[^.]+$/, '') || rel;
-    return keepBundle(root, files, { kind: 'page', path: rel, ...bundleSizes(o) }, name, into, o.poster ?? null);
+    for (const file of files) {
+      if (!(await stat(readable(root, file)).catch(() => null))?.isFile()) throw new SavedError('A file of that page is missing.', 404);
+    }
+    return () => keepBundle(root, files, { kind: 'page', path: rel, ...bundleSizes(o) }, name, into, o.poster ?? null);
   }
-  const lib = await libraryRoot();
-  const { path } = await importFile(lib, into ? `${into}/${basename(rel)}` : basename(rel), createReadStream(source));
-  return libraryPath(path);
+  if (!cleanName(basename(rel))) throw new SavedError('a name, please', 400);
+  return async () => {
+    const lib = await libraryRoot();
+    const { path } = await importFile(lib, into ? `${into}/${basename(rel)}` : basename(rel), createReadStream(source));
+    return libraryPath(path);
+  };
 }
 
 /**
@@ -324,26 +354,33 @@ export async function copyFromLibrary(from, into, as) {
   const named = typeof as === 'string' && cleanName(as) && info.isFile() ? `${cleanName(as)}${posix.extname(at)}` : basename(at);
   const name = freeName(parent, named);
   await cp(at, join(parent, name), { recursive: true });
-  return into ? `${into}/${name}` : name;
+  const dest = into ? `${into}/${name}` : name;
+  if (info.isFile() && rel.startsWith('community/')) {
+    const { items, packs } = /** @type {Pick<import('./community-library.mjs').Catalog, 'items' | 'packs'>} */ (libraryIndex());
+    const item = items.find((it) => it.id === rel);
+    if (item) await rememberCredit(dest, item, packs.find((p) => p.id === item.group));
+  }
+  return dest;
 }
 
 /**
  * A pack of the Community's media (footage, pictures, recordings) kept as a folder of the person's own: a new folder at
- * the top of the library folder, named after the pack, with each of its files fetched and copied in under its name
+ * the top of the active file space, named after the pack, with each of its files fetched and copied in under its name
  * (in `lang`, else English), as files the person put there. Returns the folder's place in the library. Throws when
  * there is no such pack, it has no media, or a file cannot be fetched (the folder keeps what came before it).
  * @param {unknown} packId @param {unknown} lang
  */
 export async function savePack(packId, lang) {
-  const index = /** @type {{ packs: { id: string, name: Record<string, string>, items?: string[] }[], items: { id: string, kind: string, name: Record<string, string> }[] }} */ (libraryIndex());
+  const index = /** @type {Pick<import('./community-library.mjs').Catalog, 'items' | 'packs'>} */ (libraryIndex());
   const pack = index.packs.find((p) => p.id === packId);
   if (!pack) throw new SavedError('There is no such pack.', 404);
   const said = (/** @type {Record<string, string>} */ words) => (typeof lang === 'string' && words[lang]) || words.en || Object.values(words)[0] || '';
   const files = (pack.items ?? []).map((id) => index.items.find((it) => it.id === id)).filter((it) => it?.kind === 'file');
   if (!files.length) throw new SavedError('That pack has no media to keep in a folder.', 409);
   const lib = await libraryRoot();
-  await mkdir(lib, { recursive: true });
-  const name = freeName(lib, cleanName(said(pack.name)) || 'Media');
+  const space = await activeFileSpace(lib);
+  await requireSpace(lib, space.dir);
+  const name = posix.join(space.dir, freeName(join(lib, space.dir), cleanName(said(pack.name)) || 'Media'));
   const dir = join(lib, name);
   await mkdir(dir);
   for (const item of files) {
@@ -351,7 +388,9 @@ export async function savePack(packId, lang) {
     const at = await fetchLibrary(item.id);
     if (!at) throw new SavedError('A file of that pack could not be fetched: check the connection and try again.', 502);
     const ext = posix.extname(item.id);
-    await copyFile(at, join(dir, freeName(dir, `${cleanName(said(item.name)) || 'Media'}${ext}`)));
+    const file = freeName(dir, `${cleanName(said(item.name)) || 'Media'}${ext}`);
+    await copyFile(at, join(dir, file));
+    await rememberCredit(`${name}/${file}`, item, pack);
   }
   return name;
 }
@@ -380,34 +419,82 @@ export async function copyIn(from, files, to, fresh = false) {
  * OpenFilm's own library, library.mjs): a file imported into its assets/ (as one from the computer is), or a bundle's
  * files copied to `saved/<its place>/` there (a file there already is kept as it is, but OpenFilm's line of words) and
  * the clip, a group's clips or the page, with their files' places there. OpenFilm's things go to `saved/openfilm/<its place, one name>/`.
+ * `film`: the project whose film it is for, when `root` is not it (tried.mjs: tried on the film, nothing credited).
+ * `as`: what a file of the person's that is heard is for in the film (SOUND_PLACES): a film tells its music by where it is.
  * @param {string} root @param {unknown} path
- * @param {{ mode?: 'copy' | 'link' }} [options]
+ * @param {{ mode?: 'copy' | 'link' | 'auto', film?: string, as?: 'music' | 'sfx' | undefined }} [options]
  * @returns {Promise<{ clip: Record<string, unknown> & { src: string }, keyframes?: Record<string, string> } | { clips: { track: number, at: number, clip: Record<string, unknown> & { src: string } }[], keyframes?: Record<string, string> } | { path: string }>}
  */
 export async function takeSaved(root, path, options = {}) {
   const taken = await takeOnce(root, path, options);
-  await creditTaken(root, path);
+  if (!options.film) await creditTaken(root, path);
   return taken;
 }
 
 /**
- * A thing of the Community's whose licence asks to be credited (`credit`, an emoji's MIT notice): its line in the
- * project's CREDITS.md (as an example film keeps its own), written once. Its licence's text came with its files.
+ * Keep the supplied credit. For CC BY, include the source and licence even when the catalog has no custom credit.
+ * Record changes separately when editing the work. An import alone tells us nothing about those changes.
  * @param {string} root @param {unknown} path
  */
-async function creditTaken(root, path) {
+export async function creditTaken(root, path) {
   if (typeof path !== 'string' || !path.startsWith(`${BUILT_IN}/community/`)) return;
   const rel = path.slice(BUILT_IN.length + 1);
-  const item = /** @type {{ id: string, cid?: string, name?: Record<string, string>, credit?: string, license?: string }[]} */ (/** @type {{ items: unknown[] }} */ (libraryIndex()).items).find((it) => it.id === rel);
-  if (!item?.credit) return;
-  const line = `- ${item.name?.en ?? item.cid ?? rel} (${item.cid ?? rel}): ${item.credit}${item.license ? ` — ${item.license}` : ''}`;
-  const file = join(root, 'CREDITS.md');
-  const was = await readFile(file, 'utf8').catch(() => '');
-  if (was.split('\n').includes(line)) return;
-  await writeFile(file, `${was ? `${was.replace(/\n*$/, '')}\n` : '# Credits\n\n'}${line}\n`);
+  const { items, packs } = /** @type {Pick<import('./community-library.mjs').Catalog, 'items' | 'packs'>} */ (libraryIndex());
+  const item = items.find((it) => it.id === rel);
+  if (!item) return;
+  const pack = packs.find((p) => p.id === item.group);
+  const source = communityCredit(item, pack);
+  if (!source) return;
+  const of = `${creditText(item.name.en ?? item.cid ?? rel)} (${item.cid ?? rel})`;
+  let says = source.credit;
+  for (const link of [source.page, source.license === CC_BY ? CC_BY : null]) {
+    if (link && !says.split(/\s+/).includes(link)) says += ` ${link}`;
+  }
+  await addCredits(root, [{ of, says }]);
 }
 
-/** takeSaved's taking, before its credit. @param {string} root @param {unknown} path @param {{ mode?: 'copy' | 'link' }} options */
+const CC_BY = 'https://creativecommons.org/licenses/by/4.0/';
+/** Community metadata is text, not markup in a project's shared Markdown file. */
+const creditText = (/** @type {string} */ text) => text.replace(/\s+/g, ' ').trim().replace(/[\\`*\[\]<>~|]/g, '\\$&');
+
+/** Only copy public links to the credits, never a signed URL or one containing credentials. */
+function sourcePage(/** @type {unknown} */ url) {
+  if (typeof url !== 'string' || !/^https?:\/\/[^\s<>`\\\[\]]+$/i.test(url) || !URL.canParse(url)) return null;
+  const link = new URL(url);
+  if (link.username || link.password) return null;
+  for (const key of [...link.searchParams.keys(), ...new URLSearchParams(link.hash.slice(1)).keys()]) {
+    if (/(?:token|secret|password|credential|signature|api[-_]?key|^key$|^sig$|^auth$)/i.test(key)) return null;
+  }
+  return link.href;
+}
+
+/** @param {import('./community-library.mjs').Item} item @param {import('./community-library.mjs').Pack | undefined} pack */
+function communityCredit(item, pack) {
+  const license = item.license ?? pack?.license;
+  const credit = item.credit?.trim();
+  if (!credit && license !== 'CC-BY-4.0') return null;
+  const by = `@${item.by}`;
+  const line = creditText(`${credit || by}${license ? ` — ${license}` : ''}`);
+  if (license !== 'CC-BY-4.0') return { by, credit: line, license };
+  /* Share uses the same address for individual items and packs (work-links.ts). */
+  const page = sourcePage(item.source?.url) ?? (pack ? `https://openfilm.dev/packs/${pack.id.split('/').map(encodeURIComponent).join('/')}` : undefined);
+  return { by, credit: line, page, license: CC_BY };
+}
+
+/** Keep the credit on media saved to the personal library for later import (asset-library.mjs sourceLine).
+ * @param {string} path @param {import('./community-library.mjs').Item} item @param {import('./community-library.mjs').Pack | undefined} pack */
+async function rememberCredit(path, item, pack) {
+  const source = communityCredit(item, pack);
+  const picture = item.media === 'image' || item.media === 'video';
+  if (!source && !picture) return;
+  const { noteSource } = await import('./asset-library.mjs');
+  await noteSource(libraryPath(path), source ? { ...source, community: true } : undefined, picture ? item.id : undefined);
+}
+
+/** Where a project keeps a sound that is said to be music, or an effect (film-doc.mjs soundRole reads it so). */
+const SOUND_PLACES = { music: 'assets/audio/music', sfx: 'assets/audio/sfx' };
+
+/** takeSaved's taking, before its credit. @param {string} root @param {unknown} path @param {{ mode?: 'copy' | 'link' | 'auto', film?: string, as?: 'music' | 'sfx' | undefined }} options */
 async function takeOnce(root, path, options) {
   const builtIn = typeof path === 'string' && path.startsWith(`${BUILT_IN}/`);
   const lib = builtIn ? builtInRoot() : await libraryRoot();
@@ -421,19 +508,20 @@ async function takeOnce(root, path, options) {
   const at = filter ? inside(lib, FILTER_LAYER) : (builtIn ? await fetchLibrary(rel) : null) ?? readable(lib, rel);
   const info = await stat(at).catch(() => null);
   if (!info) throw new SavedError('That is not in Saved any more.', 404);
+  const place = (options.as && !builtIn && SOUND_PLACES[options.as]) || 'assets';
   if (info.isFile() && !builtIn && options.mode) {
-    const [landed] = await bringIn(root, 'assets', [at], options.mode);
+    const [landed] = await bringIn(root, place, [at], options.mode);
     if (!landed) throw new SavedError('That is not in Saved any more.', 404);
     return { path: landed };
   }
   /* a file the person linked into Saved (kept on another disk, often big) comes in as media from this computer does:
      taking no room where the disk allows, big media from another disk linked where it is */
   if (info.isFile() && !builtIn && !realpathSync.native(at).startsWith(`${realpathSync.native(lib)}${sep}`)) {
-    const [landed] = await bringIn(root, 'assets', [at], 'auto');
+    const [landed] = await bringIn(root, place, [at], 'auto');
     if (!landed) throw new SavedError('That is not in Saved any more.', 404);
     return { path: landed };
   }
-  if (info.isFile()) return { path: (await importFile(root, `assets/${basename(rel)}`, createReadStream(at))).path };
+  if (info.isFile()) return { path: (await importFile(root, `${place}/${basename(rel)}`, createReadStream(at))).path };
   const item = await readBundle(at);
   if (!item) throw new SavedError('That is a folder: open it and pick what is in it.', 400);
   /* its place in the project: the library's, made a name a page's address takes as it is */
@@ -453,6 +541,6 @@ async function takeOnce(root, path, options) {
      `taken`), under names free there */
   const keyframes = item.keyframes && typeof item.keyframes === 'object' ? { keyframes: item.keyframes } : {};
   /* `whole`: clips saved to go in as one (a preset), which the plugin that plays them puts in so */
-  if (item.kind === 'group') return takenByPlugins(root, { clips: item.clips.map((/** @type {any} */ c) => ({ track: c.track, at: c.at, clip: { ...c.clip, src: `${base}/${c.clip.src}` } })), ...keyframes, ...(item.whole === true ? { whole: true } : {}) });
-  return takenByPlugins(root, { clip: { ...item.clip, src: `${base}/${item.clip.src}` }, ...keyframes });
+  if (item.kind === 'group') return takenByPlugins(options.film ?? root, { clips: item.clips.map((/** @type {any} */ c) => ({ track: c.track, at: c.at, clip: { ...c.clip, src: `${base}/${c.clip.src}` } })), ...keyframes, ...(item.whole === true ? { whole: true } : {}) });
+  return takenByPlugins(options.film ?? root, { clip: { ...item.clip, src: `${base}/${item.clip.src}` }, ...keyframes });
 }

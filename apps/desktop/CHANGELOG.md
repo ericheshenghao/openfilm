@@ -1,5 +1,604 @@
 # @openfilm/desktop
 
+## 0.6.3
+
+### Patch Changes
+
+- Community event cards and detail pages now show the same deadline. In Simplified Chinese, both show Beijing time even when your computer uses another time zone.
+
+- New badges appear without waiting for the reverse or 3D model. The reveal reuses the notification thumbnail and prepares the next two portraits as you go.
+
+- Chat now shows the click and drag instructions above the timeline only on hover.
+
+- In Creative picks on Home, the Events tab now sits right after Recommended and has a warm gold accent.
+
+- About and Check for Updates now label only the running beta build, even when you change which updates you receive.
+
+- Home now shows the New Year gift before claims open and tells you when to return. New activities appear ahead of the first Film of the Week and Ambassador events, with matching labels on the cards.
+
+- Opening a New Year Film Festival event no longer flashes the regular Creator events list while the app checks festival availability.
+
+- The New Year Film Festival now lists the beta thank-you gift before the New Year red envelope.
+
+- The New Year festival’s rules now say that the annual offer is 25% off the monthly price, with the usual annual saving not added on top.
+
+- Setup and new chats default to the first available assistant on your computer. OpenFilm is the fallback when none are ready. Existing conversations and manual selections keep their assistant.
+
+- Switching between Studio and Chat pauses the player you leave. Closing the Browser workbench closes all its web tabs for that project and stops their audio.
+
+- The Chat and Studio switch stays in the sidebar when it folds. A new badge stays in the title bar across pages and projects until you open or dismiss the notice.
+
+- OpenFilm follows your system's light or dark appearance by default, including during setup. You can still choose a fixed theme in Settings.
+  
+  The assistant chooser keeps its icons in a consistent order as it checks installed apps. The Codex icon now uses the theme's text color.
+
+- Cut's bar under the picture no longer has a mute button and a volume slider. Full screen keeps its own volume, and a film turned down there is heard as before when you leave it.
+
+- The welcome window is slightly larger. The Chat and Studio previews now show Tools below Assets. The festival flower spins on hover, and release notes wait until you leave the guide.
+  
+  The festival guide plays First Solo Flight with sound when you press play and shows how to edit a film with built-in DeepSeek.
+
+- The welcome guide keeps your preview visible until the workspace is ready. On Mac, the window opens smoothly around it. Both effects respect Reduce Motion.
+
+- The welcome comes once. When another program was using OpenFilm's port, the app started at another address each time and took everyone for someone new, so the welcome came back at every start, and the theme and sidebar were forgotten. The app now remembers the welcome itself, by its version, and keeps to one spare address.
+
+- Creative picks on Home now shows vertical and square covers whole, as the Community does, instead of cutting their titles off. The preview that plays as you point at a film is whole too.
+
+- What you share with the Community no longer says where it was taken. Phones, action cameras and drones write the place into clips and photos; it is now left out of the copy that is sent, with picture and sound unchanged and your own files as they were. A film shared before with such clips goes out without it once you share it again.
+
+## 0.6.2
+
+### Patch Changes
+
+- The recommended tools on Home now alternate between skills and connectors, starting with Remake any video and Blender. Unsplash joins the row for finding photos.
+
+- Keep animated shots moving through a dissolve in preview and export. Show linked captions on the timeline and retry brief read failures. Allow slow HTML clips to finish starting up and identify the clip and cause when an export cannot load one.
+
+- Antigravity now lets you pick an answer or type your own under Other on the same card, without asking the question twice.
+
+- Open a new badge when you are ready to see a 3D reveal, or revisit the animation in your collection. Hidden badges stay a surprise until you open them.
+
+- Failed browser steps in desktop chat now name the action and explain what went wrong. URLs, typed text and raw tool output stay out of the activity row.
+
+- Project, skill and plugin sizes now advance to the next unit when rounded. A size of 1,048,064 bytes displays as "1.0 MB", and a size just below 1 GB displays as "1.0 GB".
+
+- Keywords in subtitles. In a caption track's Captions tab, press a word (or drag across several) to make it stand out, in one color and size of your own, or let your agent pick the keywords of the whole track at once. They stay on their words when the film is cut again, also those an agent marked in the file, which were lost before, and an exported 剪映 or CapCut project has them in their color.
+
+- Double-click a caption on the picture to type in it there. Enter or a press elsewhere keeps the words, Escape gives them up. Before, a caption's words could only be changed in the inspector.
+
+- CodeBuddy works after switching to an account of its other site, China or international, and is no longer shown as signed out once you have signed in again in a terminal.
+
+- CodeBuddy's steps say what they are: reading a file, running a command. A step that failed names its file or command, where it only said that a tool call had failed.
+
+- Color follows the hand: while a slider, a curve or a wheel is dragged the picture is drawn through one step after another, not only once the hand rests, and what was saved a moment before no longer comes back over it. The rest of Studio goes on while a color is prepared, and a copy begun for a color you have changed since is given up.
+
+- Scopes in Cut's Color tab: waveform, RGB parade, vectorscope and histogram of the clip in hand, over the sliders and on every page of the color. They move with a slider as it is dragged and with the film as it plays.
+
+- Films and articles now load their next pages independently. Opening the Community no longer hides later articles when the film list finishes loading last.
+
+- What you write in a conversation no longer flickers between one line and two when it just about fills the box.
+
+- Connecting a service survives one dropped connection while OpenFilm looks up how to sign in, and says when the service cannot be reached instead of going on to a sign-in that cannot work. The Figma guide and the instructions for Asana, Baidu Netdisk, Box, iQIYI, Shopify and WeCom say more clearly how to tell whether each is ready.
+
+- Signed-in creators can collect personal editing badges, choose which ones appear on their profile, and browse other creators’ featured badges. The service evaluates editing measurements and grants awards. Undiscovered badges stay anonymous. Signed-out editing stays private and does not track achievements.
+
+  Click or tap a badge to flip it over. Drag it to inspect the details from any angle.
+
+- Settings → Account: with the pointer on the credits left, each kind of credits says how many there are and when they expire.
+
+- With the main track magnet off, click the ruler past the end of the film and paste to leave a gap. The film only grows when you paste, and the playhead lands on the first frame of the copy.
+
+- Cut keeps the timeline responsive on dense edits and suspends background previews when memory runs low. Split follows mouse preview when it is visible. Shift+F freezes a frame of the selected video.
+
+  Creator Studio accepts a dropped video and keeps separate cover images for each aspect ratio. Review them before handing off to each platform.
+
+- Cut snaps adjacent video shots together more reliably and avoids missing a frame when placing a batch of videos. Select overlapping shots and choose “Trim subframe overlaps” to shorten the outgoing shots in one undoable edit.
+
+  Expand Tools below Assets in the sidebar to open Skills, Connectors, Plugins and Voices. Preview skills before using them, manage installed skills in their own tab, and right-click Tools to choose one of ten icons for the sidebar and chat. Remove individual entries from Recent in the slash menu without changing your draft or installed tools.
+
+  WeChat Channels now checks the account name after QR sign-in and account selection. Retry detection in the same window if the site has not finished loading.
+
+- Inspect multiple sources together, check a timeline before rendering and use `film render --review` to inspect the exported picture and sound. The report includes frames around cuts, audio levels and quiet intervals. Film guides now load detailed topics on demand.
+
+  The built-in agent can recover from an answer cut off before it took an action. It reuses earlier evidence during long jobs. CodeBuddy refreshes its model list, and the chat input no longer shows a scrollbar for a short placeholder.
+
+- Doubao voice-over is TTS 3.0 only: TTS 2.0 is taken down. Every voice picked before still speaks, by the same person in TTS 3.0, or by the nearest voice where 3.0 has none, and the run says which. Two voices of its list that were missing, Rory and Chip, are in the library, and the ready-made presenters speak with TTS 3.0's. Dialogues of two voices are as they were. When Doubao is making as many voice-overs at once as the account takes, the next one waits for a place, and is no longer told as an empty balance.
+
+- A 剪映 or CapCut draft, or an XML project, no longer fails with "page.evaluate: Target page, context or browser has been closed" when the browser reading the film crashes or runs out of memory: it goes on in a new one, and a clip that ends it each time comes over drawn as a video instead.
+
+- Subtitles in an exported 剪映 or CapCut project keep the lines, place and size they have in the film. A long line is no longer broken a second time by the editor, which drew it over the translation under it. Subtitles and titles also no longer come with a text box 0 wide and 0 high.
+
+- A 剪映 or CapCut draft, or a Premiere Pro, DaVinci Resolve or Final Cut Pro project, no longer fails with "fade [0.45, 0] is longer than the clip (0.44 s)" when a clip as short as its fade is drawn on the project's whole frames: the fade is shortened with it. Timelines that each went out alone and failed together, at the frame rate of the one shown, go out together too.
+
+- Jianying and CapCut drafts now use one smaller H.264 copy for cuts from the same opaque 8-bit SDR VP9 recording. The copy keeps the original resolution and frame rate. The progress bar accounts for the full length of each video being converted.
+
+- Words in a 剪映 or CapCut draft are as large as in the film. The editor sizes them by the picture's width and by the font's own box, so captions and titles came out up to 1.6 times too large in a wide film, long lines broke and lay over the translation under them; lines are also as far apart, and stand as high, as the film has them. With two languages at once, moving one no longer puts the other on top of it.
+
+- On a Mac with Apple silicon, the app exports films made of web pages, and titles and animations over footage, in about half the time or less. Their pages are drawn by the same engine as the preview and go to the encoder without a picture file in between. Words of an in-between weight, such as 450 or 550, come out as the preview shows them.
+
+- An export starts at the project's own frame rate. One you pick instead is remembered for that project only, no longer carried to every other.
+
+- Festival labels and buttons now use consistent font weights so Chinese text on macOS stays lighter than headings.
+
+- Studio answers sooner after each edit of a film with hundreds of cuts. Working out what is said in it no longer checks the same recording again for every clip, nor reads its whole transcript for each: with a 30 minute talk in 300 clips it takes about a tenth of a second instead of a second.
+
+- The compact welcome window lets you choose an AI assistant and preview Chat or Studio before entering OpenFilm. You can set up your assistant later. The New Year Film Festival calendar highlights one event each day and lets you browse the full program without leaving the guide.
+
+- Kling AI and Kling AI China now use their plugin endpoints. If you connected either service before this update, sign in again in OpenFilm to use the new address.
+
+- Kling 4.5 Preview can make a 3–45 second clip from a prompt, a first or last frame, or both frames. Finish a 480p draft in 1080p from Cut or with `openfilm media get video --draft assets/video/sample.mp4 --out final`. The original stays in the project. Finishing uses the same service and is billed separately.
+
+- Connect LibTV from the recommended tools on Home to review storyboards and generate images, video and audio on a LibTV canvas.
+
+- Cut has a Mark button under the picture (H): on, every box you drag on the picture goes to the chat as the place you mean; off, dragging selects as before. Shift+G shows the safe area over the picture, never in an export.
+
+- The sound of a film with hundreds of cuts is mixed much faster, so exports that waited for it end sooner. The work used to grow with the square of the number of sounds; they are now cut and placed in groups. The mix is the same, sample for sample.
+
+- The models that run on your computer (cutouts, face retouching, tracking, object removal, voice input) now come from OpenFilm's own server, so they download where Hugging Face and Google's storage cannot be reached. The publisher is still tried when our server does not answer. A download that breaks off goes on from where it stopped, even after a restart.
+
+  Finer face retouching uses a new model from Google: 16 MB instead of 53 MB, about twice as fast, and it keeps off strands of hair and the frames of glasses.
+
+- Join the New Year Film Festival from the desktop app, enter a contest, exchange film wishes and follow your submissions and rewards.
+
+- CodeBuddy, DeepSeek Harness and other agents of your own are told that OpenFilm's skills are read with its command, not looked for in their own skill tool, which does not have them.
+
+- On a Mac with Apple silicon, animated pages over footage no longer slow an export down when they load a script file, blend layers of their own, or stand beside captions: a 40 second 4K film with such a page exports in about 10 seconds instead of over a minute. Footage whose sound is a little longer than its picture no longer sends that part of the film back to the browser.
+
+- The OpenFilm agent keeps going on an unstable network. A connection that went dead is noticed within a minute and replaced, a lost one is tried again by itself for about two minutes, and pressing Stop meanwhile stops it. Pictures of a conversation are sent to OpenFilm's service once instead of at every step, so long conversations with many screenshots need far less upload and answer sooner.
+
+- Computer Use shows the application an agent operates over the composer, where you pause it, resume it or take it back. Existing Computer Use connections may need to reconnect.
+
+  Linux Computer Use reads and operates controls through the system AT-SPI service. Browser actions include table row context and support finding passages in long pages with `browser text --query`. Plugin commands accept repeated or comma-separated numbers in numeric list arguments.
+
+- Ship third-party credits, license texts and editable-source instructions with Studio and the desktop apps. Open the notices from Help on desktop. Check the contents of npm packages, installers and updates during release, and exclude voice recordings from distribution. The two Doubao podcast pairs remain available without local previews.
+
+- A long render that stops keeps more of what it finished. When another program (a virus scanner, a backup) holds its notes for good, they are written under another name, and one refused late no longer costs the parts saved before it. A page that does not load in time while the computer is busy is loaded once more before the render stops for it, a browser that did not get its page is done without, and a render of a file that another one is making too goes on from its own parts when it is tried again.
+
+- In Chat, a film is now heard as loud as it exports. With a loudness picked in the Export window (−14 LUFS, say), Studio already played the film at it, but Chat went on playing it as mixed, so the exported video sounded louder or quieter than what was heard there.
+
+- Settings: the page for agents outside OpenFilm is called MCP, so its name is no longer cut off in the sidebar, and has the protocol's own mark.
+
+- When a film shared to the Community could not be processed, the notification says why in your language.
+
+- Home shows public community films, creative activities and their display settings before sign-in. The sidebar keeps the account avatar, name and notification bell in place, with sign-in inside the account menu.
+
+- Signed out, everything can be looked at, and what needs an account asks for a sign-in once pressed. Settings starts with Account for someone signed out too. The built-in skills start turned off but Remake any video, and Tools has the same sidebar as Assets.
+
+- Article and festival forms now use Studio's themed menus. Choices inside a modal stay clickable and follow the field when the dialog scrolls.
+
+- Editing and undoing changes to many clips at once is faster. Switching projects pauses playback and preview work in the tab you left. Studio also avoids reloading the same audio and showing stale media or captions after an edit.
+
+- Read third-party licenses at `/THIRD_PARTY_LICENSES.txt` in Studio. Add historical license texts for the editor, verify third-party credits in both interfaces and installed files, and check public source downloads before releasing desktop builds.
+
+- Voice input says what is wrong when OpenFilm's service is in trouble: that it is down for the moment and the fault is ours, no longer that too many people are speaking. What was said is kept, as before.
+
+- Opening Export immediately after loading a project now uses its saved frame rate, even when the settings take a moment to load. The option to share to the Community appears only when signed in.
+
+- On Windows, scrubbing back and forth through several 4K H.264 clips can reuse decoded frames. Playback resumes more smoothly after a cut. On supported NVIDIA cards, background exports give the preview time to seek and report which acceleration path was used.
+
+- On Windows, OpenFilm no longer stays quiet after another program turned it down. The dictation of the Codex desktop app lowers every other program by 18 dB while you speak and sometimes leaves it there, where no volume slider shows it and no restart or new installation cures it, so a film sounded much quieter in OpenFilm than its exported file. OpenFilm now notices this while something is playing and brings its own sound back up. A volume you set yourself stays as it is, and other programs are never touched. The diagnostic report says how loud Windows plays OpenFilm.
+
+- ZCode joins the chat's agents through the community bridge zcode-acp-server: install it once (`npm i -g zcode-acp-server`) and OpenFilm finds it, or point at it under Settings → Agents. Signing in stays in ZCode itself. It asks before it runs a command or changes a file, as the other agents do.
+
+- Every agent works with full access again, as before 0.6.1: Codex, Claude Code, the others and the app's own. Commands reach the network, Studio and the Library, so `openfilm media get`, Python scripts and the like no longer fail in an agent's own sandbox. Nothing is asked in between: only the credits of a paid video and the agent's own questions wait for you. An application the agent operates is shown over the composer, where you pause it or take it back. A single command that did not succeed is no longer marked as failed in the chat; the agent tries another way, and a task that fails still says why.
+
+- Badges are on your own page in the Community and nowhere else: the medal at the top right of the window is gone. A new badge is still told of there for a few seconds. "My badges" in the festival opens your page in the app instead of the website.
+
+- A window left open while OpenFilm's files were replaced under it no longer says "This page couldn't be shown" for every page not opened yet, with a Retry that could not help. It loads itself again, once your edits are written, and opens the page you pressed.
+
+- An agent that can watch a video looks at it directly, with no question before each clip is sent to its model: the app's own agent on your own OpenAI key with GPT-6.3 Astra, and Codex. Say that a video must stay on this computer and it is not sent.
+
+- The conversation is the same in Chat as in Studio: each step with its command and file, what a reply changed in the files, the full log where it is turned on in Settings, and the same greeting. Chat used to leave these out.
+
+## 0.6.1
+
+### Patch Changes
+
+- The new connectors show their own icons, including Unreal Engine, Unity, Houdini, Godot, After Effects, Premiere Pro, CapCut and Computer Use.
+
+- Events have a page of their own: those that are on with their prizes and how long is left, those being judged, and past ones with who won. The Events tab on the Create page and the way at the top of each event lead to it.
+
+- The event card on the Create page is lettered anew: OpenFilm's mark and "Creator events" at the top, the event's name in a leaning display hand over a picture that goes softly out of focus towards its foot, and what is won under it. The ways to the next and the last event are always there. The events' own pages carry the same lettering.
+
+- Events under the Create page's picks are as large as the films under the other tabs, with how long is left on the picture. On an event's own page the picture stays at the top as the side beside it grows, and how many have handed something in is no longer said.
+
+- Computer Use is off by default. Connect it to operate a named desktop app. Browser commands can wait for controls, drag and submit forms. Take over a tab to stop the agent.
+
+- The built-in agent runs commands as you. Connected tools and enabled plugin actions can change or send data and incur charges without asking each time. OpenFilm still asks for decisions and confirms paid video generation, even if the agent passes `--yes`. Reconnect previously installed third-party local servers to approve a changed launch configuration.
+
+- ← and → step the film a frame wherever the last click was. After a click on the picture they moved the selected clip a pixel instead, and the film did not step until something else was clicked. To move what is selected on the picture, hold ⌘ (Ctrl on Windows and Linux): a pixel each, ten with ⇧.
+
+- While a video, a sound or a page of the library is shown in the viewer, ← and → step it a frame, ten with ⇧, and Home and End go to its ends. Before, they moved the playhead of the film behind it, and the file stood still.
+
+- All of Assets is in one folder. Subjects, brands, mood boards and the materials that come from the Community were kept in OpenFilm's own hidden folder; they are now in the Assets folder beside the file libraries, each in a folder of its own, and go along when its place is changed. What is there already is brought over as OpenFilm starts: on the same disk at once, onto another disk copied whole before the old one goes. What cannot be moved (a disk that is not there, or is short of room) stays where it was and goes on working. Settings › Storage lists each kind with its folder, and what older versions downloaded that nothing uses any more can be cleared with the examples and pictures cache.
+
+- Avatar can now bring an existing video into Cut with its original audio and an editable opening title. You can also filter presenters by aspect ratio and check estimated speech length before generation.
+
+- Blender now finds per-user Windows and Steam installs and recovers disabled or missing add-ons. OpenFilm explains which actions need a Blender window and shows the connected version. Packaged applications provide the scripts on disk for external programs.
+
+  Background reads on Windows no longer hang on the connection's input pipe. The Blender service uses a shorter build path on supported Windows uvx versions. Failed operations are reported, API lookups resolve class members such as camera lens settings, and thumbnail renders keep their reduced dimensions.
+
+- On Windows, a change made while another program (a virus scanner, a backup) holds the file for a moment no longer replaces the rest of it with nothing: a canvas, a film's markers and settings, the timelines' names, the asset library's tags and collections, and how pictures and videos were made. A canvas that cannot be read is tried again instead of being shown empty.
+
+- Add an experimental CapCut cloud connector and explain how to exchange local editing projects without uploading media. Skip invalid Windows draft locations for Jianying and CapCut when a file replaces a configured directory.
+
+- Captions: a WebVTT cue with a position and no size sits at that position instead of in the middle or at an edge.
+
+- Captions: WebVTT cues with `size:100%` or `line:auto` stay in their region. Preview, editing and draft export respect each cue's horizontal position within the region.
+
+- Open project file links from chat in a new Browser tab, including absolute paths in older replies. Time ranges, picture regions and named objects still open in Studio. Right-click to reveal a file or copy its path.
+
+- A project with several timelines is shown one timeline at a time in Chat, where two players stood one above the other. With two or more, the row under the film has a switch with the timeline's name: press it to go to another, an empty one too. In Chat, what you ask for is done on the timeline you are looking at. A box drawn on one timeline is no longer drawn on another.
+
+- When a chat exceeds the model’s video count limit, Continue offers to carry the task and progress into a new chat without resending the videos. Your edits, timeline and playhead stay in place, and you can still open the original chat.
+
+- A clip can have several layers of color, one over another. In the inspector's Color tab the + beside Layers puts one more over what is there, with sliders, HSL, curves, wheels and a board of its own; each layer can be turned off and on, or deleted, and copying a clip's color, cutting the clip or putting its color on every clip keeps them apart. There is also a color board: one field with a puck each for the whole picture, the shadows, the midtones and the highlights, for the color, the saturation and the exposure, each to be dragged, moved with the arrow keys or typed. The saturation of the shadows, the midtones and the highlights can now be set apart, and moves by keyframes as the rest does.
+
+- Each layer of a clip's color can work on a part of the picture. Under Layers, Works on takes a shape (a line, a band, a circle, a rectangle, a star, a heart or one drawn by hand), edited on the picture with its handles and moved by keyframes, or the people in the picture, found on this computer; and one color alone, picked on the picture. Any of them can be turned round, and shown white on black in place of the picture. Every layer now has what only the first had: keyframes, Auto, Match color, and a sharpness, clarity, grain and vignette of its own. Layers are put in another order by dragging their numbers, or with Alt and the arrow keys. A preset of your own keeps the layers apart, each where it works; those saved before are as they were.
+
+- A like is a red heart everywhere, on comments too. The comment box has no lit edge, its formatting is off until T is pressed, the smiling face closes the emoji it opened, and a press elsewhere puts the box away with what was written kept.
+
+- What you write to an agent beside a film stands on one line with its buttons, and has the whole width over them once there is more of it. Files you add, paste or drop stand above the words as pictures or cards, each with a button to take it out. The button that sends is as light as the words, without a colour. Under it, tools and assets are at the left with their names, and the model is at the right.
+
+- Cut: breaking a compound clip apart no longer changes the animation of other clips when both films have keyframes by the same name.
+
+- Cut: clips on a muted or hidden track stay muted or hidden when they are made a compound clip, and when it is taken apart.
+
+- Connector commands now return results as soon as a streaming service answers and include structured search results alongside short summaries. Choosing a connector in chat selects the right service even when two servers share a name.
+
+  Desktop keeps a working connection until its replacement has listed its tools. Cancelling or disconnecting stops pending connections, and a temporary outage during sign-in renewal no longer signs you out. When the usual callback ports are busy, OpenFilm can try dynamic registration with services that offer it.
+
+- A message stopped or failed before your agent had it now goes whole when you press **Continue**: with the instructions of the skill it names, the note that you undid the turn before, and, in a session the agent had to begin again, what was said earlier in the conversation.
+
+- A media pane opened while the film plays shows the covers it has, web pages' and videos' alike, and no longer an icon on every card until the film is paused.
+
+- The composer’s Tools menu and the Skills page now link directly to Community skills. Chat shows only the active timeline’s player, with a small OpenFilm mark while its first picture is pending. The home customization panel follows system appearance changes immediately, has a draggable scrollbar, and lets you keep up to 48 pictures and videos. If local storage runs out, the backgrounds already saved stay available.
+
+- Desktop chat warns after five minutes of inactivity while waiting for an external agent. Keep waiting without resending, stop now, or choose an automatic cutoff in General settings (15 minutes by default, including a Never option). After partial work, use Continue to pick up the saved turn.
+
+- Desktop chat now prefers Codex’s official Video Understanding tools when available. Compatible GPT-6.3 Astra API connections can inspect selected frames and original sound via video_read. If a connection lacks support, the agent can keep using OpenFilm’s existing previews and transcripts.
+
+- Bilibili account setup waits for the creator dashboard to finish loading. If the login window stays open after SMS or QR confirmation, use Check sign-in to retry without losing the page. The account still needs your confirmation before it is added.
+
+- Find Blender in more per-user and Steam installations. If no supported copy is found, choose a trusted installation in the desktop file picker and check its version before connecting.
+
+- Keep waiting when CodeBuddy cannot yet confirm sign-in, and clear stale sign-in status if CodeBuddy rejects a new session.
+
+- An event's cover shows again on the Create page and in the Community.
+
+- On a Mac with Apple silicon, a film of footage, titles and captions exports about twice as fast, and one of clips filmed with the phone held upright about five times as fast. Upright clips are composed on the graphics chip as lying ones are, each frame is encoded once, two or three stretches of the film are made at a time while the memory allows, and a film that ffmpeg composes may use all the processor's cores. The size, the sound and the quality of the file stay as they were.
+
+- On a Mac with Apple silicon, most of what a clip can look like is composed on the graphics chip too, where a film went back to the browser for it: fades and dissolves, photos of any size, round corners, strokes, shadows, blurs, crops and masks, zooms, turns, flips, blends, changes of pace, all of their keyframes, every transition and animation of the library, dips to white, blurred backdrops, color grades by LUT, HDR footage from a phone or a camera, and films whose page has a ground color and styles of its own. A graded clip no longer waits for a graded copy of itself, and a long recording of which the browser draws a few seconds no longer waits for a copy of all of it. Such films export three to eight times as fast, and the picture is the browser's to within a level or two of 255.
+
+- OpenFilm no longer asks you to install ffmpeg when its own is only slow to start, as on Windows right after an installation or an update. When its own ffmpeg really does not run, it says that security software may be blocking it, looks again by itself, and writes the reason in the log.
+
+- Several files brought in together stand by the numbers in their names, 2 before 10: dropped on the timeline, the picture, the media pane or the canvas, or chosen with Import. Several files picked in the media pane and dragged to the timeline go down in the order the pane shows them, whichever of them you hold. On a disk that makes no clones, as Windows' own, the media pane lists files in the order they were brought in, no longer by when the originals were filmed or saved.
+
+- A film in the Community can say where else it can be watched. Publishing it, or editing it later, you paste its links on Douyin, RED, Bilibili, YouTube, TikTok, X and others, with the words those apps copy around them or without, and its page shows each platform with the way there. The edit page has the film's own OpenFilm link to copy into those posts.
+
+- Keep video and timeline contact sheets within 512 KiB for long chats. Reuse unchanged source sheets and their frame times in the project's local cache. Single frames remain available for detailed checks.
+
+- A film's page in the Community has two sides. The film is at the left with its name, its buttons, what it is and, under it, a row of featured films with the one you are watching ringed; whose it is and the comments are at the right and stay there as the left scrolls, with the box to write in always at the foot. Share is an icon, Remix is last, and the More button is gone. A collection you are playing is a row of covers under the film.
+
+- Open films with a redundant closing tag after a still image. The new `openfilm film look --check` command checks a timeline without rendering and points to the clips that need changes, including invalid audio reversal and inline scale or translation.
+
+- A film's tags are written in its description, as on every other platform: type # and the word, and it is a tag, lit as you write. The separate Tags field is gone; tags a film already has are put at the end of its description when you edit it. On a film's page each tag stays where it was written and leads to the films with it. Publishing for an event writes the event's tag in the description, where you can see it.
+
+- The GitHub button on the Create page shows OpenFilm's stars and contributors, including co-authors and bot accounts listed by GitHub. Select an avatar to visit its profile or open the repository to add a star.
+
+- Assets: how large the pictures are is set in what the arrange button opens, over whether their names are shown; subjects and brands have the same button, with their size and their order. What is known of a file is laid out anew at the right: its picture with room round it and the kind of file in its corner, its colors as a row of dots, then its name, a note and a web address, each in a field; under them, with a line between each, its tags, its folder and its details, with the rating first and the dates it came in, was made and was changed. A tag's word leads to all that have it and its × takes it off; a folder's × takes the file out of it.
+
+- The library keeps file import available after the first import. Music, sound effects, stickers, filters, templates, effects and transitions can also import matching files from an entire folder, including subfolders.
+
+- Everything in Assets is renamed where its name is read, as a conversation is, with no window over the page: a file library, a folder, a file, a tag, a subject, a brand, a mood board, a website. A name already in use is said under it before it is taken. And a name being edited, there, in the sidebar or over a conversation, ends with a press anywhere else, the window's title bar included.
+
+- Assets: the − and ＋ over the files are buttons and can be pressed, each press goes on until the pictures stand another way, one that can change nothing more is dimmed, and in a narrow window they stay when there is no room for the slider. In what the arrange button opens nothing moves from under the pointer any more as something is pressed, and the size is no longer there a second time; the button has the same mark as on the Projects page. The page of what to put in order is one thing: what there is to do, or, in the middle of the page, that all is in order; what is known of the files stays beside it.
+
+- Settings now has a searchable local model store. Check available space and memory before installing local services, and download editing models ahead of time for offline projects.
+
+- Cut can remove an object from a short, steady video on this computer. Review the tracked selection and compare the result with the original before applying it. The original file stays intact. Tracking also corrects frame selection near rounded MKV and WebM timestamps.
+
+- A Claude Code turn is no longer stopped after 5 minutes of thinking that is not shown (it now has 15), and a turn is no longer stopped as soon as the computer wakes from sleep.
+
+- A name being changed has no box and no ring round it any more, wherever it is: a conversation, a project, a file, a folder, a clip, a timeline, a card on the canvas. The words are lit, stand where they stood, and their row stays lit. In Assets, what cannot be renamed ("All files") no longer looks like a field, and two lit rows of a list stand a little apart.
+
+- Sharing has a mark of its own everywhere, three joined dots, so it is no longer taken for exporting. Bookmarks in the Community are gone: a like is enough, and what you liked is on your own page. On a film's page the ways to give it to the AI are under the arrow beside Remix, its maker is shown with their followers alone, and its categories are left to the lists outside.
+
+- OpenFilm updated while its Studio was running could leave every film undrawn until it was started again: a film's page was given some of its files from before the update and some from after. It is now given the ones Studio started with.
+
+- An agent outside OpenFilm (Claude Code, Codex, Cursor, Claude Desktop…) can do the whole of a film's work in it. Settings has a page for it, MCP and command line: a sentence to send an agent that runs commands, a config for an app that only takes MCP, and what each can do. The desktop app brings the command itself (`~/.openfilm/bin/openfilm`), so neither Node nor ffmpeg is to be installed, and the agent works in the OpenFilm that is open.
+
+  - `openfilm film export` is Studio's Export for an agent or a script: projects for Premiere Pro, DaVinci Resolve, Final Cut Pro, 剪映 and CapCut (it says whether the draft is among the app's own), OpenTimelineIO, subtitle files, GIF, sound, frames, slides, the project itself, and video in every codec, shape and size.
+  - `openfilm film history` lists the project's versions, keeps one, and puts one back.
+  - `openfilm mcp` opens and makes projects, gives the skills, reads, writes and deletes (to the trash) the project's files, brings files in, shows the pictures a look draws, says how far an export is, and tells the agent what the person changed meanwhile. An export longer than an app waits for a tool goes on, and `wait` has its answer; stopping the agent stops it; and several changes to one file at once, by one agent or by two, are all kept.
+  - `openfilm film look` no longer says of a recording that its page forgot to load it, and draws a sound shorter than its picture at its own length, and names a sound as its file is called.
+
+- A web page's cover in the media pane has the film's shape and stands whole in the middle of its tile, with no empty strip at its right in a 4:3 film. A film's page in the Community says what it is in one card again, its models as chips.
+
+- While the built-in agent works, press Enter to add a correction or Alt/Option+Enter to queue the next request. Queued requests appear in order above the composer. Use the same shortcut with an empty composer to recall the last one, or choose a request in the list. The Assets and Tools icons follow the order of @ and / in the hint. The conversation keeps delivery status, progress updates, replies and tool failures across reloads. The agent also gets a brief note when project files have changed between requests.
+
+- The diagnostic report copied while Studio is slow to answer has the agents' problems too.
+
+- Open chat tools only for a slash typed at the end of the prompt or just before a space. Type `/cap` at the start of a word or `/ cap` anywhere to filter tools and press Escape to keep the text.
+
+- Find DaVinci Resolve Studio in custom Windows install folders using its Start menu shortcut. Verify the publisher of both Resolve and ResolveMCP before using that location. Report Resolve script exceptions as failed commands so workflows stop before processing a failed edit or render.
+
+- Export in Screening, and so in Chat, opens the same export window as Cut, where it began a 1080p video at once. You pick the format, the size, the frame rate, the covers and which timelines go, and the exports are followed beside the button as they are in Cut.
+
+- The list in the sidebar is headed Projects again, in Chat and in Studio: headed Chats, a project begun in Studio looked in Chat like a conversation you never had.
+
+- The desktop sidebar now shows a single “Restart to update” button above your account, even if the download finished while the sidebar was closed.
+
+- Speak instead of typing. While nothing is written, the button at the end of the composer is a microphone; once something is, it is Send, with the microphone beside it. While you speak, the composer shows the sound going by, with three buttons: the cross takes it back, Stop puts your words in the composer for you to read, and Send (or Enter) sends them at once. What is written already stays, and what you say is added to it. A recording that could not reach the service is kept until you try again. OpenFilm's own model hears you, with your OpenFilm account; in Settings → Services → Voice input, choose a model installed on this computer instead, and nothing you say leaves it: SenseVoiceSmall (new, for Mandarin, Cantonese, English, Japanese and Korean) or Whisper.
+
+- Settings › Storage says what is kept where. The folder of everything in Assets is called Assets, as the sidebar has it, not by its old name, and opens a page of what is in it: each file library, the materials one made, subjects and mood boards, each a click from its folder; so do one's skills. The two folders things are kept in stand together, each with what it holds, and a disk's free room is said once. Whether imported files stay in place says what happens as it is set, and the rules of cleaning by itself are a short list. Subjects and boards count as Assets, and what was left of a skill half added counts as cache, and is cleared with it.
+
+- The voices in Tools begin with Clone a voice, which was one of the choices under Add. In the small tools card, cloning stands under Record at the top of the voices.
+
+- When a model service says there were too many requests, the built-in agent waits as long as the service asks and goes on by itself, instead of ending the turn. A refusal is told in words, not as raw JSON.
+
+- Create and revise editable animated titles in After Effects on Windows. With approval, OpenFilm can run a separate background session or work in the editor, save each version in a new folder, and render H.264 with source audio.
+
+  Export editable Premiere Pro XML from local clips, check linked media and compare cuts offline. Windows playback copies of affected full-range MJPEG AVI files now convert their colors to limited-range BT.709 to prevent color shifts during export.
+
+- On Windows, package the shader compiler beside the exact Playwright browser used for exports. Keep the fallback when only a different browser version has the compiler.
+
+- Add experimental Windows readers for Godot 4, After Effects XML and Premiere Pro interchange XML. Inspect saved Godot scenes headlessly with approval or compare snapshots from the editor. Read After Effects composition reports and compare Premiere Pro cuts and local media references offline.
+
+- Add experimental Windows connectors for Unreal Engine project descriptors, Unity text scenes and Timeline assets, and Houdini cache sequences. OpenFilm can inspect saved files without launching the editors. With a matching licensed editor, compare snapshots from an open scene or sequence with batch reports from a trusted project copy. Unity checks scene headers before launch and rejects results if the scene changes during inspection. Houdini reports missing licenses and invalid scene headers separately.
+
+- On Windows, a project opening in a new desktop tab starts loading sooner, so you can work in it sooner.
+
+- Create and edit animated shots in Unreal Engine, Unity, Houdini Apprentice and Godot on Windows. Use visible editor sessions or background commands to change scenes, animation keys and camera cuts. Edits back up the scene and related shot assets. Render a verified silent H.264 clip into OpenFilm's assets folder for editing. Houdini Apprentice previews retain their watermark and are for personal non-commercial use. On macOS and Linux the connectors made for Windows say so before asking to run anything.
+
+- OpenFilm's own agent no longer writes "Still working on this turn." into the conversation every two minutes: the row at the foot, with its clock, says it is at work, and it no longer says it waits for the model while a command runs. Conversations kept from before are shown without those lines. An answer cut at the model's length limit while it was still thinking goes on by itself instead of ending in silence, and if it is cut again and again, the chat says so.
+- Updated dependencies:
+  - openfilm@0.6.1
+
+## 0.6.0
+
+### Minor Changes
+
+- The Create page is yours to arrange. A button at its top right turns each part on or off: events, suggested tools, suggested models, creative picks and the moving scene. What is off takes no room, and with everything off only the place to write is left. It is remembered on this computer.
+
+  An event says how one takes part: with a film, by signing up with one press, or at a page of its own. Signed up, one sees so, sees how many did, and can take it back.
+
+  A model's lower price is said as openfilm.dev says it: HappyWan and Muse Video 2 showed less off than there is. Seedance 2.0 Fast and Seedance 2.0 Mini stand among the suggested models too, each with its own cover.
+
+- Creator Studio can now prepare a local video or completed export for Douyin, RedNote, Bilibili, WeChat Channels and Kuaishou. Customize the copy, cover and planned time for each destination. The experimental Bilibili, Douyin and RedNote browsers can attach video and cover files and fill in text. In Analytics, choose an account and select a work from its visible list to review available counts before saving. No local export or typed ID is required. Reopen interrupted handoffs to check the result before retrying. Check the signed-in account before uploading and submit on the platform yourself. Record the result locally, review measurements or a single-post CSV for supported sites and return to the original project. Link a saved work to the matching export by selecting it from the same account.
+
+- Scrub and seek through 4K footage faster, edit large timelines with less waiting and export supported HEVC Main 10 HLG projects on Windows with NVIDIA hardware. Desktop users can open a page in a browser where they are already signed in.
+
+- Screening is one of OpenFilm's own editors now, as Cut, Canvas and the Browser are. It is what Chat shows of every project, and in Studio it opens from the new tab beside the others; turned off there, Chat still has it. The copy installed from the Community before steps aside by itself, and the tabs it was open in open this one.
+
+  Its top bar has two buttons and nothing else: full screen, and export, drawn as Cut's. While an export runs the button says how far it is, with a cross beside it to stop. Full screen has a new mark, two arrows pointing outwards, in every editor.
+
+- Screening's full screen is the film alone, as in any video player: the picture edge to edge, a click to play or pause, and a bar that comes and goes over it. In the window, the strip is as wide as its place, whatever the film's shape. Starting a new conversation, or going to another, no longer redraws the film beside it: it stays as it is and plays on.
+
+- Screening follows and draws the film with the same parts as Cut. The strip under the picture shows each shot's own picture, and keeps it while an agent writes the film again and again; before, every picture was a drawing of the whole film, and most never came. A new version of the film is drawn behind the one on screen and takes its place whole. A film.html that cannot be read for a moment keeps the last picture, and says so. Footage your computer cannot play is waited for, and shown once its copy is ready. After a crash, the film opens without its preview until you turn it on.
+
+  The film's cover is at the head of the strip, the same tile and the same cover design as in Cut.
+
+- [#804](https://github.com/openfilm/openfilm/pull/804) [`e07d6bb`](https://github.com/openfilm/openfilm/commit/e07d6bb9e4f0b23e340ce36794cc7e5b4de8c3e9) Thanks [@Dsk-Milk](https://github.com/Dsk-Milk)! - Desktop chat lets you select text in an agent reply and comment on it, quote it above the composer, or copy it. Comments hang above the composer as a small pill and go to the agent with your next message, or send right away with Cmd+Enter.
+
+### Patch Changes
+
+- Settings opens on Account, with Usage and billing above Manage account. After sign-in, your plan, annual membership, credit balance and monthly usage load together without waiting for the model catalog. Earlier connections need to sign in once more. Payments and account changes stay on the website. Signing out hides your details immediately and finishes locally without waiting for the website. Going offline keeps you signed in. When you explicitly sign out, the desktop app can retry disconnecting the old device after a restart without saving a reusable account key.
+
+  OpenFilm can show an event on the home screen, in the lower left or in the center. You can dismiss it and find it again in Notifications, even when signed out.
+
+- Settings now masks agent email addresses and refreshes the Codex account and plan usage together when you reconnect or click **Refresh connections**. After switching accounts in the agent, let the current task finish and refresh before sending the next message. You can keep OpenFilm open.
+
+- Desktop agents now get a separate folder for diagnostic copies in each session's project cache. The sidebar rechecks missing project folders before clearing idle background tabs.
+
+- Report a failed or closed agent installer promptly, offer a way to stop waiting, and explain how to find the component if automatic detection times out.
+
+- Settings and the diagnostics report count a file once however many links a conversation keeps to it for undo, so a project's cache no longer reads as many times its footage. While a project is open, the cache limit is checked every ten minutes instead of every six hours.
+
+- The desktop app has two modes, switched at the top of the sidebar at any time: Chat and Studio. Chat is for making a video without learning an editor. Both modes have the same sidebar: New, Projects, Community and Library, with your projects under them. New is one's own page: a box to say what you want, with your photos and videos dropped or pasted straight in (they are enough: send them without a word and they are cut into a short film), and under it the tools you come back to, each a press away. As many as you like go into one message: a drawer under the box shows what each does, how to use it and what it still needs. More opens all the tools there are, skills, voices, plugins and the services you use, with your own folders, addresses and often used words beside them: use one at once, or pin it to the home. How the page looks is yours too, on a card that opens over it: a landscape or a picture of your own behind frosted glass, which the sidebar takes part in, the icons, the layout and the words, or a whole look in one press. A template has a film playing in a second or two, with your photos in it, wide or upright as you choose, and the agent then rewrites its words for you. Over Christmas and the New Year the page is dressed for them, with snow, a tree and cards for the season. A project in Chat is laid out as in Studio, the conversation beside the film, with a player in place of the editors and no tabs: watch it, point at a moment, a stretch or a part of the frame and say what to change, then press Export video. The conversation says what is being done in plain words. Studio is the app as it was, with its editors. Both show the same projects, films and conversations. Someone new starts in Chat, and everyone who already uses OpenFilm stays in Studio until they switch.
+
+- Desktop now saves unsent messages on this computer, each project and each chat its own. Switch projects or chats, or restart, and what you were writing is still in the composer. A new chat joins the sidebar with its first message; until then, New chat takes you back to what you were writing in it.
+
+- Quoting what the agent said is one simple thing now. Select words in a reply and press Quote: a small box opens right over them, to say something of them or nothing. Done, it is a capsule on the composer until you send; press it, or the underlined words, to go back and change it. The separate list, edit window and numbers are gone. The pointer no longer keeps a divider's shape after a drag whose end the window did not hear.
+
+- 25 more connectors, each the service's own MCP server. Get one in the Community and press Connect.
+
+  - Jianying (剪映) on this computer: its own agent cuts your footage in Jianying, and the video it exports comes into the film. OpenFilm downloads Jianying's MCP program itself, so you need no Node.js. It takes Jianying 11.9.1 or later on a Mac or a Windows PC, and its tasks use your Jianying credits.
+  - Jimeng, Dreamina, Kling AI (kling.ai), Kling AI China (klingai.com) and Magnific make pictures and clips on your own account there; LottieFiles brings animations.
+  - 58pic, Aigei, Storyblocks, Vecteezy, Depositphotos, Icons8 and Coverr find footage, pictures, icons, music and sound effects.
+  - Canva China, Gaoding and Huaban for covers and references; Boords for storyboards.
+  - Zernio, bundle.social and Upload-Post put your film on TikTok, YouTube, Instagram and more, now or at a time you set. You see each post before it goes out.
+  - Filestage for approvals, Basecamp for the work around a film, Mailchimp to email it to your readers, and Tencent Meeting for recordings, transcripts and minutes (personal accounts, with a token you paste once).
+
+  A connector's page now says, in the connector's own words, when to use it, what you need there, what it costs you and its limits.
+
+  Connect also signs in to a service whose sign-in server leaves out a line it should have, and asks for only the permissions a connector is for (Zernio: posts, accounts, numbers and comments, not its ads or payments).
+
+- 42 more connectors, each the service's own MCP server. Get one in the Community and press Connect.
+
+  - Video and sound: Kapwing, invideo, VEED, Submagic and sync.so work on your clips there; Spline makes 3D scenes; HappyScribe writes down and translates what is said; Cleanvoice takes the filler words and the noise out of a voice; Loudly makes music; Wistia keeps your films and tells you how they are watched; 1of10 looks into what does well on YouTube; DeepL translates.
+  - What was said: Fathom, Circleback, Krisp, Plaud, Otter.ai, Tactiq and Fellow bring your meetings' and recordings' transcripts, and Readwise what you highlighted, to write a film from. Circleback, Krisp and Fellow ask for reading alone.
+  - Diagrams, charts and designs: Lucid, Whimsical, Eraser, Excalidraw+, tldraw and Mermaid draw them, Flourish has your charts' numbers, and Pixso and MasterGo have your designs.
+  - Notes and posts in China: FlowUs, flomo and Weibo (text and pictures; it cannot post a video).
+  - Around a film: Typeform, Tally and Jotform for forms, Bitly for short links and QR codes, Klaviyo, Brevo and MailerLite for email, and Wrike and Smartsheet for a team's work (these two with an access token you paste once).
+  - Composio, for an app that has no connector here, through your own account. Its page says what Composio keeps, and what happened there in May 2026.
+
+  Connect now asks a service to keep you signed in wherever its sign-in server offers that. Some services used to end the sign-in after a few minutes or an hour. If one of yours did, disconnect it and connect it once more. Cancel, pressed just as the browser opens, now ends the sign-in at once.
+
+  An agent's command now lists every tool of a service that has many (before, only the first page of them), and leaves out the ones a service keeps for its own cards.
+
+  For those who write a plugin: `signIn` takes `document: true`, for a server that wants apps to sign in by their client document though it registers them too.
+
+- Create begins in one place. The composer has files, assets and tools at its left, the model at its right; tools and assets open in a small card under it, looked through by its tabs or its search, and what is pointed at is seen beside it. All the skills, connectors and voices are in one window, Tools: the Community's by its own categories, or your own; Add makes one, brings one in from a file, a folder, an address or another agent, or publishes one. A canvas is begun from the same page, and changing between the two moves nothing.
+
+- [#740](https://github.com/openfilm/openfilm/pull/740) [`02103cf`](https://github.com/openfilm/openfilm/commit/02103cfd4e0ea1d8b0df6493d6a343696b2221ca) Thanks [@YUYU-Fish2](https://github.com/YUYU-Fish2)! - When a request needs more credits than are available, the desktop agent shows the balance notice and stops retrying the request.
+
+- [#783](https://github.com/openfilm/openfilm/pull/783) [`80a5954`](https://github.com/openfilm/openfilm/commit/80a59541a805eef90d954456f4b86c8d998a11f5) Thanks [@Dsk-Milk](https://github.com/Dsk-Milk)! - Desktop chat now stops unresponsive external agents and offers diagnostics and a manual retry with the original message and attachments. Long-running tools and questions waiting for an answer can finish without a model timeout.
+
+- Keep conversations usable when a saved message cannot be displayed. The desktop chat can retry, open another conversation or create a new chat or fork without deleting history.
+
+- [#810](https://github.com/openfilm/openfilm/pull/810) [`efd83db`](https://github.com/openfilm/openfilm/commit/efd83dbb9e1dce774759484364a9f5b7d97d514b) Thanks [@Dsk-Milk](https://github.com/Dsk-Milk)! - Desktop question cards show option titles and keep “Other” on the same card. Close a card and choose Resume question to finish the same form with your answers intact.
+
+- [#744](https://github.com/openfilm/openfilm/pull/744) [`1bc0cc5`](https://github.com/openfilm/openfilm/commit/1bc0cc52724bc2e6a86d772da140d0a714dff710) Thanks [@raullenchai](https://github.com/raullenchai)! - Settings' own-model form names a Rapid-MLX server Rapid-MLX instead of vLLM (both use port 8000 by default), and marks its models that read no pictures.
+
+- On Windows, Doubao sign-in now shows the CLI’s QR image in its own window so console fonts and line spacing cannot distort the code.
+
+- Start scrubbing near the playhead while long camera proxies are still being made. New small proxies seek faster on Mac. Compatible 4K HLG footage can use WebCodecs in Mac Studio and longer shots can use verified HEVC seek windows on Windows. Switching cameras reuses more of the existing preview. The Library also stays responsive when a linked drive is slow.
+
+- Improve multi-camera HEVC frame stepping and release responsiveness. Studio can reuse verified reference pictures, stop obsolete decoding work and avoid copying entire packet responses into temporary buffers.
+
+- Dragging across a cut keeps the shot on screen, its effects, grade and filled bars with it, until the next one is ready, instead of going black, also where only some of several cameras cut. On Windows, multi-camera HEVC films with several shots per track are composed on the GPU like single-shot ones, playing over a cut no longer loads the shot just left again, and stopping soon after Play keeps the picture. Dragging over a cut, or letting go after a longer drag, no longer turns the picture black for a moment now and then. On Windows, a film with captions has its cameras composed on the GPU like one without, and a fade or a title page elsewhere in the film no longer slows dragging over them. A film that rests just before a key frame shows exactly that picture, and Play starts from it without a one-second wait. Play pressed right after a drag, just past a cut too, keeps the picture until every camera is running. A camera whose next picture cannot be decoded in time keeps the one it shows until its player has it, instead of going black. An effect or a grade tried on one of several cameras no longer blacks out the others or hides that camera for a moment. On every system, a film stopped exactly where its video stands shows that moment instead of the picture after it, dragging back and forth over a cut ends on the shot under the playhead, and Play pressed before a new shot has its first picture keeps the shot before until it has.
+
+- Multi-camera HEVC preview on Windows recovers by itself after a passing decoder failure, instead of staying on the slower path until the film is opened again. Reads for a new position wait briefly for those of the position just left, and pictures already decoded are checked without reading them again. Playback keeps an even pace while its clock is corrected, and Play starts at once during a drag.
+
+- Improve Windows HEVC scrubbing and repeated seeks between editing points. Reuse verified P010 samples, overlap camera input with decode, and prioritize the requested picture when several GPU composites are ready.
+
+- Keep verified HEVC pictures available across cancelled seeks on Windows. Pace intermediate GPU frames while scrubbing and let the final timeline position claim a matching in-flight composite. Prevent late writes from replacing the selected frame.
+
+- Adjust multi-camera HEVC preview to the editor's input cadence and measured frame delivery time on Windows. Start each camera's random seek as its input arrives and reuse compressed samples across reversals when memory allows.
+
+- Reduce repeated reads during multi-camera HEVC scrubbing and limit concurrent 4K seeks. Playback can now present a late frame as soon as it arrives and recover if the video surface stops updating.
+
+- Reuse verified HEVC decoder state across overlapping Windows preview requests. Let partial camera groups rejoin the GPU compositor during frame stepping, reuse surfaces during handoff, and retry the exact target alone when a burst does not fit.
+
+- Improve multi-camera 4K HLG scrubbing with Rust HEVC dependency analysis and short-lived decoder surface sharing. Submit playback frames together and smooth frame timing near source boundaries.
+
+- Reuse Windows HEVC decoder output across a single-frame release and a reverse seek. Start GPU setup alongside indexing and retain verified targets during the switch from separate camera views to a shared preview.
+
+- The skills and models on the home have new covers: photographs of ordinary people, with the work shown on them. Making one like a video shows the film its own skill made, running by itself. A skill has no icon of its own any more: it is known by its cover, and only connectors keep the icon of their service. Scrolling the small card of the tools no longer makes it wider.
+
+- The two rows of cards on the home are chosen by OpenFilm now: skills and connectors first, the newest models under them. They can change without a new version, so what is worth a try is there the day it comes. What you have yourself is under Yours, and dragging and pinning cards is gone.
+
+  A press on a model uses it at once: it joins what you are writing, and the film's videos, pictures, music or voice-over are made with it. One of each kind at a time. A model sold below its maker's price for a time says so on its card, and until when.
+
+  Every skill and every model has a new cover, all of them made for OpenFilm as one set.
+
+- The skills on the home that had nothing of their own behind them are put away; eight stay. The models below their maker's price stand first in their row, Wan 3 now among them, and Blender and Notion stand near the front of the tools.
+
+- Resume playback sooner after scrubbing multiple supported 4K HEVC clips, speed up linked moves on long timelines and share concurrent media requests. The desktop browser also sends smaller updates when tabs, bookmarks or downloads change.
+
+- Cancel superseded HEVC seeks in the Windows native preview. During multi-camera scrubbing, show a synchronized 4K HLG composite as soon as its GPU work completes while the decoder prepares the remaining reference frames.
+
+- The desktop app's Library is made anew. It opens under its own row in the sidebar in three groups: Yours has Files, Characters, Brand and Favorites; Ready-made has Templates, Music, Sound effects, Text, Stickers, Effects, Transitions and Filters; Tools has Skills, Voices, Plugins and Connectors. Drag them into the order you like and put away the ones you do not use. Your projects move down below it.
+
+  One press picks anything, a box drawn over several picks them together, and a bar at the foot puts them into the film you are making. Double-click or press Space to see it large or hear it. Drag things onto a project in the sidebar to put them in, onto a folder to move them, onto Favorites to star them. Every step can be undone, throwing away included.
+
+  Files lays everything out by shoot by itself, with near-identical takes stacked. Beside it stand your folders as a tree, with colors of your own, what is not filed yet, what AI made for you, what you keep to learn from, and the films that use your files; ⌘J goes to any folder by its name. Filter narrows them by what is in the picture, color, shape, when it was taken, length and whether it is used yet, with how many there are of each, and what you ask for often is kept as a folder that fills itself. The wall can be larger or smaller, by date, name or size, with names or without.
+
+  What you pick is told beside it: what is in the picture, its colors, what is said in a recording, the words a picture was asked for with, and the films it is in. Press any of them to find the others like it. Rename it there, or leave yourself a line to find it by. With nothing picked, the same place says what a folder holds and what could be put in order.
+
+  Seen large, a photo can be looked at as closely as you like. A clip is laid out from its beginning to its end: go through it frame by frame, slower or faster, take only the part you need by its two ends, and that part goes to the end of your film's timeline. Keep the frame in sight as a photo beside the clip. You stay there while you do it, and every step can be undone.
+
+  What you throw away waits in the Library's own Recycle Bin for 30 days, by the day it was thrown away, and what goes within a week says so. One press puts it back where it was, or drag it into another folder. Nothing is deleted before you are asked, and films that use a file you delete keep a copy of their own.
+
+  While you make a film, the Library opens over the conversation, with the same groups and This film at the top. Press a filter, a title, a sticker, an effect, a transition, a song or a photo and it is on your film at once: you see and hear it there before you decide, and hold a button on the picture to see the film without it. The line under its name says where it would go, and one press puts it there. Words you type are said in every title, and go into the film with the one you take. Drag anything onto the picture, the strip or the timeline, several files at once too: what you hold is seen where it would go before you let go. Tell the AI hands the same thing to the conversation, which then asks for the one thing it still needs to know. This film lists all the film uses and where, and takes any of it out again. Each step has its way back. The first photo or clip you put on an empty film gives the film its shape.
+
+  Something you see on the web comes in with one paste. Copy a link and press ⌘V anywhere in the Library: a page's pictures stand there ready to be ticked, a video shows its cover, title and length, and a file is saved as it is. Or drag a picture out of your browser onto the page, a folder, Characters or Brand. Each comes in the largest size its site has, remembers where it is from, and what you have already says so.
+
+  In the app's own Browser, Save to the Library beside the address keeps all the pictures of a page, a part of it, what is in view or the whole page from top to end, and a video by its cover. Point at a picture and a button on it keeps just that one; drag it and the folders you used last are beside your hand to let go on; a right click puts it in any other. What was kept can go to another folder from there, or be shown where it is.
+
+  Connectors lists the services by what you would use them for, finding footage, scripts and notes, creative software, publishing, with those in use first and what you have of each in a word or two. One press connects one, and its page says what it does and what you could ask for. Music and recordings have a large view of their own, their wave across the window. What could not be fetched says so, and the same press asks for it again.
+
+  One search looks through all there is, from what your pictures show and what is said in your recordings to music and stickers. Photos and clips are looked at on your Mac, and nothing is uploaded for it.
+
+  Tidy up says which folder each file you have not filed yet belongs in, and why: it is from the same shoot, it looks like what is in there, or a morning's pictures get a folder of their own. It thinks of names for files that only have a number, by what is in the picture, and you write over any you would put differently. It also finds files that moved, copies, the best of several takes, spoiled shots and space to free. It only speaks of what it is sure of, does nothing until you say so, and all of it can be undone at once.
+
+  A folder you add stays where it is, on this computer or on another disk, and is put in order there. When its disk is not plugged in, the Library says so, still finds what is on it, and shows it again by itself once the disk is back.
+
+  Characters keeps a person, a thing or a place with its pictures, its look and its voice; name one with @ in the chat and it comes along. References keeps what you like, with a video's shots, words and rhythm beside it. Brand keeps your logo, colors, fonts, opening, ending, corner mark, captions, name strap, voice and music, can read them off your website, and goes into a film in one press. Free stock looks through NASA, Wikimedia Commons, the Internet Archive and, once connected, Pexels and Pixabay together, and writes the credits down for you. Filters, effects, transitions, captions and titles are shown on the picture of the film you are making.
+
+  The Library is also there sooner: what is on your computer no longer waits for OpenFilm's service, and a new computer has the stickers, looks and music in a second or two. Agents find your characters and brands with `openfilm media`, bring in anything of the Library you point at (`openfilm media get my-media --take library:<id>`), and `openfilm cut add` takes only a part of a file (`clip.mp4#t=3,6.5`) and, with `--end`, puts it after everything the film shows.
+
+  Dip to white is white again: since 0.5.0 the transition cut from one shot to the next without its white.
+
+  With two projects open side by side, a star or a pack added in one is no longer lost when something is starred or added in the other.
+
+- [#672](https://github.com/openfilm/openfilm/pull/672) [`1f9f30a`](https://github.com/openfilm/openfilm/commit/1f9f30ad2d92352779b6e74ce569da9c22c08722) Thanks [@Eyup-16](https://github.com/Eyup-16)! - Linux: a `.deb` install now notifies you when a new version is available and opens the download for the new package.
+
+- [#834](https://github.com/openfilm/openfilm/pull/834) [`1ac70c4`](https://github.com/openfilm/openfilm/commit/1ac70c4d87a82e30c6fd13c58a2002d0aeb60492) Thanks [@tanmaythanvi](https://github.com/tanmaythanvi)! - Bold and italic text in a chat reply shows the code and links inside it as code and links you can open, instead of as raw Markdown. A link's name no longer shows the backticks or asterisks around it.
+
+- Use an independent Rust HEVC decoder and shared D3D11 textures for eligible multi-camera 4K HLG scrubbing on Windows x64. Studio checks each camera's requested timestamp before presenting a group, releases unused textures independently, and keeps the existing preview path for unsupported media and devices.
+
+- Stream synchronized original 4K HEVC video through the Windows Rust decoder. Use D3D11 float composition automatically for supported multi-camera HLG previews on standard-range displays. Keep per-camera P010 for isolated seeks and unsupported scenes, prioritize current pointer positions, and reuse verified compressed samples across seeks.
+
+- Start each camera's native HEVC seek as soon as its packets arrive. Reuse verified 10-bit frames across direction changes and let the GPU prepare the next requested composite while the editor presents the current one on Windows.
+
+- Desktop pauses automatic reloads when a page runs out of memory or crashes repeatedly. Choose **Open without preview** in the recovery dialog or a project's menu to edit the timeline, then enable preview when ready. Long projects now share an audio decoding budget across timelines and release unused preview videos when scrubbing.
+
+- Three public collections to find pictures and clips in, free and open to everyone. Connect one with one click in Settings, under Services: there is no account to make and no key to paste.
+
+  - Wikimedia Commons: photos, paintings, maps and clips. Those in the public domain or that only ask for credit come first; one that asks for the same licence says so.
+  - NASA: pictures and clips of space, rockets, the Earth and flight.
+  - Internet Archive: old American newsreels, adverts, school and government films that their collection marks public domain, from the Prelinger Archives, Universal Newsreels and FedFlix. They come whole, to cut from.
+
+  What they find comes with whose it is and what its licence asks: said to your agent, kept with the file, and written in the film's CREDITS.md, a line for each.
+
+- Something from the Library put in as a project is just opening goes into the film as soon as the film is there, and no longer says it could not be got.
+
+- Remake any video watches the video with you. Paste its link, and it is played through once out of sight: its shots stand there as a strip, each as wide as it is long, with its pace and its colors, while you say what yours should be about. Press a shot to see it. Your film takes over its shape unless you pick another, and the agent gets the video itself to learn its rhythm and look from. Nothing of it goes into your film or your Library, and the recording is removed by itself after a day. A video of your own is read where it is. A copy protected video, a livestream or a page that only plays after signing in says so, and you can begin with the link alone.
+
+  It works the same on the page a film is begun on, and is one press away wherever a video is met: a link pasted in the Library, a video you kept, a clip of your own, and the page of any video in the app's Browser.
+
+  In a conversation, a video's link you paste becomes a tag with its title, and the agent gets the video the same way. You can send right away: it waits until the video was played.
+
+- A shot an agent takes out of a film again stays out, and no shot is doubled when an agent writes the whole film anew under new clip ids. What the person changed still stands over an older copy.
+
+- Renaming a project from a secondary timeline now updates the project title and keeps the timeline name, preview and project chat in place.
+
+- Direct and manual repository downloads now respect the selected connection even when Git has a proxy for that URL. Canvas picture mentions follow the selected card when its title or version changes.
+
+- Keep verified 10-bit frames across HEVC seeks on Windows. Decode independent groups in parallel within the GPU memory budget and present the requested composite as soon as it is ready during timeline scrubbing.
+
+- A box drawn on the picture in Screening stays there at its moment, to be moved and resized, and never blinks while the picture in it is taken for the chat. Another moment shows none of it; pressing its pill goes back to its moment and shows it again, and pressing the pill of a message already sent shows its place for a while. A second box can be drawn right after the first. What the message points at reaches Screening again, with a picture of it. Its row of controls has play, volume, time, speed and full screen. The cover design opens for a film some of whose files are gone, and says why when it cannot open.
+
+- Screening's strip works with any mouse. A bar under it shows which part of the film is seen: drag an end to zoom, the middle to move along. Zoomed in, the wheel alone moves along the film; with ⌘ or Ctrl held, or with a pinch, it zooms, as on Cut's timeline. A question mark at the top right says how Screening is used, step by step, with its keys; the ? key opens it in Chat too.
+
+- Settings is lighter: one sheet, with hairlines and room in place of cards. Your account opens with the figures it last showed and updates them in place.
+
+- The desktop app shows someone new around the first time it opens. Four steps, one thing on each: what OpenFilm does, shown in twelve seconds rather than told; the two ways of working, as two small windows, and light or dark; which AI is to make the films, OpenFilm's own, one found on this computer or one with a key of your own, signed in to on the spot; and what to begin with, a folder, a few files or twelve sample photos that come with the app. Return goes through all of it, and Escape leaves it at any time.
+
+  After that a short list stands at the foot of the sidebar: bring something in, have a first film made, circle something and change it, save it. Each line goes to where that is done and points at it, and only doing it ticks the line. Put the list away whenever you like. Three things that are not to be seen by themselves are said once each, beside what they are about, and are gone at the next press.
+
+  Whoever has used the app before sees none of this, and finds it as Show me around in the account's menu. An empty Library offers the sample photos too.
+
+- Reuse verified HEVC reference pictures during forward scrubbing in the Windows native preview. Submit each complete multi-camera frame to the GPU as it arrives and adapt the preview window to frame steps, reversals and changes in pointer speed.
+
+- Everything OpenFilm fetches goes the way your computer's own network does. Switch a system proxy on or off, or change it, and OpenFilm follows without a restart. There is nothing to set in the app.
+
+- Tools have one clear way now. A skill or a connector is installed first, and then used: its card has one button, Install or Use. What you have is under Yours, where each is turned on, turned off or uninstalled; the seven most used skills are there from the start. The category that was named like the window is Other now, and Yours is a button one can see, without a number.
+
+  The first card on the home is an activity of the Community, and a press opens its page: until when it runs, what you get, how it goes, the films made for it and those that won. Take part publishes a film with the activity's tag already on it. Every activity, those that ended among them, is under Events, left of the articles. When there is none, the tools have the whole width.
+
+  A voice you put on the home shows its own colours and is told of in your language.
+
+- [#803](https://github.com/openfilm/openfilm/pull/803) [`b01bc9c`](https://github.com/openfilm/openfilm/commit/b01bc9c9858b729f2846036db6a73fea2123cccb) Thanks [@nurlanmnn](https://github.com/nurlanmnn)! - Ungrouping a trimmed compound clip preserves the footage played by each reversed video, including clips that play to the end of their source file.
+
+- A message left unsent keeps the places on the picture it points at when the app is started again or the page is loaded anew: before, only its words came back. When the service behind your own key refuses a request, the chat says the service's own words, not the raw answer around them.
+
+- [#673](https://github.com/openfilm/openfilm/pull/673) [`3ec4c69`](https://github.com/openfilm/openfilm/commit/3ec4c697fd9ff9ca5a442da8b84b520e71296c69) Thanks [@Eyup-16](https://github.com/Eyup-16)! - Desktop: enforce inactivity timeouts on Electron updater requests so stalled update checks abort cleanly instead of hanging until the OS TCP timeout.
+
+- Version history loses nothing and takes far less room. Restoring a version, or discarding changes, first keeps what the project holds as a version of its own, and Undo takes it back. Your own footage stays in the project's folder, whether the version uses it or not. One file can be restored alone, from a version or among the unsaved changes, and a version can be named or renamed after it was saved. Each version says what it changed.
+
+  Footage of 100 MB and more is no longer copied into a project's versions on Windows and Linux: the version shares the project's own file, and copies made before are given back once they are checked to be the same. A deleted version can be recovered for 30 days, then it is gone for good with the footage only it had; Empty now does that at once. Versions saved on their own are thinned after 30 days to the last of each day, and versions saved or named by hand stay. With automatic cleaning off in Settings, Storage, no version goes by itself.
+
+  Versions no longer need git on the computer. A full disk is said before anything is touched, a restore cut short by a crash or a power cut is finished or taken back when the project opens, two programs at once wait for each other, and a damaged file of the history is put right from the project where it can be. The diagnostics report says apart what cache, versions, conversations and undo take.
+
+- [#857](https://github.com/openfilm/openfilm/pull/857) [`4f91285`](https://github.com/openfilm/openfilm/commit/4f91285f07781b005f906fbe0bdd55ccf0150220) Thanks [@WEBGRS](https://github.com/WEBGRS)! - A file a service of your own sends that breaks off as it begins is said to have failed. It ended Studio, and an export or a generation under way with it.
+
+- Windows previews prepare the first seconds around the playhead sooner on compatible NVIDIA hardware. Multi-camera HEVC scrubbing reuses verified seek data and GPU resources across direction changes. Holding an arrow key lets 4K pictures arrive even when the player takes longer than a key repeat.
+
+  On Windows, the desktop loads some dependencies on first use and checks the video tools in parallel. Studio scans large folders faster and limits how much media metadata and thumbnail data it retains. Long HEVC clips reuse the previous verified seek page when you scrub back. MP4 exports can check encoder support while the browser starts, and resumed exports verify small groups of saved chunks in parallel.
+
+  Cut finds selected clips and plans their destination tracks faster when copying and pasting large groups.
+
+  Studio loads the editor and other workbenches when you open them. On Windows, compatible proxies on an SSD can reuse the section already prepared around the playhead. Multi-camera previews limit how many frames they prepare when the GPU is busy. Supported AMD exports keep more of the work on the same GPU, including on PCs with a second graphics card.
+
+- On Windows, the desktop app's exports, smooth previews and `openfilm film look` cut people out on the graphics chip instead of one processor core.
+
+- On Windows, a picture kept from a web page goes into the folder it was sent to. Before, the folder's name became part of the picture's name and the picture was left outside every folder.
+
+  On Windows, a film whose files are named by a Mac's own addresses (file:///…) can be shared: they are found in the project by name, as they already were on a Mac.
+
 ## 0.5.8
 
 ### Patch Changes

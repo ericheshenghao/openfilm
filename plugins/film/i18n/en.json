@@ -2,7 +2,7 @@
   "assetDrawer": {
     "captionsAddOne": "Or add a caption at the playhead",
     "captionsAddOneOn": "Or add a caption to {track} at the playhead",
-    "captionsAutoOff": "The captions on {track} were changed by hand and no longer follow the cuts; make them again below.",
+    "captionsAutoOff": "The captions on {track} were changed by hand; they still follow your cuts, your changes kept. Making them again below starts over from what is said, without your changes.",
     "captionsAutoOn": "Captions were made on {track} by themselves; they follow your cuts.",
     "captionsConnect": "Connect a service",
     "captionsFile": "Import subtitles",
@@ -61,8 +61,6 @@
   },
   "captionTrack": {
     "multiTrackHint": "Add more tracks for captions that appear together. Drag captions between tracks, and move them on the picture to arrange the lines.",
-    "savedLook": "Your preset",
-    "savedLookDrop": "Remove preset",
     "stepNew": "New caption track"
   },
   "covers": {
@@ -80,7 +78,16 @@
     "noShots": "The film has no pictures yet.",
     "shot": "Shot {n}",
     "shotsNote": "A frame of each shot of the film; click to use it. For an exact frame, use the strip under the picture.",
-    "working": "Working…"
+    "working": "Working…",
+    "title": "Cover",
+    "tileTip": "Open the cover design",
+    "tileNewTip": "Make a cover",
+    "menuOpen": "Open the cover design",
+    "menuExport": "Export cover pictures",
+    "remove": "Remove cover",
+    "removed": "Cover removed",
+    "exported": "{n} covers exported",
+    "failed": "The cover could not be made: {error}"
   },
   "exportTray": {
     "cancelledAll": "The exports were cancelled",
@@ -91,6 +98,19 @@
     "failedAll": "The exports failed",
     "failedOne": "The export failed",
     "finished": "Exports finished"
+  },
+  "hand": {
+    "seeing": "Looking at {name}",
+    "scoring": "Playing with {name}",
+    "hearing": "Listening to {name}",
+    "getting": "Getting {name}…",
+    "original": "Hold to see without it",
+    "isOriginal": "Without it",
+    "move": "Drag to move it",
+    "size": "Drag to make it larger or smaller",
+    "playExample": "Play the example",
+    "pauseExample": "Pause the example",
+    "noExample": "The example cannot be played now"
   },
   "player": {
     "captionsTitle": "Subtitles (c)",
@@ -122,9 +142,6 @@
       "playbackStatsHint": "While the film plays, the viewer’s corner shows how many of the film’s frames it draws a second, how many times a second the screen got no new frame, and whether a stretch plays from its render."
     },
     "playbackGroup": "Playback"
-  },
-  "textInspector": {
-    "none": "None"
   },
   "timeline": {
     "captionsMaking": "Making captions…",
@@ -170,5 +187,16 @@
     "track": "Track",
     "language": "Language",
     "words": "Words"
+  },
+  "source": {
+    "cannotPreview": "This file cannot be previewed here.",
+    "transcriptEmpty": "No lines in it."
+  },
+  "timelines": {
+    "defaultName": "Timeline {n}",
+    "tabs": "Timelines",
+    "all": "All timelines",
+    "madeNew": "This is the new {name}. {from} is unchanged",
+    "back": "Back to {from}"
   }
 }

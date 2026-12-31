@@ -1,8 +1,8 @@
 /**
- * Whatever in the Community is done with the person's OpenFilm account (liking, bookmarking, commenting, following,
- * reporting, publishing) asked for while no one is signed in: one window says what signing in is for and signs them
+ * Whatever in the Community is done with the person's OpenFilm account (liking, commenting, following,
+ * reporting, publishing, signing up for an activity) asked for while no one is signed in: one window says what signing in is for and signs them
  * in (components/SignInDialog, mounted once for the whole app), and what they asked for then carries on by itself.
- * It opens the moment the button is pressed, as X's and Medium's do, in place of a toast saying to go and sign in or
+ * It opens the moment the button is pressed, in place of a toast saying to go and sign in or
  * a page of its own. The service saying so (`sign-in`: signed out since, or the sign-in ran out) opens the same window.
  *
  * Kept apart from lib/community-profiles (it hears the account from lib/providers' `openfilm:account`), so that
@@ -10,7 +10,7 @@
  */
 import * as React from 'react';
 
-export type SignInReason = 'publish' | 'like' | 'save' | 'comment' | 'follow' | 'report';
+export type SignInReason = 'publish' | 'like' | 'comment' | 'follow' | 'report' | 'join' | 'community' | 'group';
 
 export interface SignInAsk {
   reason: SignInReason;
@@ -62,6 +62,11 @@ export function requireAccount(reason: SignInReason, then?: () => void, options:
   if (signedInNow()) return true;
   askSignIn(reason, { ...options, then });
   return false;
+}
+
+/** `run` at once for one signed in; for one who is not, the window asks and it runs once they are. */
+export function withAccount(reason: SignInReason, run: () => void): void {
+  if (requireAccount(reason, run)) run();
 }
 
 /** What failed was the service asking for a sign-in (code `sign-in`): the window asks, `then` tried again once they are, and true. */

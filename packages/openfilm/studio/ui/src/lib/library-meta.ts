@@ -1,19 +1,22 @@
 /**
  * What the person says of the files of their Library, and how they gather them (studio/server asset-library.mjs): tags,
- * stars (0 to 5), a note, kept with each file's identity (it follows the file as it moves); collections, gathered by
+ * stars (0 to 5), a note, the page of the web it is of, kept with each file's identity (it follows the file as it moves); collections, gathered by
  * hand or smart (a rule, applied as the Library page's filters are). The shelf is what the page's side shows of them:
  * every tag with how many files have it, the collections, how much the library holds.
  *
  * Each change reads the library again (lib/saved refreshSaved), so every place showing it follows.
  */
 import React from 'react';
+import type { FileColor } from './file-colors';
 import { refreshSaved, useSavedRevision } from './saved';
 import type { WorkspaceResource } from './workspace-resources';
 
 export interface FileMeta { id: string; tags?: string[]; rating?: number; note?: string }
 /** What a smart collection keeps (and what the page's filters are): any of them, all of them to match. */
 export interface LibraryRule {
+  query?: string;
   kind?: 'video' | 'image' | 'audio' | 'page' | 'other';
+  color?: FileColor;
   minRating?: number;
   tags?: string[];
   orientation?: 'landscape' | 'portrait' | 'square';
@@ -35,8 +38,8 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 export const libraryMeta = {
-  /** tags added, taken off or set; stars; a note: for many files at once */
-  edit: async (paths: string[], change: { tags?: { add?: string[]; remove?: string[]; set?: string[] }; rating?: number; note?: string }) => {
+  /** tags added, taken off or set; stars; a note; a page of the web ('': none): for many files at once */
+  edit: async (paths: string[], change: { tags?: { add?: string[]; remove?: string[]; set?: string[] }; rating?: number; note?: string; url?: string }) => {
     await send('PATCH', 'meta', { paths, ...change });
     refreshSaved();
   },
@@ -88,6 +91,11 @@ const kindOf = (file: WorkspaceResource): LibraryRule['kind'] => (file.kind === 
 
 /** Whether a file is one a rule asks for (its facts not known yet: not one asked by them). */
 export function matchesRule(file: WorkspaceResource, meta: FileMeta | undefined, rule: LibraryRule, starred: ReadonlySet<string>): boolean {
+  const q = typeof rule.query === 'string' ? rule.query.trim().toLowerCase() : '';
+  if (q) {
+    const text = (file.name + ' ' + searchWordsOf(meta)).normalize().toLowerCase();
+    if (!q.normalize().split(/\s+/).every(word => text.includes(word))) return false;
+  }
   if (rule.kind && kindOf(file) !== rule.kind) return false;
   if (rule.minRating && (meta?.rating ?? 0) < rule.minRating) return false;
   if (rule.tags?.length && !rule.tags.every((tag) => meta?.tags?.includes(tag))) return false;
@@ -108,7 +116,7 @@ export function matchesRule(file: WorkspaceResource, meta: FileMeta | undefined,
 }
 
 /** Whether a rule asks for anything. */
-export const ruleIsEmpty = (rule: LibraryRule) => !rule.kind && !rule.minRating && !rule.tags?.length && !rule.orientation && !rule.duration && !rule.starred;
+export const ruleIsEmpty = (rule: LibraryRule) => !rule.color && !rule.query && !rule.kind && !rule.minRating && !rule.tags?.length && !rule.orientation && !rule.duration && !rule.starred;
 
 /** What a file's words are, for the search: its name, its tags, its note. */
 export const searchWordsOf = (meta: FileMeta | undefined) => [...(meta?.tags ?? []), meta?.note ?? ''].join(' ');

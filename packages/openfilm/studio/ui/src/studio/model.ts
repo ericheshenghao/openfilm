@@ -11,6 +11,7 @@
  *             them)
  */
 export { mediaFetch, mediaImage } from '../lib/media-queue.ts';
+export { frameQueue } from '../lib/frame-queue.ts';
 export { isName, isUid } from '../../../../src/plugin-rules.mjs';
 export * from '../lib/key-press.ts';
 export {
@@ -26,3 +27,4 @@ export const links = { parse: parseLink, time: timeOf, box: boxOf };
 export { addPluginWords, lookup } from '../i18n/index.ts';
 export { references } from '../lib/references.ts';
 export { factsOfProbe, mediaListingOf, resourceKindOf } from '../lib/workspace-resources.ts';
+export { keepsakeFields, type KeepsakeEvidence } from '../../../server/keepsake-facts.mjs';

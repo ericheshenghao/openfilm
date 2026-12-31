@@ -8,7 +8,7 @@
  * workbench, and its switch is the skill's.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { inPersonsOrder, usePlugins, useWorkbenchOrder, type Plugin } from './plugins.ts';
+import { inPersonsOrder, pluginHere, usePlugins, useWorkbenchOrder, type Plugin } from './plugins.ts';
 import { seenSkills, watchSkills, type SkillEntry } from './project-sources.ts';
 
 /**
@@ -46,6 +46,9 @@ export const connectorIdOf = (plugin: Plugin): string => plugin.connector ?? plu
  */
 export const isPlugin = (skill: SkillEntry): boolean => Boolean(skill.surface || skill.page || skill.inApp || skill.connector);
 
+/** An imported folder belongs to exactly one of the three tool lists. */
+export const toolKindOfSkill = (skill: SkillEntry) => skill.connector ? 'connector' : isPlugin(skill) ? 'plugin' : 'skill';
+
 /** The skills of a list that are plugins, installed. */
 export const skillPlugins = (skills: readonly SkillEntry[]): Plugin[] => skills.filter((k) => isPlugin(k) && k.installed !== false).map(pluginOfSkill);
 
@@ -59,5 +62,5 @@ export function usePluginsOf(projectId: string | null): readonly Plugin[] {
     const stop = watchSkills(projectId, (list) => { if (live) setSkills(list); });
     return () => { live = false; stop(); };
   }, [projectId]);
-  return useMemo(() => inPersonsOrder([...plugins, ...skillPlugins(skills)], order), [plugins, skills, order]);
+  return useMemo(() => inPersonsOrder([...plugins, ...skillPlugins(skills).filter(pluginHere)], order), [plugins, skills, order]);
 }

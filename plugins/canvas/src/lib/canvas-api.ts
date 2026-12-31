@@ -29,6 +29,12 @@ export const canvasApi = {
       (`stale`) to be merged with (boards.mjs) */
   putCanvas: (id: string, doc: { nodes: unknown[]; edges: unknown[] }, board = 'main', base?: string) =>
     canvas.put<BoardPut>(`${p(id)}/boards/${one(board)}`, base === undefined ? doc : { ...doc, base }),
+  /** one signal to the host: register ({board,viewerId}), leave (leave:true; beacon survives page unload), or flush ack ({token,ok}) */
+  boardSignal: (id: string, body: Record<string, unknown>, beacon = false): void => {
+    const path = `${p(id)}/board-page`;
+    if (beacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(`/api/plugins/canvas/${path}`, JSON.stringify(body))) return;
+    void canvas.post<{ ok: boolean }>(path, body).catch(() => {});
+  },
   /** a project's boards: listed (and `home`, the id of the project they are kept in: the same from each of its
       timelines, which are projects of their own to Studio), made (empty or a copy), renamed, deleted into the trash */
   canvasBoards: (id: string) => canvas.get<{ boards: CanvasBoard[]; home?: string }>(`${p(id)}/boards`),
@@ -56,6 +62,8 @@ export const canvasApi = {
     canvas.post<{ template: { id: string; name: string; nodes: number } }>(`${p(id)}/templates`, { name, ...board }).then((r) => r.template),
   useCanvasTemplate: (id: string, template: string) => canvas.post<{ nodes: unknown; edges: unknown }>(`${p(id)}/templates/${one(template)}`),
   removeCanvasTemplate: (template: string) => canvas.delete<Record<string, never>>(`templates/${one(template)}`),
+  /** a finished template's board, its files copied into assets/samples/, its board naming them there */
+  samplesInto: (id: string, board: { nodes: unknown[]; edges: unknown[] }) => canvas.post<{ nodes: unknown; edges: unknown }>(`${p(id)}/samples`, board),
   /** an example's board laid down on this project's: its files copied into assets/examples/<id>/, its board naming them */
   exampleCanvasInto: (id: string, example: string) => canvas.post<{ nodes: unknown; edges: unknown }>(`${p(id)}/examples/${one(example)}`),
   /** what its server code tells the project's pages: `{ changed: true }`, an agent changed the board shown */

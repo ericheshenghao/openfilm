@@ -24,11 +24,12 @@ import { useT } from '@/i18n';
 import { afterPaintIdle } from '@/lib/after-paint-idle';
 import { keyAction } from '@/lib/keymap-store';
 import { useStudioPlugins, useWorkbenchStart } from '@/lib/plugins';
+import { useAppMode, useChatHere } from '@/lib/app-mode';
 import { usePluginsOf } from '@/lib/project-plugins';
-import { baseOf, drawnBy, isKept, isWithPage, startOf, useWorkModes, workbenchHere } from '@/lib/work-modes';
+import { baseOf, drawnBy, isKept, isWithPage, startOf, useWorkModes } from '@/lib/work-modes';
 import { arrangementOf, arrangementSpecs } from '@/lib/blocks';
 import { LoaderCircle } from 'lucide-react';
-import { usePluginWords } from '@/components/library/PluginsPane';
+import { usePluginWords } from '@/components/PluginWords';
 import { DOCK_GAP } from '@/components/PaneDivider';
 import { activatePlugin, elementTag, elementTagNow, NOTE, PluginSurface } from '@/components/surfaces';
 import { isTypingTarget } from '@/components/typing-target';
@@ -66,8 +67,17 @@ export function useWorkbenchShown(projectId: string, canvasProject: string | und
   if (choice.projectId !== projectId || choice.conversation !== conversation) setChoice({ projectId, conversation, ...conversationStart(windowProjectId, conversation, preferredStart) });
   /* the workbenches are the project's, on one of its timelines too: a timeline is Cut's, not a project with plugins of
      its own (its folder's own skills read, the project's missed, the one shown fell back to the start: River, 2026-12-08) */
-  const workModes = useWorkModes(windowProjectId);
-  const plugins = usePluginsOf(windowProjectId);
+  const studioModes = useWorkModes(windowProjectId);
+  const studioPlugins = usePluginsOf(windowProjectId);
+  /* Chat (lib/app-mode) shows one workbench, its own, and offers no other: what Studio was left on, its tabs and each
+     conversation's choice stay as they were until the person is back. It is among the plugins in Studio even while Studio
+     does not offer it, so its element is ready as they switch */
+  const chatBench = useChatHere();
+  const inChat = useAppMode().mode === 'chat' && chatBench != null;
+  const plugins = React.useMemo(() => (chatBench ? [...studioPlugins.filter((p) => p.workbench !== chatBench.workbench), chatBench] : studioPlugins), [studioPlugins, chatBench]);
+  const workModes = React.useMemo(() => (inChat ? [chatBench.workbench!] : studioModes), [inChat, chatBench, studioModes]);
+  const inChatRef = React.useRef(inChat);
+  inChatRef.current = inChat;
   const initialWorkbench = startOf(workModes, plugins, preferredStart);
   /* An existing choice takes precedence over the startup editor. In an editor's own window (lib/workbench-windows),
      its workbench alone, once its plugin is known */
@@ -81,10 +91,10 @@ export function useWorkbenchShown(projectId: string, canvasProject: string | und
   const nowShown = own ? (workModes.includes(own.workbench) ? own.workbench : null)
     : choice.name != null && workModes.includes(choice.name) ? choice.name : initialWorkbench;
   const noBench = nowShown === null;
-  const newWorkbenchTab = noBench ? null : choice.newTab;
+  const newWorkbenchTab = noBench || inChat ? null : choice.newTab;
   /* a conversation that has shown no workbench yet (a new one, on the new tab): the elements laid out among the
      panels are not put in under it, so one is first made for it when a workbench is picked */
-  const unopened = (!own && choice.name == null && newWorkbenchTab === 'active') || chatPending;
+  const unopened = (!own && !inChat && choice.name == null && newWorkbenchTab === 'active') || chatPending;
   /* the workbench whose element shows it (Motion and Color are the edit's: their manifests' `view`), told to the wiring
      and to the plugins as the one shown */
   const showing = nowShown == null ? null : drawnBy(nowShown, plugins);
@@ -93,19 +103,14 @@ export function useWorkbenchShown(projectId: string, canvasProject: string | und
   /* a plugin's surface: shown in the place the shell holds for none of its own (neither put in the page with it nor kept) */
   const surface = nowShown != null && keptOpen == null && !isWithPage(nowShown, plugins) ? nowShown : null;
 
-  /* what plays stops as another element is shown over it (the canvas over the edit) */
-  const showingRef = React.useRef({ showing, plugins });
-  showingRef.current = { showing, plugins };
   const windowProject = React.useRef(windowProjectId);
   windowProject.current = windowProjectId;
   const showWorkbench = React.useCallback((name: string, options?: { keepNewTab?: boolean }) => {
-    if (rearranging.current) return;
+    if (rearranging.current || inChatRef.current) return;
     /* in an editor's own window, nothing but its workbench; in the main window, one in a window of its own is shown
        there, in front (its tab is there) */
     if (ownWindow()) return;
     if (awayNow(windowProject.current).has(name)) { studioHost?.windows?.show(windowProject.current, name); return; }
-    const now = showingRef.current;
-    if (now.showing != null && drawnBy(name, now.plugins) !== now.showing) wiringStore.get()?.pause?.();
     setChoice(previous => ({
       projectId, conversation, name,
       newTab: previous.newTab && (options?.keepNewTab ? previous.newTab : 'inactive'),
@@ -113,7 +118,7 @@ export function useWorkbenchShown(projectId: string, canvasProject: string | und
     openOn(windowProject.current, name, conversation);
   }, [projectId, conversation, rearranging]);
   const openNewWorkbenchTab = () => {
-    if (rearranging.current) return;
+    if (rearranging.current || inChat) return;
     wiringStore.get()?.pause?.();
     setChoice(previous => ({ ...previous, name: nowShown, newTab: 'active' }));
   };
@@ -140,7 +145,7 @@ export function useWorkbenchShown(projectId: string, canvasProject: string | und
   /* the workbenches put in the page with it and those kept are not shown: no workbench is on, or a plugin's surface is in their place */
   const away = noBench || surface != null;
   /* the workbenches to pick from on the top bar: with two, one button goes from one to the other; with more, a menu */
-  const benchPlugins = React.useMemo(() => plugins.filter((p) => p.on && p.workbench && workbenchHere(p)), [plugins]);
+  const benchPlugins = React.useMemo(() => (inChat ? [] : studioPlugins.filter((p) => p.on && p.workbench)), [inChat, studioPlugins]);
   const pickBench = benchPlugins.length > 2;
   const toggleBench = benchPlugins.length === 2;
   /* the workbench shown, told to the wiring (shell/frame): what the shell reaches is that workbench's first */
@@ -300,6 +305,8 @@ export function useWorkbenchShown(projectId: string, canvasProject: string | und
 
   return {
     conversation, chatPending, unopened, workModes, noBench, surface, showWorkbench, nowShown, initialWorkbench, showing, keptOpen, away,
+    /* whether this is Chat, and the workbenches Studio offers here, whichever mode it is */
+    inChat, studioModes,
     benchPlugins, pickBench, toggleBench, pluginsRead, held, placed: placedNext, keptNames,
     newWorkbenchTab, openNewWorkbenchTab, closeNewWorkbenchTab, pickNewWorkbench,
     requestFiles, specs, among, amongElements, inPage, surfaceArrangement,
@@ -358,12 +365,17 @@ function useKeptConversations(projectId: string, conversation: string | null, sh
   }, [projectId, conversation, shown]);
 }
 
+/* the class says it is told of another conversation, and stays (PluginElement) */
+const observesConversation = (tag: string): boolean => (customElements.get(tag) as { observedAttributes?: readonly string[] } | undefined)?.observedAttributes?.includes('conversation') ?? false;
+
 /**
  * A plugin's element in the page: its module (`url`) loaded (components/surfaces elementTag) once the frame is told
  * with its places (`ready`), and one element of it put in a place that takes no room, told the project by
  * `project-id`. Before it while the module loads: `loading`; if it cannot be loaded: `failed`. Another module whose
  * element has the same tag (two plugins that bring one workbench, as the edit's and Motion's do) keeps the element
- * there; it is taken out when this is.
+ * there; it is taken out when this is. Another conversation shown (`conversation`) has an element of its own, unless its
+ * class observes that attribute (`static observedAttributes = ['conversation']`): what it shows is the project's, not a
+ * conversation's (Screening), so it stays as it is, playing on, and is only told.
  */
 function PluginElement({ url, projectId, plugin, conversation, behind = false, ready, loading, failed }: {
   url: string; projectId: string; plugin?: string; conversation?: string | null;
@@ -372,7 +384,7 @@ function PluginElement({ url, projectId, plugin, conversation, behind = false, r
   ready: boolean; loading: React.ReactNode; failed: (error: string) => React.ReactNode;
 }) {
   const host = React.useRef<HTMLDivElement>(null);
-  const put = React.useRef<{ tag: string; projectId: string; element: HTMLElement } | null>(null);
+  const put = React.useRef<{ tag: string; projectId: string; conversation: string | null; element: HTMLElement } | null>(null);
   /* a module loaded already (the canvas warmed): its element is put in at once, with nothing said meanwhile */
   const [state, setState] = React.useState<'loading' | 'shown' | { error: string }>(() => (elementTagNow(url) ? 'shown' : 'loading'));
   React.useEffect(() => {
@@ -380,14 +392,19 @@ function PluginElement({ url, projectId, plugin, conversation, behind = false, r
     let live = true;
     elementTag(url).then((tag) => {
       if (!live || !host.current) return;
-      if (put.current?.tag !== tag || put.current.projectId !== projectId) {
-        put.current?.element.remove();
+      const now = put.current, of = conversation ?? null;
+      const same = now?.tag === tag && now.projectId === projectId;
+      if (same && now.conversation !== of && observesConversation(tag)) {
+        now.conversation = of;
+        if (of == null) now.element.removeAttribute('conversation'); else now.element.setAttribute('conversation', of);
+      } else if (!same || now.conversation !== of) {
+        now?.element.remove();
         const element = document.createElement(tag);
         element.setAttribute('project-id', projectId);
         if (plugin) element.setAttribute('plugin', plugin);
         if (conversation) element.setAttribute('conversation', conversation);
         host.current.append(element);
-        put.current = { tag, projectId, element };
+        put.current = { tag, projectId, conversation: of, element };
       }
       setState('shown');
     }, (e) => { if (live) setState({ error: e instanceof Error ? e.message : String(e) }); });
@@ -449,8 +466,9 @@ export function AmongPanes({ frame }: { frame: ReturnType<typeof useProjectFrame
       })}
       {/* the elements of other plugins laid out among the panels: each draws its blocks into their slots. Only the
           conversation in front's: they draw with useBlock in the places of the page, most naming no conversation
-          (no ConversationScope round their own root), so one kept behind would draw into the slots of the one shown */}
-      {unopened ? null : amongElements.map(({ name, element: url }) => <PluginElement key={`${name}\n${conversation ?? ''}`} url={url} projectId={projectId} plugin={name} conversation={conversation} ready loading={null} failed={failed} />)}
+          (no ConversationScope round their own root), so one kept behind would draw into the slots of the one shown.
+          Not keyed by the conversation: PluginElement says whether going to another makes it again */}
+      {unopened ? null : amongElements.map(({ name, element: url }) => <PluginElement key={name} url={url} projectId={projectId} plugin={name} conversation={conversation} ready loading={null} failed={failed} />)}
     </>
   );
 }

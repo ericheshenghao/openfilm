@@ -13,6 +13,7 @@
  *   projects/<p>/characters[/<id>]       one kept from a project's pictures, one's pictures brought into it
  *   templates[/<id>]                     the person's templates (templates.mjs);
  *   projects/<p>/templates[/<id>]        one kept from a project's board, one laid down on it
+ *   projects/<p>/samples                 a finished template's board, its files (samples/) copied into the project
  *   projects/<p>/examples/<example>      an example's board laid on the project's: its files copied into
  *                                        assets/examples/<example>/, the board naming them
  *   agent                                an agent's steps on its conversation's board (`openfilm canvas`, canvas.mjs),
@@ -28,14 +29,18 @@
  */
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { listProjects } from 'openfilm/plugin-server';
+import { fileURLToPath } from 'node:url';
+import { listProjects, readJson } from 'openfilm/plugin-server';
 import { adoptPartBoards } from './adopt.mjs';
 import { mergeBoard } from './board-merge.mjs';
-import { CANVAS_FILE, agentCanvasRoute, canvasRoute, readCanvas, viewersOf } from './boards.mjs';
+import { CANVAS_FILE, agentCanvasRoute, boardPageSeen, canvasRoute, noteBoardFlushAck, readCanvas, requestBoardFlush, viewersOf } from './boards.mjs';
 import { charactersRoute, projectCharactersRoute } from './characters.mjs';
 import { filesOf, homeOf, named, namingOf } from './home.mjs';
 import { canvasMadeRoute, madeFor } from './made.mjs';
 import { copyBoardInto, projectTemplatesRoute, templatesRoute } from './templates.mjs';
+
+/** the files of the templates that come finished (lib/canvas-templates `made`) */
+const SAMPLES = fileURLToPath(new URL('./samples', import.meta.url));
 
 /** @type {import('openfilm/plugin-server').HistoryHooks} */
 export const history = {
@@ -92,6 +97,12 @@ export default (studio) => {
     'POST /projects/:project/templates': ({ req, res, params }) => answer(params.project, (at) => projectTemplatesRoute(req, res, at.root, 'canvas-templates', at)),
     'POST /projects/:project/templates/:id': ({ req, res, params }) => answer(params.project, (at) => projectTemplatesRoute(req, res, at.root, `canvas-templates/${encodeURIComponent(params.id)}`, at)),
 
+    /* a finished template of OpenFilm's: the page has its board, in the person's words; its files are copied in here */
+    'POST /projects/:project/samples': async ({ req, params }) => {
+      const at = await home(params.project);
+      return named(await copyBoardInto(at.root, SAMPLES, await readJson(req), 'assets/samples'), namingOf(at).out);
+    },
+
     'POST /projects/:project/examples/:example': async ({ params }) => {
       const folder = await studio.exampleFolder(params.example);
       if (!existsSync(join(folder, CANVAS_FILE))) throw new studio.HttpError(404, 'This example has no canvas.');
@@ -99,10 +110,19 @@ export default (studio) => {
       return named(await copyBoardInto(at.root, folder, await readCanvas(folder), `assets/examples/${params.example}`), namingOf(at).out);
     },
 
+    /* one route for an open page's signals: register ({ board, viewerId }), leave ({ leave: true }), or flush ack ({ token, ok }) */
+    'POST /projects/:project/board-page': async ({ req, params }) => {
+      const b = /** @type {{ token?: unknown, board?: unknown, viewerId?: unknown, leave?: unknown, ok?: unknown, text?: unknown }} */ (await readJson(req, 64 * 1024));
+      const root = (await home(params.project)).root;
+      if (b?.token !== undefined) return { ok: noteBoardFlushAck(root, String(b.token), String(b.board ?? ''), String(b.viewerId ?? ''), b.ok === true, String(b.text ?? '')) };
+      boardPageSeen(root, String(b?.board ?? ''), String(b?.viewerId ?? ''), b?.leave === true);
+      return { ok: true };
+    },
+
     /* what an agent changed is told to the pages of the project and of each of its timelines that show its canvas: the
        same boards */
     'POST /agent': ({ req, res }) => agentCanvasRoute(req, res, (root, board) => {
       for (const folder of new Set([root, ...viewersOf(root)])) studio.emit(folder, { changed: true, board });
-    }, { ready: adoptPartBoards }),
+    }, { ready: adoptPartBoards, flush: (root, board) => requestBoardFlush(root, board, (f, d) => studio.emit(f, d)) }),
   };
 };

@@ -44,6 +44,7 @@ export function Popover({
   anchorRef,
   insideRefs = EMPTY_INSIDE_REFS,
   bare = false,
+  shrinks = false,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -52,6 +53,8 @@ export function Popover({
   placement?: 'top' | 'bottom' | 'auto';
   /** end: the panel's right edge aligns with the trigger's (keeps triggers near the right edge on screen). */
   align?: 'start' | 'end';
+  /** The trigger may be narrower than its words where the room is short (it cuts them itself); else it keeps its width. */
+  shrinks?: boolean;
   /** The visible trigger when its margins extend it outside the wrapper. */
   anchorRef?: React.RefObject<HTMLElement | null>;
   insideRefs?: Array<React.RefObject<HTMLElement | null>>;
@@ -67,10 +70,11 @@ export function Popover({
     const el = anchorRef?.current ?? ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const { top, bottom } = r;
     const gap = 6;
     const pad = 12;
-    const below = window.innerHeight - r.bottom - gap - pad;
-    const above = r.top - gap - pad;
+    const below = window.innerHeight - bottom - gap - pad;
+    const above = top - gap - pad;
     /* `auto` picks a side by the panel's real height: a side it fits in first, else the larger one. Before the
        panel is drawn, 280 is assumed; it is measured again once drawn (see the layoutEffect below). */
     const panel = panelRef.current;
@@ -85,7 +89,7 @@ export function Popover({
     setPanelStyle({
       position: 'fixed',
       left: align === 'end' ? r.right : r.left,
-      top: openUp ? r.top - gap : r.bottom + gap,
+      top: openUp ? top - gap : bottom + gap,
       transform: `translate(${x}, ${openUp ? '-100%' : '0%'})`,
       zIndex: 10000,
       /* The room on this side, for a bare card to use as its max-height: it scrolls inside, so its corners and
@@ -180,8 +184,8 @@ export function Popover({
     ) : null;
 
   return (
-    <div ref={ref} className="inline-flex w-fit">
-      <div className="inline-flex w-fit" onMouseDown={keepFocus} onClick={() => onOpenChange(!open)}>
+    <div ref={ref} className={`inline-flex w-fit ${shrinks ? 'min-w-0 max-w-full' : ''}`}>
+      <div className={`inline-flex w-fit ${shrinks ? 'min-w-0 max-w-full' : ''}`} onMouseDown={keepFocus} onClick={() => onOpenChange(!open)}>
         {trigger}
       </div>
       {typeof document !== 'undefined' && panel ? createPortal(panel, chatLayer()) : null}

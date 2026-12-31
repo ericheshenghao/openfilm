@@ -16,8 +16,9 @@
  * With nothing in hand, pressing and dragging draws a marquee; a click and a marquee part only when the pointer is let
  * go (further than the threshold: a marquee). Esc drops the selection.
  *
- * With ⌘ held (Ctrl on Windows), when the app around Studio has a chat (`onRegion`), a box drawn on the picture points
- * at that part of it in the chat instead: nothing is selected, the box flashes and is handed on with what is in it.
+ * When the app around Studio has a chat (`onRegion`), a box drawn on the picture can point at that part of it in the
+ * chat instead: nothing is selected, the box flashes and is handed on with what is in it. So does every box while the
+ * viewer's Mark is on (`marking`), one after another, and one drawn with ⌘ held (Ctrl on Windows) while it is off.
  *
  * A whole clip's frame, its handles and its snapping go by the part of it that shows (what its crop leaves). A video or
  * still in hand is cropped in place (C, a double-click on it, or the inspector's Crop): the whole picture shows with
@@ -33,19 +34,21 @@
  * point winning. What is written is always film.html: a clip's `box`, a page's `overrides`, through the callbacks.
  */
 import * as React from 'react';
+import { flushSync } from 'react-dom';
 import { doubleClickAim, keepPress, type Press } from '../lib/double-press';
 
 import { ContextMenu, inHostPanel, type ContextMenuEntry } from 'openfilm/studio/ui';
 import { MgOutline } from './MgOutline';
 import { FRAME_COLOR, GestureHint, StageTransformFrame, type FrameGeometry } from './StageTransformFrame';
+import { StageAreaOverlay } from './StageAreaOverlay';
+import { StageMaskDraw } from './StageMaskDraw';
 import { StageMaskOverlay } from './StageMaskOverlay';
 import { linkedOutlines } from './film-stage-hit';
 import type { StageArrange, StageArrangeResult, StageMenuContext } from './stage-menu';
 import { useT } from 'openfilm/studio/react';
-import { compactScale, cropOf, declared, filmClipKind, filmDocLoc, filmSrcKind, parseFilmDocLoc, pxOf, spanShows, withWords, type ClipLook, type ClipSpan, type Crop, type FilmBox, type FilmDoc, type NodeOverride, type PreviewHandle, type StageElement, type StageElementStyle, type StageEvent, type StageGeometry, type StageNodeKind, type StageNodeParent, type StagePicture } from '@openfilm/film/page';
-import { isLibraryClip, isTextClip, regionBox, regionClipIds, regionTexts, withRootVars } from '@openfilm/film/page';
+import { compactScale, cropOf, declared, filmClipKind, filmDocLoc, filmSrcKind, flippedCrop, flippedFraming, flipWays, parseFilmDocLoc, pxOf, spanShows, withWords, type ClipLook, type ClipSpan, type Crop, type FilmBox, type FilmDoc, type FittedBox, type Flip, type NodeOverride, type PreviewHandle, type StageElement, type StageElementStyle, type StageEvent, type StageGeometry, type StageNodeKind, type StageNodeParent, type StagePicture } from '@openfilm/film/page';
+import { isLibraryClip, isTextClip, regionBox, regionClipIds, regionTexts, withVars } from '@openfilm/film/page';
 import { type KeyPress } from 'openfilm/studio';
-import { TEXT_ROOM } from '../lib/text-box';
 import type { OverrideGeometry } from '../lib/film-overrides';
 import {
   mgSize, moveTransform, rotateTransform, sameMgTransform, snapMove, type MgBox, type MgGuide, type MgTransform,
@@ -62,8 +65,9 @@ import {
   type LayerGeometry, type StageFrame,
 } from '../lib/stage-gesture';
 import { measureGaps, type MeasureLine } from '../lib/stage-measure';
+import { pictureFrame, type AreaSession, type PictureIn } from '../lib/effect-area';
 import type { MaskSession } from '../lib/stage-mask';
-import { MASK_SHAPES, maskOf, type MaskShape } from '../lib/clip-mask';
+import { MASK_SHAPES, maskOf, type MaskShape } from '@openfilm/film/page';
 import { MaskGlyph } from './inspector-look';
 import { layerTarget } from '../lib/stage-layers';
 import { samePictureMarks, type PictureMarks } from '../lib/chat-marks';
@@ -97,6 +101,12 @@ type PressEvent = Pick<PointerEvent, 'button' | 'timeStamp' | 'pointerId' | 'tar
 /** Controls in the viewer's picture area: a press on one is theirs. */
 const CONTROLS = 'button, a, input, textarea, select, [role="button"], [role="slider"], [role="menu"], [contenteditable="true"]';
 const regionKeyHeld = (e: { metaKey: boolean; ctrlKey: boolean }) => (MAC ? e.metaKey : e.ctrlKey);
+/**
+ * ⌘ (Ctrl elsewhere) and an arrow: what is in hand on the picture goes a pixel, ten with ⇧. The arrows alone are the
+ * playhead's wherever the last press was: after a press on the picture they moved the clip a pixel, seen by nobody, and
+ * the film did not step (people, 2026-12-28).
+ */
+const nudgeKey = (e: KeyboardEvent) => e.key.startsWith('Arrow') && regionKeyHeld(e) && !e.altKey && !(MAC ? e.ctrlKey : e.metaKey);
 /** ⌘A (Ctrl+A elsewhere; lib/keymap): every layer on the picture selected. */
 const isSelectAll = (e: KeyPress) => keyAction(e) === 'select-all';
 /** Arrow keys write what they moved this long after the last one (held down they come thirty a second). */
@@ -206,6 +216,8 @@ export interface FilmStageControl {
   startCrop(): boolean;
   /** The inspector's Mask › Edit on picture: the mask's handles over the thing it is for, while that is in hand. */
   editMask(session: MaskSession | null): void;
+  /** The inspector's Body: the part of the picture a control works on, over the clip it is for while that is in hand. */
+  editArea(session: AreaSession | null): void;
   /** What is in hand on the picture (each of several layers, a layer, a whole clip), where it is drawn (stage px). */
   picked(): StagePick[];
   /**
@@ -215,6 +227,8 @@ export interface FilmStageControl {
   openMenu(target: { clipLoc: string; loc?: string }, at: { x: number; y: number }): void;
   /** Write now what the arrow keys moved and is not written yet: before an undo, or any other edit. */
   flushPending(): void;
+  /** A selection outside the picture has superseded any pending hit test. */
+  cancelPendingPick(): void;
   /** These layers deleted: let go of them if they are in hand, so no frame stays on what is gone. */
   letGo(elements: readonly StageElement[]): void;
   /**
@@ -296,9 +310,12 @@ function clipInfo(
   };
 }
 
-/** What a clip's crop leaves (clip-look): its own `clip-path`, else the film's CSS's; another shape is no crop here. */
+/**
+ * What a clip's crop leaves (clip-look): its own `clip-path`, else the film's CSS's; another shape is no crop here. As
+ * it is seen: on a picture turned over, its edges have changed sides.
+ */
 function cropOfStyle(style: string, look: ClipLook | undefined): Crop {
-  return cropOf(declared(style, 'clip-path') ?? look?.clip) ?? NO_CROP;
+  return flippedCrop(cropOf(declared(style, 'clip-path') ?? look?.clip) ?? NO_CROP, flipWays(declared(style, '--of-flip')));
 }
 
 /** A clip's written box as JSON ('null' without one), to tell when film.html's place for it changed. */
@@ -316,8 +333,8 @@ function clipLocOf(doc: FilmDoc, id: string): string | undefined {
 }
 
 /** A whole clip in hand: its box is the part that shows. */
-/** The largest a page is laid out at (film.html refuses more). */
-const MAX_PAGE = 8192;
+/** The largest a page is laid out at (film.html refuses more: lib/film-doc.mjs PAGE_SIZE_MAX). */
+const MAX_PAGE = 16384;
 
 /** A line of words' `--size` in `overrides`, in vh of its height (the page's own 62vh when it has none); null in another unit. */
 function vhSizeOf(overrides: readonly unknown[] | undefined): number | null {
@@ -326,8 +343,15 @@ function vhSizeOf(overrides: readonly unknown[] | undefined): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** What a line of words is fitted from (FilmStageSelect textFitBase): its box and place as kept, its font size now. */
-interface TextFitBase { clipLoc: string; clipId: string; box: MgBox; t: MgTransform; font: number; oneLine: boolean; align: string }
+/**
+ * What a line of words is fitted from (FilmStageSelect textFitBase): its box and place as kept, its font size now,
+ * whether its box hugs its words or keeps a width a side was pulled to, how its words are aligned and how they stand.
+ */
+interface TextFitBase { clipLoc: string; clipId: string; box: MgBox; t: MgTransform; font: number; hugs: boolean; align: string; stands: Stands }
+/** On lines, in columns, or on an arc (stage.js unwrapped). */
+type Stands = 'line' | 'columns' | 'arc';
+/** A line of words' box as its page lays it out (stage.js measure): its size, its font's, with nothing wrapped (`nw` × `nh`), the room its page keeps along its lines, how tall a box is made for it. */
+interface WordsMeasure { w: number; h: number; font: number; nw: number; nh: number; across: number; along: number; tall: number; stands: Stands }
 
 function describeClip(info: ClipInfo, stage: { w: number; h: number }): Hit {
   const aabb = info.box ? frameAabb(visibleFrame(info.t, info.box, info.crop)) : { x: 0, y: 0, w: stage.w, h: stage.h };
@@ -396,6 +420,8 @@ interface FilmStageSelectProps {
   onEditClip?: (edits: StageClipEdit[]) => Promise<string | null>;
   /** The clips selected elsewhere (`film.html#<track>.<clip>`): one is in hand here, several are outlined. */
   linkedLocs?: readonly string[];
+  /** Taking a single clip in hand would drop the cues selected with it on the timeline. */
+  linkedCaptions?: boolean;
   /** Select these clips whole (a marquee around several): the timeline selects them, and they are outlined here. */
   onSelectClips?: (locs: readonly string[]) => void;
   /**
@@ -432,8 +458,10 @@ interface FilmStageSelectProps {
    * Without it ⌘ does nothing of its own here.
    */
   onRegion?: (region: { box: StageBox; clipIds: string[]; texts: string[] }) => void;
-  /** Said beside the pointer while ⌘ is held over the picture (with `onRegion`). */
+  /** Said beside the pointer while ⌘ is held over the picture, or Mark is on and no box was drawn yet (with `onRegion`). */
   regionHint?: string;
+  /** Mark is on: a press on the picture draws a box for the chat (`onRegion`), no key held; nothing is selected or moved. */
+  marking?: boolean;
   /** A box to flash on the picture (the app showing a region it was pointed at); `seq` goes up each time. */
   flashBox?: { box: StageBox; seq: number } | null;
   /**
@@ -451,16 +479,16 @@ interface FilmStageSelectProps {
   /** A picture of the project dropped on a picture inside a page (an <img>, a box painted with one): put in its place. */
   onDropPicture?: (element: StageElement, path: string) => void;
   /**
-   * The picture has the keyboard: the arrow keys move what is in hand (1 px, ⇧ 10). Without it they are the
-   * playhead's, whatever is in hand.
+   * The picture has the keyboard: ⌘ and the arrow keys move what is in hand (1 px, ⇧ 10; nudgeKey). Without it they do
+   * not; the arrows alone are always the playhead's.
    */
   arrowsMove?: boolean;
 }
 
 function FilmStageSelectImpl({
-  previewRef, stage, doc, spans, timeMs, poseOf, poseKey, playing, onPause, onSelectElement, onEditClip, linkedLocs, onSelectClips, selectRequest,
+  previewRef, stage, doc, spans, timeMs, poseOf, poseKey, playing, onPause, onSelectElement, onEditClip, linkedLocs, linkedCaptions, onSelectClips, selectRequest,
   clipPreviewRef, lookPreviewRef, controlRef, onTransformLayer, onTransformLayers, onEditTextInline, onGeometry, menuFor, recoveryMenu,
-  onRegion, regionHint, flashBox, chat, onHoverLayer, onStartMask, pointLayer, arrowsMove = true, onDropPicture,
+  onRegion, regionHint, marking = false, flashBox, chat, onHoverLayer, onStartMask, pointLayer, arrowsMove = true, onDropPicture,
 }: FilmStageSelectProps) {
   const arrowsMoveRef = React.useRef(arrowsMove);
   arrowsMoveRef.current = arrowsMove;
@@ -533,12 +561,21 @@ function FilmStageSelectImpl({
   /** ⌘ held with the pointer over the picture: where the pointer is, for the hint (the cursor is a crosshair then). */
   const [modAt, setModAt] = React.useState<{ x: number; y: number } | null>(null);
   const pointerAt = React.useRef<{ x: number; y: number } | null>(null);
+  /** A box was drawn since Mark was put on: how to is not said again. */
+  const [marked, setMarked] = React.useState(false);
+  React.useEffect(() => {
+    if (!marking) return undefined;
+    setHover(null);
+    return () => { regionDraftRef.current = null; setRegionDraft(null); setModAt(null); setMarked(false); };
+  }, [marking]);
   /* ⌘ pressed or let go with the pointer resting on the picture sends no pointer move */
   React.useEffect(() => {
     if (!onRegion) return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (previewRef.current?.frame?.()?.closest('[inert]')) return;
       if (e.key === REGION_KEY) setModAt(e.type === 'keydown' ? pointerAt.current : null);
+      /* held to move what is in hand, not to draw a region */
+      else if (e.type === 'keydown' && nudgeKey(e)) setModAt(null);
     };
     const off = () => setModAt(null);
     window.addEventListener('keydown', onKey);
@@ -616,6 +653,24 @@ function FilmStageSelectImpl({
     const live = lookLiveRef.current;
     return clipInfo(docRef.current, spansRef.current, stage, loc, live?.clipLoc === loc ? live : null, poseOfRef.current);
   };
+  /**
+   * The clip in hand where its keyframes have it now. Its frame is measured again a moment after the playhead moved
+   * (syncPick), and what is changed on it is written under the pose of now (boxOut): begun from the frame of a moment
+   * ago, a clip only moved would be given the size it had there. `live`: as it is being shown, if it is.
+   */
+  const heldNow = (live = true): { t: MgTransform; box: MgBox } | null => {
+    const el = pickedRef.current?.element;
+    if (!el?.isMgOuter || !el.clipLoc || !el.clipId || !el.mgBox || !el.transform) return null;
+    if (live && liveTRef.current) return { t: liveTRef.current, box: el.mgBox };
+    const ahead = heldAhead.current;
+    if (ahead?.clipLoc === el.clipLoc && ahead.doc === docRef.current) {
+      return { t: posed(unposed(el.transform, el.mgBox, ahead.pose), el.mgBox, poseOfRef.current?.(el.clipId) ?? null), box: el.mgBox };
+    }
+    const info = infoOf(el.clipLoc);
+    return info?.box ? { t: info.t, box: info.box } : { t: el.transform, box: el.mgBox };
+  };
+  const heldNowRef = React.useRef(heldNow);
+  heldNowRef.current = heldNow;
   /**
    * The clips a marquee `area` goes around (stage px), by the part of each on the canvas (a part past its edge cannot
    * be boxed): a clip is taken when the box goes around it.
@@ -699,9 +754,9 @@ function FilmStageSelectImpl({
   /* ── in-place text editing state (the film runs the text box; it says when it ends) ── */
   const [editingText, setEditingTextState] = React.useState<string | null>(null);
   const textEdit = React.useRef<{ element: StageElement; layer: StageLayer } | null>(null);
-  /* a line of words (the library's text component) being typed in: its one frame, its box following the words as they
-     come (fitTextNow), shown at `w` × `h` (`shownT`: the transform its frame is drawn at) */
-  const [textTyping, setTextTyping] = React.useState<{ base: TextFitBase; w: number; h: number; shownT: MgTransform; shown?: boolean } | null>(null);
+  /* a line of words (the library's text component) being typed in: its one frame, its `box` following the words as they
+     come (stage.js fitTyped; `shownT`: the transform its frame is drawn at) */
+  const [textTyping, setTextTyping] = React.useState<{ base: TextFitBase; box: FittedBox; shownT: MgTransform } | null>(null);
   const textTypingRef = React.useRef(textTyping);
   const setTyping = (next: typeof textTyping) => { textTypingRef.current = next; setTextTyping(next); };
   /** The last presses on the picture, in stage px: a double-click is aimed by its first click (see onStageDoubleClick). */
@@ -727,7 +782,13 @@ function FilmStageSelectImpl({
     setPicked(null);
   }, [setMulti, setPicked]);
 
+  /** The clip in hand has numbers film.html has not yet (a drag just written): what film.html was then, and their pose. */
+  const heldAhead = React.useRef<{ clipLoc: string; doc: FilmDoc; pose: ClipPose | null } | null>(null);
+  const holdAhead = (clipLoc: string, clipId: string) => {
+    heldAhead.current = { clipLoc, doc: docRef.current, pose: poseOfRef.current?.(clipId) ?? null };
+  };
   const commitHit = React.useCallback((hit: Hit | null, clips?: readonly string[]) => {
+    heldAhead.current = null;
     pressedInside.current = null;
     rowClipLocs.current = hit ? clips : undefined;
     setMulti(null);
@@ -917,6 +978,7 @@ function FilmStageSelectImpl({
     if (held?.element?.isMgOuter && held.element.clipLoc && !gestureRef.current && !clipNudge.current) {
       const info = infoOf(held.element.clipLoc);
       if (!info?.box) return;
+      heldAhead.current = null;
       const rect = clientOf(frameAabb(visibleFrame(info.t, info.box, info.crop)));
       /* the inspector's preview has been written: the clip is drawn by film.html again. Told by film.html's box
          having changed since the preview began, not only by the numbers matching: a typed width moves the place by
@@ -1109,7 +1171,7 @@ function FilmStageSelectImpl({
   };
 
   /**
-   * Arrow keys nudge the layer in hand 1 stage px (Shift 10), shown at once and written 350ms after the last key: held
+   * ⌘ and the arrow keys (nudgeKey) nudge the layer in hand 1 stage px (Shift 10), shown at once and written 350ms after the last key: held
    * down they come thirty a second, and a write per key would leave the picture behind the hand. Not while typing.
    */
   const nudge = React.useRef<{ element: StageElement; layer: StageLayer; base: LayerGeometry; now: LayerGeometry; timer: ReturnType<typeof setTimeout> | null } | null>(null);
@@ -1172,44 +1234,31 @@ function FilmStageSelectImpl({
   textTypedRef.current = (e) => {
     const typing = textTypingRef.current;
     if (!typing) return;
-    if (e.size) setTyping({ base: typing.base, w: e.size.w, h: e.size.h, shownT: textAt(typing.base, e.size.w, e.size.h).shownT, shown: true });
-    else typingFit.push(0);
+    if (e.size) setTyping({ base: typing.base, box: e.size, shownT: textAt(typing.base, e.size).shownT });
   };
-  /* the box of a line of words typed in, fitted again to its words (the last ones typed) */
-  const typingFitNow = async () => {
-    const cur = textTypingRef.current;
-    if (!cur) return;
-    const fit = await fitTextNow(cur.base, { w: cur.w, h: cur.h });
-    if (!fit || textTypingRef.current?.base !== cur.base) return;
-    setTyping({ base: cur.base, w: fit.w, h: fit.h, shownT: fit.shownT });
-  };
-  const typingFitRef = React.useRef(typingFitNow);
-  typingFitRef.current = typingFitNow;
-  const typingFit = React.useMemo(() => new Latest<number>(() => typingFitRef.current()), []);
   /** The whole clip of a line of words in hand again (its one frame), drawn at `shownT` until film.html has it. */
   const pickWholeText = (clipLoc: string, shownT?: MgTransform) => {
     const info = infoOf(clipLoc);
     if (!info) return;
     const hit = describeClip(info, stage);
     commitHit(shownT && hit.element ? { ...hit, element: { ...hit.element, transform: shownT } } : hit);
+    if (shownT) holdAhead(clipLoc, info.id);
   };
   /**
    * Typing in a line of words ended: the words, its size, its box and its words' size written as one edit (one undo),
-   * the whole clip in hand again; given up, it goes back as it was.
+   * the whole clip in hand again; given up, it goes back as it was. `size`: its box as its words are drawn now.
    */
-  const textTypingDone = async (typing: NonNullable<typeof textTyping>, value: string | null) => {
+  const textTypingDone = async (typing: NonNullable<typeof textTyping>, value: string | null, size?: FittedBox) => {
     const { base } = typing;
     if (value == null || !onEditClip) { unfitText(base); pickWholeText(base.clipLoc); return; }
     /* the size the picture showed as the words were typed (stage.js fitTyped) is what is written: measured again now,
        after typing ended, the page is between its typed size and its kept one */
-    const fit = typing.shown
-      ? { w: typing.w, h: typing.h, ...textAt(base, typing.w, typing.h) }
-      : (await typingFit.idle(), await fitTextNow(base, { w: typing.w, h: typing.h }))
-        ?? { w: typing.w, h: typing.h, ...textAt(base, typing.w, typing.h) };
+    const box = size ?? typing.box;
+    const fit = textAt(base, box);
     pickWholeText(base.clipLoc, fit.shownT);
-    const overrides = withRootVars(withWords(textSizeOf(base.clipLoc)?.overrides, value), { '--size': `${fit.vh}vh` });
+    const overrides = withVars(withWords(textSizeOf(base.clipLoc)?.overrides, value), { '--size': `${fit.vh}vh` });
     const failed = await onEditClip([
-      { loc: base.clipLoc, prop: 'size', value: { w: fit.w, h: fit.h } },
+      { loc: base.clipLoc, prop: 'size', value: { w: box.w, h: box.h } },
       { loc: base.clipLoc, prop: 'overrides', value: overrides },
       { loc: base.clipLoc, prop: 'box', value: fit.box },
     ]);
@@ -1227,7 +1276,7 @@ function FilmStageSelectImpl({
     const typing = textTypingRef.current;
     if (typing) {
       setTyping(null);
-      void textTypingDone(typing, e.commit && e.value ? e.value : null);
+      void textTypingDone(typing, e.commit && e.value ? e.value : null, e.size);
       return;
     }
     const { element, layer } = edit;
@@ -1277,27 +1326,22 @@ function FilmStageSelectImpl({
     setEditingText(element.loc);
     setHover(null);
     previewRef.current?.focus?.();
-    void ask<boolean>('textStart', { handle: layer.handle }).then((started) => {
-      if (started) {
-        /* a line of words: one frame, its box following the words as they are typed, the whole clip in hand */
-        if (element.clipLoc && isTextClipId(layer.clip)) {
-          const now = pickedRef.current?.element;
-          if (!(now?.isMgOuter && now.clipLoc === element.clipLoc)) pickWholeText(element.clipLoc);
-          void textFitBase(element.clipLoc).then((base) => {
-            if (!base || textEdit.current?.layer.handle !== layer.handle) return;
-            setTyping({ base, w: Math.round(base.box.w), h: Math.round(base.box.h), shownT: base.t });
-            /* the picture fits its box as each word is typed, in the same step (no frame drawn with the old box) */
-            void ask('textFit', { fit: {
-              w0: Math.round(base.box.w), h0: Math.round(base.box.h), x0: base.t.x, y0: base.t.y, s: base.t.scaleY, r: base.t.rotate,
-              font: base.font, hug: base.oneLine, maxW: Math.round(stage.w / base.t.scaleY), align: base.align,
-            } });
-          });
-        }
+    /* a line of words: one frame, its box following the words as each is typed, in the same step (no frame drawn with
+       the old box), the whole clip in hand */
+    const words = element.clipLoc && isTextClipId(layer.clip) ? element.clipLoc : null;
+    void (words ? textFitBase(words) : Promise.resolve(null)).then(async (base) => {
+      const started = textEdit.current?.layer.handle === layer.handle && await ask<boolean>('textStart', { handle: layer.handle, ...(base ? { fit: fitOf(base) } : {}) });
+      if (textEdit.current?.layer.handle !== layer.handle) return;
+      if (!started) {
+        textEdit.current = null;
+        setEditingText(null);
         return;
       }
-      if (textEdit.current?.layer.handle !== layer.handle) return;
-      textEdit.current = null;
-      setEditingText(null);
+      if (!words) return;
+      const now = pickedRef.current?.element;
+      if (!(now?.isMgOuter && now.clipLoc === words)) pickWholeText(words);
+      /* what was typed since it started is told already */
+      if (base && !textTypingRef.current) setTyping({ base, box: { w: Math.round(base.box.w), h: Math.round(base.box.h), x: base.t.x, y: base.t.y }, shownT: base.t });
     });
     return true;
   };
@@ -1315,6 +1359,12 @@ function FilmStageSelectImpl({
 
   /* ── the keyboard (the window's, and the picture's when it has focus: the film passes those on) ── */
   const keyHandler = React.useRef<((e: KeyboardEvent) => void) | null>(null);
+  /* a mask or a body control's area being dragged on the picture: gives that drag up (StageMaskOverlay, StageAreaOverlay) */
+  const giveUpRef = React.useRef<(() => boolean) | null>(null);
+  /* and ⌘ and the arrow keys move that mask while its handles are on the picture, not the thing it is on */
+  const nudgeMaskRef = React.useRef<((dx: number, dy: number) => void) | null>(null);
+  /* and a key of its own (a shape being drawn, a point of it in hand) is the mask's before anything else's */
+  const maskKeysRef = React.useRef<((e: KeyboardEvent) => boolean) | null>(null);
   React.useEffect(() => {
     if (!picked) { keyHandler.current = null; return undefined; }
     const onKey = (e: KeyboardEvent) => {
@@ -1323,10 +1373,21 @@ function FilmStageSelectImpl({
       if (previewRef.current?.frame?.()?.closest('[inert]')) return;
       /* keys pressed in an app's own panel are the app's (typing-target.ts) */
       if (inHostPanel(e.target)) return;
+      /* that Esc is the drag's alone: what is in hand stays */
+      if (e.key === 'Escape' && giveUpRef.current?.()) {
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        return;
+      }
       const typingNow = () => {
         const focus = document.activeElement as HTMLElement | null;
         return Boolean(focus && (/^(INPUT|TEXTAREA|SELECT)$/.test(focus.tagName) || focus.isContentEditable));
       };
+      if (maskKeysRef.current && !typingNow() && maskKeysRef.current(e)) {
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        return;
+      }
       /* cropping: Enter keeps the crop, Esc gives it up (before anything else hears them: Esc would let the clip go);
          the arrows do nothing (they would move the clip, or the playhead, under the crop). A button of the crop's bar
          reached with Tab presses itself. */
@@ -1341,10 +1402,10 @@ function FilmStageSelectImpl({
         } else if (e.key.startsWith('Arrow')) e.preventDefault();
         return;
       }
-      /* the arrows are the playhead's unless the picture has the keyboard (arrowsMove) */
-      if (e.key.startsWith('Arrow') && !arrowsMoveRef.current) return;
-      if (e.key.startsWith('Arrow') && inspectorKey(e.target)) return;
-      if (e.key.startsWith('Arrow') && multiRef.current && onTransformLayers && !multiRef.current.some((it) => lockedClip(it.element.clipLoc)) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      /* the arrows alone are the playhead's (nudgeKey); what was just moved is written first, where the playhead is still */
+      if (e.key.startsWith('Arrow') && !nudgeKey(e)) { flushPendingRef.current(); return; }
+      if (e.key.startsWith('Arrow') && (!arrowsMoveRef.current || inspectorKey(e.target))) return;
+      if (e.key.startsWith('Arrow') && multiRef.current && onTransformLayers && !multiRef.current.some((it) => lockedClip(it.element.clipLoc))) {
         if (!typingNow()) {
           e.preventDefault();
           const step = (e.shiftKey ? 10 : 1) * viewScaleNow();
@@ -1359,10 +1420,15 @@ function FilmStageSelectImpl({
         }
       }
       if (e.key.startsWith('Arrow')) {
-        /* with a modifier, or from the timeline: not a nudge */
-        if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+        /* from the timeline: not a nudge */
         if ((e.target as Element | null)?.closest?.('[data-timeline]')) return;
         if (typingNow()) return;
+        if (nudgeMaskRef.current) {
+          e.preventDefault();
+          const by = e.shiftKey ? 10 : 1;
+          nudgeMaskRef.current(e.key === 'ArrowLeft' ? -by : e.key === 'ArrowRight' ? by : 0, e.key === 'ArrowUp' ? -by : e.key === 'ArrowDown' ? by : 0);
+          return;
+        }
         if (!nudgeClip(e)) nudgeLayer(e);
         return;
       }
@@ -1512,8 +1578,8 @@ function FilmStageSelectImpl({
       else if (e.event === 'key') {
         const k = e.key;
         if (isSelectAll(k)) { if (!textEdit.current && !cropRef.current) void selectAllRef.current(); }
-        /* several clips selected: the picture's arrow keys move them all */
-        else if (k.key.startsWith('Arrow') && arrowsMoveRef.current && !k.metaKey && !k.ctrlKey && !k.altKey && nudgeGroupRef.current(k)) return;
+        /* several clips selected: ⌘ and the picture's arrow keys move them all */
+        else if (nudgeKey(k) && arrowsMoveRef.current && nudgeGroupRef.current(k)) return;
         else keyHandler.current?.(k);
       }
       else {
@@ -1543,7 +1609,7 @@ function FilmStageSelectImpl({
     }
     setLinkedMarks((cur) => (sameLinkedMarks(cur, next) ? cur : next));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc, spans, stage, linkedLocs, stale]);
+  }, [doc, spans, stage, linkedLocs, stale, poseKey]);
 
   /**
    * One block selected on the timeline is in hand here at once (a frame with handles, not an outline): selecting it
@@ -1557,7 +1623,7 @@ function FilmStageSelectImpl({
       if (locs.length === mixedClips.length && mixedClips.every((loc) => locs.includes(loc))) return;
       dropPick();
     }
-    if (locs.length !== 1) {
+    if (locs.length !== 1 || linkedCaptions) {
       /* only a clip in hand: a layer clicked on the picture was not selected on the timeline */
       if (pickedRef.current?.element?.isMgOuter) dropPick();
       return;
@@ -1577,18 +1643,18 @@ function FilmStageSelectImpl({
     setLiveT(null);
     commitHit(describeClip(info, stage));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkedLocs, stale, commitHit, dropPick, spans]);
+  }, [linkedLocs, linkedCaptions, stale, commitHit, dropPick, spans]);
 
   /* the inspector's live clip preview: only the clip in hand */
   React.useEffect(() => {
     if (!clipPreviewRef) return undefined;
     clipPreviewRef.current = (clipLoc, patch) => {
-      const outer = pickedRef.current?.element;
-      if (!outer?.isMgOuter || outer.clipLoc !== clipLoc || !outer.mgBox || !outer.transform || !outer.clipId) return;
+      const outer = pickedRef.current?.element, held = heldNowRef.current(false);
+      if (!held || !outer?.clipId || outer.clipLoc !== clipLoc) return;
       /* the inspector's numbers are the clip's own (under its keyframes): put in there, shown where they have it */
       const pose = poseOfRef.current?.(outer.clipId) ?? null;
-      const next = patch ? posed({ ...unposed(outer.transform, outer.mgBox, pose), ...patch }, outer.mgBox, pose) : outer.transform;
-      void ask('place', { clip: outer.clipId, box: patch ? boxOut(outer.clipId, next, outer.mgBox) : null });
+      const next = patch ? posed({ ...unposed(held.t, held.box, pose), ...patch }, held.box, pose) : held.t;
+      void ask('place', { clip: outer.clipId, box: patch ? boxOut(outer.clipId, next, held.box) : null });
       /* film.html's box as the preview began (kept through the preview's every step): once it changes, the preview
          is over (see syncPick) */
       if (patch && !liveBoxRef.current) liveBoxRef.current = writtenBoxOf(docRef.current, clipLoc);
@@ -1669,9 +1735,11 @@ function FilmStageSelectImpl({
       fitText: (clipLoc, overrides) => fitWordsRef.current(clipLoc, overrides),
       startCrop: () => startCropRef.current(),
       editMask: setMaskSession,
+      editArea: setAreaSession,
       picked: () => pickedItemsRef.current(),
       openMenu: (target, at) => openMenuForRef.current(target, at),
       flushPending: () => flushPendingRef.current(),
+      cancelPendingPick: () => { ++pressSeq.current; },
       placeLayers: (to) => placeLayersRef.current(to),
     };
     return () => { controlRef.current = null; };
@@ -1905,6 +1973,7 @@ function FilmStageSelectImpl({
     if (cur?.element && cur.element.clipLoc === g.clipLoc) {
       const element = { ...cur.element, transform: at, mgBox: g.box };
       setPicked((now) => (now?.element?.clipLoc === g.clipLoc ? { ...now, rect, element } : now));
+      if (element.clipId) holdAhead(g.clipLoc, element.clipId);
       onSelectElement?.(element);
     }
     /* the linked outline moves with it at once (film.html follows a moment later) */
@@ -1955,7 +2024,7 @@ function FilmStageSelectImpl({
       do {
         live.again = false;
         await clipPlace.idle();
-        const h = await textLines(g.clipId);
+        const h = await textTall(g.clipId);
         if (textLive.current !== live || gestureRef.current !== live.g || h == null || Math.abs(h - live.h) < 2) continue;
         live.h = h;
         const t = liveTRef.current;
@@ -1966,12 +2035,11 @@ function FilmStageSelectImpl({
       } while (live.again && textLive.current === live);
     } finally { live.busy = false; }
   };
-  /** How tall a line of words shown now is: its lines, and the room its box keeps above and below them (lib/text-box). */
   /**
    * A line of words, its box its words (one frame, as it is on the picture): what it is fitted from (its box and place
-   * as kept, its font size now, whether it hugs its words, as a line put in does, or keeps a width a side was pulled
-   * to: one line no wider than its words and their room, or as wide as the picture, hugs them). Read from the words it
-   * shows now (before they change). Null for anything else, or words sized another way.
+   * as kept, its font size now, whether it hugs its words, as one put in does, or keeps a width a side was pulled to: a
+   * box no wider than its words and their room, or as wide as the picture, hugs them). Read from the words it shows now
+   * (before they change). Null for anything else, or words sized another way.
    */
   const textFitBase = async (clipLoc: string): Promise<TextFitBase | null> => {
     const info = infoOf(clipLoc);
@@ -1987,54 +2055,32 @@ function FilmStageSelectImpl({
     if (kept?.key === key) return kept.base;
     /* its words' size from what is written (`--size` in vh of its height), never read off the page */
     const font = (size.vh / 100) * el.mgBox.h;
-    const m = await ask<{ font: number }>('measure', { clip: el.clipId, at: '.t' });
-    const one = await ask<{ nw?: number }>('measure', { clip: el.clipId, at: '.box', natural: true });
-    if (!m?.font || one?.nw == null) return null;
-    /* its one line as wide as at its written size (the page may show it at another for a moment) */
-    const nw = one.nw * (font / m.font);
+    const n = await ask<WordsMeasure>('measure', { clip: el.clipId, at: '.box', natural: true });
+    if (!n?.font || !(n.nw > 0)) return null;
+    /* its words as wide as at their written size (the page may show them at another for a moment) */
     const w0 = el.mgBox.w;
-    const lines = Math.round((el.mgBox.h - 2 * TEXT_ROOM * font) / (1.15 * font));
-    const hug = nw + 2 * (TEXT_ROOM * font + 0.04 * nw);
-    const widest = stage.w / el.transform.scaleY;
-    const hugs = w0 >= widest - 2 || (lines <= 1 && w0 <= hug + Math.max(4, 0.02 * w0));
+    const hug = (n.nw + n.along) * (font / n.font);
+    const hugs = n.stands !== 'line' || w0 >= stage.w / el.transform.scaleY - 2 || (n.h <= n.nh + 2 && w0 <= hug + Math.max(4, 0.02 * w0));
     const root = (size.overrides ?? []).find((o) => (o as { at?: string; n?: number }).at === ':root' && (o as { n?: number }).n === undefined) as { style?: Record<string, string> } | undefined;
-    const base = { clipLoc, clipId: el.clipId, box: el.mgBox, t: el.transform, font, oneLine: hugs, align: root?.style?.['--align'] ?? 'center' };
+    const base: TextFitBase = { clipLoc, clipId: el.clipId, box: el.mgBox, t: el.transform, font, hugs, align: root?.style?.['--align'] ?? 'center', stands: n.stands };
     fitBases.current.set(clipLoc, { key, base });
     return base;
   };
   const fitBases = React.useRef(new Map<string, { key: string; base: TextFitBase }>());
-  /** At `w` × `h` (its page's size), its middle where it was: its box, the transform its frame shows, its size in vh. */
-  const textAt = (b: TextFitBase, w: number, h: number) => {
+  /** What the picture needs to fit it by itself (stage.js fitTyped). */
+  const fitOf = (b: TextFitBase) => ({
+    w0: Math.round(b.box.w), h0: Math.round(b.box.h), x0: b.t.x, y0: b.t.y, s: b.t.scaleY, r: b.t.rotate,
+    font: b.font, hug: b.hugs, align: b.align, stands: b.stands,
+    maxW: Math.round(stage.w / b.t.scaleY), maxH: Math.round(stage.h / b.t.scaleY),
+  });
+  /** With its box as the picture fitted it: its box as film.html has it, the transform its frame shows, its size in vh. */
+  const textAt = (b: TextFitBase, { w, h, x, y }: FittedBox) => {
     const s = b.t.scaleY;
-    /* grown from its side as it is aligned (stage.js fitTyped alike): left keeps its left edge, right its right */
-    const grow = b.align === 'left' || b.align === 'start' ? 0 : b.align === 'right' || b.align === 'end' ? 1 : 0.5;
-    const x = b.t.x - (w - b.box.w) * s * grow;
-    const y = b.t.y - ((h - b.box.h) * s) / 2;
     return {
       box: compactBox({ ...b.t, scaleX: s, x, y }, { ...b.box, w, h }),
       shownT: { ...b.t, x, y, scaleX: (s * w) / b.box.w, scaleY: (s * h) / b.box.h },
-      vh: Math.round(((100 * b.font) / h) * 10) / 10,
+      vh: Math.round((100 * 100 * b.font) / h) / 100,
     };
-  };
-  /**
-   * Fitted to the words its page shows now, and shown so: one line as wide as its words and the room around them (lib/
-   * text-box; never wider than the picture, where it wraps), a wrapped one at its width; as tall as its lines. `from`:
-   * the size it is shown at now. Its `--size` is set on the page itself (`root`), so words being typed stay.
-   */
-  const fitTextNow = async (b: TextFitBase, from: { w: number; h: number }) => {
-    const n = await ask<{ nw?: number }>('measure', { clip: b.clipId, at: '.box', natural: true });
-    if (n?.nw == null) return null;
-    const room = 2 * (TEXT_ROOM * b.font + 0.04 * n.nw);
-    const w = b.oneLine ? Math.max(1, Math.min(Math.round(stage.w / b.t.scaleY), MAX_PAGE, Math.round(n.nw + room))) : Math.round(b.box.w);
-    const show = (h: number) => {
-      const at = textAt(b, w, h);
-      clipPlace.push({ clip: b.clipId, box: at.box, size: { w, h } });
-      return at;
-    };
-    if (w !== from.w) show(from.h);
-    await clipPlace.idle();
-    const h = Math.min(MAX_PAGE, (await textLines(b.clipId)) ?? from.h);
-    return { w, h, ...show(h) };
   };
   /** Back as it is kept: its own box and size, its own `--size`. */
   const unfitText = (b: TextFitBase) => {
@@ -2064,22 +2110,23 @@ function FilmStageSelectImpl({
     const vh = vhSizeOf(overrides);
     if (!was || vh == null) return letGo();
     const font = (vh / 100) * was.box.h;
-    await ask('show', { clip: id, overrides: withRootVars(overrides, { '--size': `${Math.round(font * 100) / 100}px` }) });
     const b = { ...was, font };
-    const fit = await fitTextNow(b, { w: Math.round(b.box.w), h: Math.round(b.box.h) });
-    if (!fit) return letGo();
+    const box = await ask<FittedBox>('fitWords', { clip: id, overrides: withVars(overrides, { '--size': `${Math.round(font * 100) / 100}px` }), fit: fitOf(b) });
+    if (!box) return letGo();
+    const fit = textAt(b, box);
     frameAt(b, fit.shownT);
     return [
-      { loc: clipLoc, prop: 'size', value: { w: fit.w, h: fit.h } },
-      { loc: clipLoc, prop: 'overrides', value: withRootVars(overrides, { '--size': `${fit.vh}vh` }) },
+      { loc: clipLoc, prop: 'size', value: { w: box.w, h: box.h } },
+      { loc: clipLoc, prop: 'overrides', value: withVars(overrides, { '--size': `${fit.vh}vh` }) },
       { loc: clipLoc, prop: 'box', value: fit.box },
     ];
   };
   const fitWordsRef = React.useRef(fitWords);
   fitWordsRef.current = fitWords;
-  const textLines = async (clip: string) => {
-    const [box, words] = await Promise.all([ask<{ h: number } | null>('measure', { clip, at: '.box' }), ask<{ font: number } | null>('measure', { clip, at: '.t' })]);
-    return box?.h && words?.font ? Math.round(box.h + 2 * TEXT_ROOM * words.font) : null;
+  /** How tall a box is made for a line of words at the width it is shown at now: its lines and their room (stage.js tallAt). */
+  const textTall = async (clip: string) => {
+    const n = await ask<WordsMeasure | null>('measure', { clip, at: '.box', natural: true });
+    return n && n.tall > 0 ? Math.min(MAX_PAGE, Math.round(n.tall)) : null;
   };
   /** A line of words pulled wider or narrower by a side: laid out again at its new width (its `size`), never stretched;
       null for anything else. */
@@ -2104,6 +2151,7 @@ function FilmStageSelectImpl({
       if (!failed) return;
       clipPlace.push({ clip: g.clipId, box: null });
       holdClipAt(g, g.origin);
+      heldAhead.current = null;
     });
     if (!side) { write([{ loc: g.clipLoc, prop: 'box', value: boxOut(g.clipId, t, g.box) }]); return; }
     /* a line of words at its new width: as tall as its lines now are, its words as large as they were */
@@ -2117,17 +2165,16 @@ function FilmStageSelectImpl({
     ]));
   };
   /**
-   * How tall a line of words is at the width it is shown at now: its lines' height and
-   * the room its box keeps above and below them (lib/text-box: of their size), its size in the page's own unit made
-   * smaller as the box grows taller, so its words stay as large (the page sizes them by its height: `--size` in vh).
+   * How tall a line of words is at the width it is shown at now (textTall), its size in the page's own unit made smaller
+   * as the box grows taller, so its words stay as large (the page sizes them by its height: `--size` in vh).
    * Null when it cannot be told (its size given another way, or the page not shown).
    */
   const textHeight = async (g: { clipLoc: string; clipId: string; box: MgBox }) => {
     const size = textSizeOf(g.clipLoc);
-    const h = size ? await textLines(g.clipId) : null;
+    const h = size ? await textTall(g.clipId) : null;
     if (!size || h == null || Math.abs(h - g.box.h) < 2) return null;
-    const vh = Math.round(size.vh * (g.box.h / h) * 10) / 10;
-    return { h, overrides: withRootVars(size.overrides, { '--size': `${vh}vh` }) };
+    const vh = Math.round(size.vh * (g.box.h / h) * 100) / 100;
+    return { h, overrides: withVars(size.overrides, { '--size': `${vh}vh` }) };
   };
 
   const endMgGesture = () => {
@@ -2143,7 +2190,7 @@ function FilmStageSelectImpl({
     if (g && t) commitClipBox(g, t);
   };
 
-  /** The arrow keys move the clip in hand as they do a layer (see nudge): shown at once, written after the last key. */
+  /** ⌘ and the arrow keys move the clip in hand as they do a layer (see nudge): shown at once, written after the last key. */
   const clipNudge = React.useRef<{
     clipLoc: string; clipId: string; box: MgBox; crop: Crop; origin: MgTransform; now: MgTransform; timer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
@@ -2157,16 +2204,15 @@ function FilmStageSelectImpl({
     if (!sameMgTransform(n.origin, n.now)) commitClipBox(n, n.now);
   };
   const nudgeClip = (e: KeyboardEvent): boolean => {
-    const outer = pickedRef.current?.element;
-    const origin = liveTRef.current ?? outer?.transform;
-    if (!onEditClip || !outer?.isMgOuter || !outer.clipLoc || !outer.clipId || !outer.mgBox || !origin || gestureRef.current || cropRef.current || lockedClip(outer.clipLoc)) return false;
+    const outer = pickedRef.current?.element, held = heldNow();
+    if (!onEditClip || !held || !outer?.clipLoc || !outer.clipId || gestureRef.current || cropRef.current || lockedClip(outer.clipLoc)) return false;
     e.preventDefault();
     const step = e.shiftKey ? 10 : 1;
     const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
     const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
     if (clipNudge.current && clipNudge.current.clipLoc !== outer.clipLoc) flushClipNudge();
     const cur = clipNudge.current ?? {
-      clipLoc: outer.clipLoc, clipId: outer.clipId, box: outer.mgBox, crop: infoOf(outer.clipLoc)?.crop ?? NO_CROP, origin, now: origin, timer: null,
+      clipLoc: outer.clipLoc, clipId: outer.clipId, box: held.box, crop: infoOf(outer.clipLoc)?.crop ?? NO_CROP, origin: held.t, now: held.t, timer: null,
     };
     cur.now = moveTransform(cur.now, dx, dy);
     clipPlace.push({ clip: cur.clipId, box: boxOut(cur.clipId, cur.now, cur.box) });
@@ -2178,7 +2224,7 @@ function FilmStageSelectImpl({
     return true;
   };
 
-  /* several clips selected: the arrow keys move them all (Shift: 10 px), shown at once and written once they stop */
+  /* several clips selected: ⌘ and the arrow keys move them all (Shift: 10 px), shown at once and written once they stop */
   const groupNudge = React.useRef<{ items: ClipsDragItem[]; dx: number; dy: number; timer: ReturnType<typeof setTimeout> | null } | null>(null);
   const flushGroupNudge = () => {
     const n = groupNudge.current;
@@ -2214,7 +2260,7 @@ function FilmStageSelectImpl({
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (previewRef.current?.frame?.()?.closest('[inert]')) return;
-      if (!e.key.startsWith('Arrow') || !arrowsMoveRef.current || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!nudgeKey(e) || !arrowsMoveRef.current || e.defaultPrevented) return;
       const el = e.target as HTMLElement | null;
       if (inHostPanel(el) || inspectorKey(el) || el?.closest('input, textarea, select, [contenteditable="true"], [data-timeline]')) return;
       nudgeGroupRef.current(e);
@@ -2242,6 +2288,8 @@ function FilmStageSelectImpl({
     css0: string;
     fit: string;
     radius: number;
+    /** How the picture is turned over: the crop and the place here are as they are seen. */
+    flip: Flip | null;
     crop0: Crop;
     pos0: [number, number];
     rect: Rect;
@@ -2251,6 +2299,16 @@ function FilmStageSelectImpl({
   const [cropping, setCroppingState] = React.useState<CropSession | null>(null);
   /* ── the inspector's mask, edited on the picture (StageMaskOverlay): drawn over the thing in hand it is for ── */
   const [maskSession, setMaskSession] = React.useState<MaskSession | null>(null);
+  /* ── the part of the picture a body control works on (StageAreaOverlay), and where the clip's picture is in its box (a mask of the picture is drawn there) ── */
+  const [areaSession, setAreaSession] = React.useState<AreaSession | null>(null);
+  const [areaPicture, setAreaPicture] = React.useState<{ id: string; at: PictureIn } | null>(null);
+  const areaClip = areaSession?.clipId ?? maskSession?.picture;
+  React.useEffect(() => {
+    if (!areaClip) return;
+    let gone = false;
+    void ask<PictureIn>('pictureIn', { id: areaClip }).then((at) => { if (!gone && at) setAreaPicture({ id: areaClip, at }); });
+    return () => { gone = true; };
+  }, [areaClip, doc, ask]);
   const cropRef = React.useRef<CropSession | null>(null);
   const cropPaint = React.useMemo(() => new Latest<{ clip: string; css: string | null }>(async (a) => { await ask('look', a); }), [ask]);
   /* another load of the film shown: the looks shown on the old one, not kept yet (the inspector's, a crop's), shown on it */
@@ -2260,18 +2318,18 @@ function FilmStageSelectImpl({
     const id = at ? docRef.current?.tracks[at.track]?.clips[at.clip]?.id : undefined;
     if (live && id && liveLookStands(docRef.current, live)) void ask('look', { clip: id, css: live.css });
     const crop = cropRef.current;
-    if (crop) cropPaint.push({ clip: crop.clipId, css: cropPreviewCss(crop.css0, crop.pos0, crop.pos) });
+    if (crop) cropPaint.push({ clip: crop.clipId, css: cropPreviewCss(crop.css0, crop.pos0, crop.pos, crop.flip) });
   };
   const setCrop = (next: CropSession | null) => {
     cropRef.current = next;
     setCroppingState(next);
-    if (next) cropPaint.push({ clip: next.clipId, css: cropPreviewCss(next.css0, next.pos0, next.pos) });
+    if (next) cropPaint.push({ clip: next.clipId, css: cropPreviewCss(next.css0, next.pos0, next.pos, next.flip) });
   };
   const cropDrag = React.useRef<{ kind: 'move' | 'scale' | 'stretch'; handle: FramePivot; start: { x: number; y: number }; rect0: Rect; pos0: [number, number] } | null>(null);
 
   const startCrop = (): boolean => {
     const held = pickedRef.current?.element;
-    const t = liveTRef.current ?? held?.transform;
+    const t = heldNow()?.t;
     if (!onEditClip || cropRef.current || gestureRef.current || !held?.isMgOuter || held.clipKind !== 'video' || !held.clipLoc || !held.clipId || !held.mgBox || !t || lockedClip(held.clipLoc)) return false;
     const at = parseFilmDocLoc(held.clipLoc);
     const clip = at ? docRef.current.tracks[at.track]?.clips[at.clip] : undefined;
@@ -2279,12 +2337,15 @@ function FilmStageSelectImpl({
     const look = spansRef.current.find((sp) => sp.id === clip.id)?.look;
     const css0 = clip.style ?? '';
     const clipPath = declared(css0, 'clip-path') ?? look?.clip;
-    const crop0 = cropOf(clipPath);
+    const own = cropOf(clipPath);
     /* a clip-path of another shape is the clip's own CSS (the inspector's Custom CSS): an inset is not put over it */
-    if (!crop0) return false;
+    if (!own) return false;
+    /* the crop and the picture's place in its box as they are seen; kept, they are written as the clip's own */
+    const flip = flipWays(declared(css0, '--of-flip'));
+    const crop0 = flippedCrop(own, flip);
     if (clipNudge.current) flushClipNudge();
     const size = mgSize(t, held.mgBox);
-    const pos0 = positionOf(declared(css0, 'object-position') ?? look?.position) ?? [50, 50];
+    const pos0 = flippedFraming(positionOf(declared(css0, 'object-position') ?? look?.position) ?? [50, 50], flip);
     setHover(null);
     setMeasure(null);
     setCrop({
@@ -2297,6 +2358,7 @@ function FilmStageSelectImpl({
       fit: declared(css0, 'object-fit') ?? look?.fit ?? 'contain',
       /* the crop's corners: the clip's own radius, else its inset's, else the film's CSS's */
       radius: pxOf(declared(css0, 'border-radius')) ?? roundOf(clipPath) ?? pxOf(look?.radius) ?? 0,
+      flip,
       crop0,
       pos0,
       rect: cropRect(crop0, size.w, size.h),
@@ -2315,7 +2377,7 @@ function FilmStageSelectImpl({
     setDragging(false);
     setHint(null);
     const css = keep && onEditClip
-      ? croppedCss(s.css0, { crop: s.crop0, position: s.pos0 }, { crop: cropOfRect(s.rect, s.size.w, s.size.h), position: s.pos }, s.radius)
+      ? croppedCss(s.css0, { crop: s.crop0, position: s.pos0 }, { crop: cropOfRect(s.rect, s.size.w, s.size.h), position: s.pos }, s.radius, s.flip)
       : null;
     if (css == null || !onEditClip) { cropPaint.push({ clip: s.clipId, css: null }); return; }
     /* the preview stays until film.html has the crop (the film then wears it): put back first, the old one would flash */
@@ -2589,6 +2651,8 @@ function FilmStageSelectImpl({
     const vs = viewScaleNow();
     const held = pickedRef.current;
     e.stopPropagation();
+    /* marking, two presses in a row are no more than that: nothing is typed into or cropped */
+    if (marking && !cropRef.current) return;
     /* two Shift-clicks in a row: each one added or took away (the second is not cut short), and nothing is typed into */
     if (e.shiftKey && !cropRef.current) return;
     const token = ++pressSeq.current;
@@ -2663,7 +2727,9 @@ function FilmStageSelectImpl({
   }, [playing, syncQueue]);
 
   /* ── what is drawn ── */
-  const vsNow = viewScaleNow();
+  /* Draw at the same scale as the offset measured by the resize observer. Reading
+     the frame rect during every render forces layout while the timeline is changing. */
+  const vsNow = filmOffset.width > 0 ? filmOffset.width / stage.w : viewScaleNow();
   const heldT = liveT ?? picked?.element?.transform ?? null;
   /* a whole clip is held by the part of it that shows */
   const heldCrop = picked?.element?.isMgOuter && picked.element.clipLoc ? infoOf(picked.element.clipLoc)?.crop ?? NO_CROP : NO_CROP;
@@ -2678,11 +2744,16 @@ function FilmStageSelectImpl({
     : null;
   /* the mask is drawn in the whole box (a crop does not move it); its handles stand in for the frame's meanwhile */
   const maskTarget = maskSession?.target;
-  const maskBox: FrameGeometry | null = !maskTarget || cropping || editingText != null || !picked?.element ? null
+  const maskWhole: FrameGeometry | null = !maskTarget || cropping || editingText != null || !picked?.element ? null
     : maskTarget.kind === 'clip'
       ? (mgFrame && heldT && picked.element.mgBox && picked.element.clipLoc === maskTarget.clipLoc
         ? scaleFrame(visibleFrame(heldT, picked.element.mgBox, NO_CROP), vsNow) : null)
       : (heldLayer && !heldLayer.group && !multi && picked.element.loc === maskTarget.loc ? scaleFrame(heldLayer.frame, vsNow) : null);
+  /* a mask of the clip's own picture: where that is in the box, once the preview has said */
+  const maskPicture = maskSession?.picture;
+  const maskBox = !maskPicture || !maskWhole ? maskWhole : areaPicture?.id === maskPicture ? pictureFrame(maskWhole, areaPicture.at) : null;
+  const areaBox: FrameGeometry | null = !maskBox && areaSession && !cropping && editingText == null && mgFrame && heldT && picked?.element?.mgBox && picked.element.clipLoc === areaSession.clipLoc
+    ? scaleFrame(visibleFrame(heldT, picked.element.mgBox, NO_CROP), vsNow) : null;
   const outline = (f: FrameGeometry) => (
     <Box rect={{ left: f.cx - f.w / 2, top: f.cy - f.h / 2, width: f.w, height: f.h }} frame={f} tone="hover" />
   );
@@ -2781,7 +2852,7 @@ function FilmStageSelectImpl({
       /* only a release draws it: a cancelled gesture (the system took the pointer) points at nothing */
       const p = local(e);
       const box = e.type === 'pointerup' ? regionBox({ ...region, x2: p.x, y2: p.y }, vs, stage) : null;
-      if (box) void pointAt(box);
+      if (box) { setMarked(true); void pointAt(box); }
       return;
     }
     const cd = clipsDrag.current;
@@ -3017,12 +3088,14 @@ function FilmStageSelectImpl({
       e.stopPropagation();
       /* pause at the press, not the release: a clock still running would move the selection off under the hand */
       pauseWhenOpen.current = outside;
-      if (!outside) onPause?.();
+      /* paused, the playhead is told at once: a drag begun here starts from the frame it stopped on */
+      if (!outside && onPause) { if (playing) flushSync(onPause); else onPause(); }
       const p = local(e);
       /* the first press of a double-click is kept: the second one lands where the picture has moved to */
       pressesRef.current = keepPress(pressesRef.current, { x: p.x / viewScaleNow(), y: p.y / viewScaleNow(), at: e.timeStamp });
-      /* ⌘ held: a box to point at in the chat, whatever is under the press (nothing is selected or moved) */
-      if (onRegion && regionKeyHeld(e)) {
+      /* Mark on (a crop open is still cropped), or ⌘ held: a box to point at in the chat, whatever is under the press
+         (nothing is selected or moved) */
+      if (onRegion && (regionKeyHeld(e) || (marking && !cropRef.current))) {
         /* a box for the chat is meant at once, wherever it starts */
         if (outside) { pauseWhenOpen.current = false; onPause?.(); }
         host.current?.setPointerCapture(e.pointerId);
@@ -3057,8 +3130,7 @@ function FilmStageSelectImpl({
       }
       const handle = target?.closest('[data-mg-handle]:not([data-mg-kind="move"])') as HTMLElement | null;
       const moveClip = target?.closest('[data-mg-kind="move"]');
-      const outer = pickedRef.current?.element;
-      const origin = liveTRef.current ?? outer?.transform;
+      const outer = pickedRef.current?.element, inHand = heldNow();
       const currentTarget = host.current!;
       const pointerId = e.pointerId;
       ++pressSeq.current;
@@ -3084,7 +3156,7 @@ function FilmStageSelectImpl({
       const outerCrop = outer?.isMgOuter && outer.clipLoc ? infoOf(outer.clipLoc)?.crop ?? NO_CROP : NO_CROP;
       /* a video or still takes any proportions; a line of words is made wider or narrower (textSideways) */
       const stretchable = outer?.clipKind === 'video' || Boolean(outer?.clipId && isTextClipId(outer.clipId));
-      if (onEditClip && handle && outer?.isMgOuter && outer.clipLoc && outer.clipId && outer.mgBox && origin && !lockedClip(outer.clipLoc)) {
+      if (onEditClip && handle && inHand && outer?.clipLoc && outer.clipId && !lockedClip(outer.clipLoc)) {
         const kind = handle.getAttribute('data-mg-kind');
         const at = HANDLE_AT[handle.getAttribute('data-mg-handle') ?? ''];
         startGesture({
@@ -3092,8 +3164,8 @@ function FilmStageSelectImpl({
           ...(kind !== 'rotate' && at ? { handle: at } : {}),
           stretchable,
           start: stagePt,
-          origin,
-          box: outer.mgBox,
+          origin: inHand.t,
+          box: inHand.box,
           crop: outerCrop,
           clipLoc: outer.clipLoc,
           clipId: outer.clipId,
@@ -3104,15 +3176,15 @@ function FilmStageSelectImpl({
        * A press inside the clip in hand moves it. Only the clip in hand: if a press on any clip started a drag,
        * every drag would move something and the marquee would never happen (and a move is a real edit).
        */
-      if (onEditClip && outer?.isMgOuter && outer.clipLoc && outer.clipId && outer.mgBox && origin && !lockedClip(outer.clipLoc)
-        && (moveClip || insideFrame(visibleFrame(origin, outer.mgBox, outerCrop), stagePt.x, stagePt.y))) {
+      if (onEditClip && inHand && outer?.clipLoc && outer.clipId && !lockedClip(outer.clipLoc)
+        && (moveClip || insideFrame(visibleFrame(inHand.t, inHand.box, outerCrop), stagePt.x, stagePt.y))) {
         startGesture({
           kind: 'move',
           stretchable,
           pendingClick: true,
           start: stagePt,
-          origin,
-          box: outer.mgBox,
+          origin: inHand.t,
+          box: inHand.box,
           crop: outerCrop,
           clipLoc: outer.clipLoc,
           clipId: outer.clipId,
@@ -3321,9 +3393,9 @@ function FilmStageSelectImpl({
       data-stage-busy={editingText != null || cropping ? '' : undefined}
       /* below the subtitles (z-5): they must get the pointer in their own box to be dragged */
       /* the cursor stays an arrow: text cursors over the size label would read as "this can be typed in" */
-      className="absolute inset-0 z-[4] cursor-default overflow-visible"
+      className={`absolute inset-0 z-[4] cursor-default overflow-visible ${marking && !cropping ? '[&_*]:!cursor-crosshair' : ''}`}
       /* while typing in place the overlay steps aside: the pointer goes to the line (move the caret, select words) */
-      style={{ touchAction: 'none', pointerEvents: editingText != null ? 'none' : undefined, ...(modAt || regionDraft ? { cursor: 'crosshair' } : {}) }}
+      style={{ touchAction: 'none', pointerEvents: editingText != null ? 'none' : undefined, ...(modAt || regionDraft || (marking && !cropping) ? { cursor: 'crosshair' } : {}) }}
       onDoubleClick={onStageDoubleClick}
       onContextMenu={onStageContextMenu}
       {...pictureDrag}
@@ -3343,9 +3415,9 @@ function FilmStageSelectImpl({
             setRegionDraft(regionDraftRef.current);
             return;
           }
-          const held = regionKeyHeld(e) && !gestureRef.current && !layerDrag.current && !multiDrag.current && !layersPull.current && !draftRef.current;
+          const held = (regionKeyHeld(e) || (marking && !cropRef.current)) && !gestureRef.current && !layerDrag.current && !multiDrag.current && !layersPull.current && !draftRef.current;
           setModAt(held ? p : null);
-          /* nothing is hovered while ⌘ is held: what a box takes in is not one layer */
+          /* nothing is hovered while a box is to be drawn: what it takes in is not one layer */
           if (held) { setHover(null); return; }
         }
         /* Alt held with something in hand: measuring, not hovering */
@@ -3504,7 +3576,7 @@ function FilmStageSelectImpl({
               style={{ left: box.x * vsNow, top: box.y * vsNow, background: CHAT_TONE }}>{n}</span>
           </React.Fragment>
         ))}
-        {modAt && !regionDraft && regionHint ? <GestureHint x={modAt.x} y={modAt.y} text={regionHint} /> : null}
+        {modAt && !regionDraft && regionHint && !(marking && marked) ? <GestureHint x={modAt.x} y={modAt.y} text={regionHint} /> : null}
         {liveGuides.map((g) => <Guide key={`${g.axis}:${g.at}`} guide={g} viewScale={vsNow} />)}
         {cropping ? (
           <CropOverlay
@@ -3533,7 +3605,7 @@ function FilmStageSelectImpl({
           <>
             {mgFrame ? (
               /* cropping, the crop's own frame is the one in hand */
-              cropping ? null : maskBox ? outline(mgFrame) : (
+              cropping ? null : maskBox || areaBox ? outline(mgFrame) : (
                 <StageTransformFrame
                   frame={mgFrame}
                   scope="mg"
@@ -3568,7 +3640,9 @@ function FilmStageSelectImpl({
                 tone="picked"
               />
             )}
-            {maskBox && maskSession ? <StageMaskOverlay frame={maskBox} session={maskSession} /> : null}
+            {maskBox && maskSession?.draw ? <StageMaskDraw key="draw" frame={maskBox} session={maskSession} keys={maskKeysRef} />
+              : maskBox && maskSession ? <div key="edit" className="contents" inert={marking}><StageMaskOverlay frame={maskBox} session={maskSession} giveUp={giveUpRef} nudge={nudgeMaskRef} keys={maskKeysRef} px={vsNow} /></div> : null}
+            {areaBox && areaSession ? <div className="contents" inert={marking}><StageAreaOverlay frame={areaBox} picture={areaPicture?.id === areaSession.clipId ? areaPicture.at : null} session={areaSession} giveUp={giveUpRef} /></div> : null}
             {/* several together: each one outlined (turned as drawn); the outer box is their union */}
             {multi ? drawnItems(multi).map((it) => (
               <Box key={it.layer.handle} rect={scaleBox(it.layer.rect, vsNow)} frame={scaleFrame(it.layer.frame, vsNow)} tone="hover" />
@@ -3598,6 +3672,7 @@ export const FilmStageSelect = React.memo(FilmStageSelectImpl, (a, b) => (
   && a.poseKey === b.poseKey
   /* by content: the list is rebuilt with every film.html change while the selection is the same clips */
   && sameLocs(a.linkedLocs, b.linkedLocs)
+  && a.linkedCaptions === b.linkedCaptions
   && a.selectRequest?.seq === b.selectRequest?.seq
   && a.clipPreviewRef === b.clipPreviewRef
   && a.lookPreviewRef === b.lookPreviewRef
@@ -3610,6 +3685,7 @@ export const FilmStageSelect = React.memo(FilmStageSelectImpl, (a, b) => (
   && a.recoveryMenu === b.recoveryMenu
   && a.onRegion === b.onRegion
   && a.regionHint === b.regionHint
+  && a.marking === b.marking
   && a.flashBox?.seq === b.flashBox?.seq
   && samePictureMarks(a.chat, b.chat)
   && a.onHoverLayer === b.onHoverLayer

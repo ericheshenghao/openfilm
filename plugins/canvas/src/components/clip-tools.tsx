@@ -7,22 +7,23 @@ import React from 'react';
 import { ArrowUp, Check, ChevronDown, Music } from 'lucide-react';
 import { useT, useVideoPlayback } from 'openfilm/studio/react';
 import type { MediaSources, ProjectFile as WorkspaceResource } from 'openfilm/studio';
-import { ProviderMark } from 'openfilm/studio/ui';
+import { ModelMark } from 'openfilm/studio/ui';
 import { lengthOf, lengthRange } from '../lib/canvas';
 import { STYLES } from '../lib/canvas-library';
 import type { ClipChoice, ClipTool } from '../lib/canvas-clip';
 import { isOwn } from '../lib/canvas-clip';
+import { tenthsClock } from '../lib/clock';
 import { CanvasModal, stylePicture } from './libraries';
 import { LengthPicker } from './panels';
 import { Filmstrip } from './trim';
 
 export interface ClipMade { choice: ClipChoice; words: string; sec?: number; extras: string[]; style?: string; part?: [number, number] }
 
-/** the most of a clip a model takes as a reference (every one connected takes 15 s; Seedance 2.5 more) */
+/** the most of a clip a model takes as a reference (every one connected takes 15 s; Seedance 2.6 more) */
 export const CLIP_REFERENCE_MAX = 15;
 /** the shortest part sent */
 const PART_MIN = 2;
-const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+const clock = tenthsClock;
 
 export function ClipToolEditor({ tool, file, sources, frameAt, models, first, files, srcOf, onClose, onMake }: {
   tool: ClipTool;
@@ -184,7 +185,7 @@ export function ClipToolEditor({ tool, file, sources, frameAt, models, first, fi
             <div className="relative shrink-0 self-end">
               <button type="button" onClick={() => setModelsOpen((v) => !v)}
                 className="flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-[13px] text-[var(--cv-ink-2)] transition hover:bg-[var(--cv-float-hover)] hover:text-[var(--cv-ink)]">
-                <ProviderMark id={picked.via} size={15} /><span className="max-w-[200px] truncate">{picked.name}</span><ChevronDown size={13} />
+                <ModelMark modelKey={key(picked)} size={15} /><span className="max-w-[200px] truncate">{picked.name}</span><ChevronDown size={13} />
               </button>
               {modelsOpen ? (
                 /* the popup menu (globals.css .of-menu) */
@@ -192,7 +193,7 @@ export function ClipToolEditor({ tool, file, sources, frameAt, models, first, fi
                   {models.map((m) => (
                     <button key={key(m)} type="button" onClick={() => { setPicked(m); setModelsOpen(false); setSec((s) => lengthOf('video', s, m.spec, 'omni') ?? s); }}
                       data-two-line={isOwn(tool, m) ? '' : undefined} className="of-menu-item">
-                      <span className="of-menu-icon"><ProviderMark id={m.via} size={15} /></span>
+                      <span className="of-menu-icon"><ModelMark modelKey={key(m)} size={15} /></span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate">{m.name}</span>
                         {isOwn(tool, m) ? <span className="of-menu-sub truncate">{t('plugin.canvas.canvas.clipTools.madeFor')}</span> : null}

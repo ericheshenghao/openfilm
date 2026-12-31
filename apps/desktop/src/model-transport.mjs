@@ -5,14 +5,20 @@ const active = new AsyncLocalStorage();
 const requests = new WeakMap();
 
 // Keep only the error code. Error messages and request objects can contain credentials or prompt data.
-const TRANSPORT_CODE = /^(?:UND_ERR_[A-Z_]+|ERR_TLS_[A-Z_]+|E(?:CONNRESET|CONNREFUSED|HOSTUNREACH|NETUNREACH|TIMEDOUT|AI_AGAIN|NOTFOUND|PIPE)|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)$/;
+const TRANSPORT_CODE = /^(?:UND_ERR_[A-Z_]+|ERR_(?:TLS|SSL|HTTP2)_[A-Z0-9_]+|E(?:CONNRESET|CONNABORTED|CONNREFUSED|NETDOWN|NETRESET|HOSTDOWN|HOSTUNREACH|NETUNREACH|TIMEDOUT|AI_AGAIN|NOTFOUND|PIPE)|CERT_HAS_EXPIRED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)$/;
 
 channel('undici:request:create').subscribe(({ request }) => {
   const scope = active.getStore();
-  if (!scope?.transport.attempt || request.method !== 'POST' || String(request.origin) !== scope.origin) return;
-  const wire = { phase: 'connecting' };
+  if (!scope?.transport.attempt || !/^(?:POST|PUT)$/.test(request.method) || String(request.origin) !== scope.origin) return;
+  /* a picture sent up by itself before the request that names it (sent-pictures.mjs) */
+  if (request.method === 'PUT' && !/\/pictures\/[^/]+$/.test(request.path)) return;
+  const wire = { phase: 'connecting', ...(request.contentLength > 0 ? { bytes: request.contentLength } : {}) };
   scope.transport.attempt.wire = wire;
   requests.set(request, wire);
+});
+channel('undici:client:sendHeaders').subscribe(({ request }) => {
+  const wire = requests.get(request);
+  if (wire) wire.sending = true;
 });
 channel('undici:request:bodySent').subscribe(({ request }) => {
   const wire = requests.get(request);
@@ -26,9 +32,10 @@ channel('undici:request:headers').subscribe(({ request, response }) => {
   const headers = response.headers;
   if (!Array.isArray(headers)) return;
   for (let i = 0; i < headers.length; i += 2) {
-    if (!/^(?:x-request-id|request-id|cf-ray)$/i.test(String(headers[i]))) continue;
+    const name = String(headers[i]).toLowerCase();
     const value = String(headers[i + 1]).trim();
-    if (/^[\w.-]{1,128}$/.test(value)) { wire.requestId = value; break; }
+    if (name === 'retry-after' && /^\d{1,6}$/.test(value)) wire.retryAfterMs = Number(value) * 1000;
+    if (!wire.requestId && /^(?:x-request-id|request-id|cf-ray)$/.test(name) && /^[\w.-]{1,128}$/.test(value)) wire.requestId = value;
   }
 });
 channel('undici:request:error').subscribe(({ request, error }) => {
@@ -55,6 +62,7 @@ export function connectionDetails(transport, message, retries) {
     ...(wire?.status ? { status: wire.status } : {}),
     ...(wire?.requestId ? { requestId: wire.requestId } : {}),
     ...(wire?.code ? { code: wire.code } : {}),
+    ...(wire?.bytes ? { bytes: wire.bytes } : {}),
     ...(attempt ? { elapsedMs: Math.max(0, Date.now() - attempt.startedAt) } : {}),
     retries,
     partial: message.content.some((block) => block.type === 'text' && block.text.length > 0),

@@ -2,6 +2,7 @@
 // Only a verified constant frame grid can be sent through an elementary
 // stream. The original timestamps are no longer available to that decoder.
 import { execFile } from 'node:child_process';
+import { parseFfprobeJson } from './ffprobe-json.mjs';
 import { createHash } from 'node:crypto';
 import { open, stat } from 'node:fs/promises';
 import { availableParallelism, freemem } from 'node:os';
@@ -11,7 +12,7 @@ const MAX_FRAMES = 120_000;
 const MAX_CUBE = 24 * 1024 ** 2;
 const MAX_KEYS = 4096;
 
-/** @typedef {{ w:number, h:number, fps:number, alpha:boolean, scaled?:boolean, steady?:string,
+/** @typedef {{ w:number, h:number, fps:number, alpha:boolean, scaled?:boolean, previewRatio?:number, treated?:string,
  * aperture?:boolean, parts?:[number,number][], cameraOrigin?:number, before?:number, matrix?:string,
  * hdr?:'hlg'|'pq'|null, range?:{from:number,to:number}, luts?:{name:string,oneD:boolean}[] }} Need
  * @typedef {NonNullable<Awaited<ReturnType<typeof nativeGradePlan>>>} Plan */
@@ -75,7 +76,7 @@ function run(tool, args, signal, cwd) {
 // then back. Fill the GPU buffer directly, using unaligned LE scalar writes.
 // A DOMAIN or shaper that changes coordinates must keep FFmpeg's evaluator.
 /** @param {string} text @returns {Buffer} */
-function table(text) {
+export function table(text) {
   let at = 0, position = 4;
   /** @type {Buffer | undefined} */
   let data;
@@ -134,7 +135,7 @@ async function tableInput(file, signal) {
 /** Accept only unmirrored, axis-aligned quarter turns, with either an
  * origin at zero or the usual translation to positive display coordinates.
  * @param {Record<string,any>} s @returns {0|90|180|270} */
-function orientation(s) {
+export function orientation(s) {
   const side = /** @type {Record<string,any>[]} */ (s.side_data_list ?? []);
   check(side.every(d => ['Display Matrix', 'Mastering display metadata', 'Content light level metadata']
     .includes(d.side_data_type)), 'unexpected auxiliary video data');
@@ -194,7 +195,7 @@ async function probe(file, output, signal, deliveryGop) {
     'color_transfer,color_primaries,field_order,avg_frame_rate,r_frame_rate,time_base,duration_ts,nb_frames,start_pts,' +
     'view_ids_available,view_pos_available:stream_tags=rotate,alpha_mode:stream_side_data=side_data_type,displaymatrix,rotation:' +
     'format=format_name,start_time:packet=pts,dts,duration,size,pos,flags';
-  const { format, streams, packets } = JSON.parse(await run('ffprobe', ['-select_streams', 'v',
+  const { format, streams, packets } = parseFfprobeJson(await run('ffprobe', ['-select_streams', 'v',
     '-read_intervals', '%+#' + (MAX_FRAMES + 1), '-show_entries', fields, '-of', 'json=compact=1', '-i', resolve(file)], signal));
   const s = streams?.[0];
   check(format?.format_name?.split(',').includes('mov') && Number(format.start_time) === 0 && streams?.length === 1
@@ -210,6 +211,9 @@ async function probe(file, output, signal, deliveryGop) {
   // PTS are a permutation of the exact display grid, DTS strictly follows
   // the decode grid. Negative initial DTS is normal for B-frames.
   const seen = new Uint8Array(frames);
+  // Preserve the verified decode-order to display-order mapping for
+  // compressed AVAssetReader samples. Each row is two little-endian u32s.
+  const clock = Buffer.alloc(output ? 0 : frames * 8);
   const first = packets[0].dts, gop = deliveryGop ?? Math.max(1, Math.round(fpsNum / fpsDen * .25));
   check(first <= 0 && first >= -16 * step && first % step === 0 && packets[0].pts === 0, 'initial timestamp');
   let key = 0, latest = -1;
@@ -221,6 +225,12 @@ async function probe(file, output, signal, deliveryGop) {
       && Number.isInteger(frame) && frame >= 0 && frame < frames && !seen[frame] && Number(packet.size) > 0
       && typeof packet.flags === 'string' && !/[CD]/.test(packet.flags), 'invalid packet ' + i);
     seen[frame] = 1;
+    if (!output) {
+      const bytes = Number(packet.size);
+      check(Number.isSafeInteger(bytes) && bytes <= 0xffffffff, 'invalid packet size');
+      clock.writeUInt32LE(frame, i * 8);
+      clock.writeUInt32LE(bytes, i * 8 + 4);
+    }
     if (packet.flags.includes('K')) {
       key = i;
       if (!output && i && frame === i && latest === i - 1 && keys.length < MAX_KEYS) {
@@ -229,7 +239,7 @@ async function probe(file, output, signal, deliveryGop) {
     } else check(i > 0 && (!output || i - key < gop), 'missing keyframe at ' + i);
     latest = Math.max(latest, frame);
   }
-  return { s, fpsNum, fpsDen, frames, turn: orientation(s), keys };
+  return { s, fpsNum, fpsDen, frames, turn: orientation(s), keys, clock };
 }
 
 // A direct delivery passes exact frame indices divided by fps. For
@@ -241,10 +251,35 @@ function frameBoundary(value) {
   return Math.abs(whole - value) <= Number.EPSILON * Math.max(1, whole) * 2 ? whole : value;
 }
 
+/** Only change a graded copy's origin when a verified CFR source can land
+ * on the same exact frame grid. Fractional rates can keep the old origin
+ * and still skip an unused tail. Do not guess a VFR or edited clock.
+ * @param {string} file @param {{from:number,to:number}|null} original
+ * @param {{from:number,to:number}} wanted @param {AbortSignal} [signal] */
+export async function gradeWindow(file, original, wanted, signal) {
+  const start = original?.from ?? 0;
+  if (![start, wanted.from, wanted.to].every(Number.isSafeInteger) || start < 0 ||
+      wanted.from < start || wanted.to <= wanted.from || (original &&
+        (wanted.to > original.to || original.to - start - (wanted.to - wanted.from) < 2))) return null;
+  try {
+    signal?.throwIfAborted();
+    const id = await revision(file);
+    const data = videos.get(id) ?? await probe(file, false, signal);
+    if (await revision(file) !== id) return null;
+    remember(videos, id, data, 8);
+    const { fpsNum, fpsDen, frames } = data;
+    const from = ((wanted.from - start) * fpsNum) % fpsDen ? start : wanted.from;
+    const end = Math.min(original?.to ?? Infinity, frames * fpsDen / fpsNum);
+    const to = Math.min(end, wanted.to);
+    if (wanted.from >= end || end - start - (to - from) < 2) return null;
+    return { from, to: Math.ceil(to) };
+  } catch { signal?.throwIfAborted(); return null; }
+}
+
 /** @param {string} file @param {Need} need @param {string} folder @param {AbortSignal} [signal] */
 export async function nativeGradePlan(file, need, folder, signal) {
   signal?.throwIfAborted();
-  if (need.alpha || need.aperture || need.steady || need.parts || need.cameraOrigin != null || need.before != null
+  if (need.alpha || need.aperture || need.treated || need.parts || need.cameraOrigin != null || need.before != null
     || !need.luts?.length || need.luts.length > 4 || need.luts.some(l => l.oneD || !/^[a-zA-Z0-9_-]+\.cube$/.test(l.name))) return null;
   try {
     const firstFrame = frameBoundary((need.range?.from ?? 0) * need.fps);
@@ -254,7 +289,9 @@ export async function nativeGradePlan(file, need, folder, signal) {
     const { s, fpsNum, fpsDen, frames, turn, keys } = metadata;
     const { width, height } = /** @type {{width:number,height:number}} */ (s);
     const quarter = turn === 90 || turn === 270;
-    const outWidth = quarter ? need.h : need.w, outHeight = quarter ? need.w : need.h;
+    const ratio = need.previewRatio ?? 1;
+    if (![1, 1.5, 2, 3, 4].includes(ratio) || (ratio !== 1 && need.scaled)) return null;
+    const outWidth = (quarter ? need.h : need.w) / ratio, outHeight = (quarter ? need.w : need.h) / ratio;
     if (![width, height, outWidth, outHeight].every(k => Number.isInteger(k) && k >= 64 && k % 2 === 0)
       || Math.max(width,height) > 8192 || Math.max(outWidth,outHeight) > 4096
       || width * height > 8192 * 4320 || outWidth * outHeight > 4096 * 2304
@@ -288,21 +325,43 @@ export async function nativeGradePlan(file, need, folder, signal) {
     signal?.throwIfAborted();
     remember(videos, sourceRevision, metadata, 8);
     return { width, height, outWidth, outHeight, turn, matrix: hdr ? 2020 : 709, fpsNum, fpsDen,
-      firstFrame, decodeFromFrame, sourceFrames: frames, count: Math.ceil(end) - firstFrame,
+      firstFrame, decodeFromFrame, sourceFrames: frames, packetClock: metadata.clock.subarray(decodeFromFrame * 8), count: Math.ceil(end) - firstFrame,
       codec: main10 ? 'hevc10' : 'h264', tables: Buffer.concat(parts), sourceRevision, luts };
   } catch { signal?.throwIfAborted(); return null; }
 }
 
+// Luma windows one pixel in from each edge. The output's is always at (1, 1);
+// the reference's moves it one pixel right, left, down and up in turn.
+const SHIFTS = [[1, 1], [0, 1], [2, 1], [1, 0], [1, 2]];
+// M(s) is the mean squared luma error, in 8-bit steps, against the reference
+// moved s pixels. Where M(1) + M(-1) - 2 M(0) is under ALIGN_CURVE, a picture
+// is too flat along that axis to place: real footage measures 7 or more,
+// the dithered gradients in the tests 3 or less. M(0) may exceed a moved
+// error by ALIGN_SLACK, and the parabola's minimum may lie ALIGN_SHIFT
+// pixels off. Right grades of real footage lie within 0.04, half a pixel
+// off at 0.5.
+const ALIGN_CURVE = 4, ALIGN_SLACK = 0.5, ALIGN_SHIFT = 0.25;
+
 // Select one exact frame from each file. FFmpeg seeks to the preceding
 // random-access point and discards the preroll. Never transfer UHD frames
-// through Node. Compute full-resolution SSIM and 8x8 absolute differences
-// together in one pass over each sampled picture.
+// through Node. In one pass over each sampled picture, compute SSIM on both
+// pictures shrunk to a quarter by area averaging, 8x8 absolute differences
+// at full resolution, and the luma error against the reference in place and
+// moved one pixel each way. At a delivery bitrate the encoder's loss of fine
+// detail fails full-resolution SSIM even when every picture is right.
+// Shrinking averages that loss away, and with it a shift of a pixel or less.
+// The encoder does not move the picture, so at any bitrate the error is
+// least in place, and a parabola through the three errors on each axis
+// finds a shift to a fraction of a pixel. A flat picture has no curve to
+// measure and passes.
 /** @param {string} output @param {string} file @param {Plan} plan @param {string} reference
  * @param {string} folder @param {number} i @param {AbortSignal} [signal] @param {string} [overlay] */
 async function compare(output, file, plan, reference, folder, i, signal, overlay) {
   const { outWidth, outHeight, fpsNum, fpsDen, firstFrame } = plan;
   const at = (/** @type {number} */ frame) => String(Math.floor(frame * fpsDen * 1e6 / fpsNum)) + 'us';
+  // Even sizes keep both 4:2:0 chroma planes whole.
   const w = Math.ceil(outWidth / 16) * 2, h = Math.ceil(outHeight / 16) * 2;
+  const shrink = 'scale=' + Math.ceil(outWidth / 8) * 2 + ':' + Math.ceil(outHeight / 8) * 2 + ':flags=area';
   // Blend the same full-frame, straight-alpha RGBA card in display RGB
   // after grading and resizing the background. Its name is only ever a
   // literal input argument. No project path is parsed as a filter option.
@@ -311,15 +370,24 @@ async function compare(output, file, plan, reference, folder, i, signal, overlay
   const blend = overlay ? ',scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24[bg];' +
     '[2:v]trim=end_frame=1,setpts=0[card];[bg][card]overlay=format=rgb:alpha=straight:shortest=1:repeatlast=0,' +
     'scale=out_color_matrix=bt709:in_range=pc:out_range=tv,format=yuv420p' : '';
-  const graph = '[0:v]trim=end_frame=1,setpts=0,' + reference + blend + ',split[a][b];' +
-    '[1:v]trim=end_frame=1,setpts=0,split[c][d];' +
-    '[a][c]ssim=stats_file=-:shortest=1:repeatlast=0[score];' +
+  // The five pairs pass one PSNR filter as frames one second apart.
+  const inner = 'crop=' + (outWidth - 2) + ':' + (outHeight - 2) + ':';
+  const labels = (/** @type {string} */ name) => SHIFTS.map((_, n) => '[' + name + n + ']').join('');
+  const graph = '[0:v]trim=end_frame=1,setpts=0,' + reference + blend + ',split=3[a][b][g];' +
+    '[1:v]trim=end_frame=1,setpts=0,split=3[c][d][h];' +
+    '[a]' + shrink + '[e];[c]' + shrink + '[f];[e][f]ssim=stats_file=-:shortest=1:repeatlast=0[score];' +
     '[b][d]blend=all_mode=difference:shortest=1:repeatlast=0,scale=' + w + ':' + h +
-    ':flags=area,signalstats,metadata=mode=print:file=-[blocks]';
+    ':flags=area,signalstats,metadata=mode=print:file=-[blocks];' +
+    '[g]extractplanes=y,settb=1,split=5' + labels('g') + ';' +
+    '[h]extractplanes=y,' + inner + '1:1,settb=1,split=5' + labels('h') + ';' +
+    SHIFTS.map(([x, y], n) => '[g' + n + ']' + inner + x + ':' + y + ',setpts=' + n + '[r' + n + '];' +
+      '[h' + n + ']setpts=' + n + '[o' + n + '];').join('') +
+    labels('o') + 'interleave=nb_inputs=5[fixed];' + labels('r') + 'interleave=nb_inputs=5[moved];' +
+    '[fixed][moved]psnr=stats_file=-:shortest=1:repeatlast=0[shift]';
   const stats = await run('ffmpeg', ['-nostdin', '-xerror', '-filter_complex_threads', '4',
     '-ss', at(firstFrame + i), '-threads:v', '3', '-i', resolve(file),
-    '-ss', at(i), '-threads:v', '1', '-i', resolve(output), ...card,
-    '-filter_complex', graph, '-map', '[score]', '-map', '[blocks]', '-fps_mode', 'passthrough', '-f', 'null', '-'], signal, folder);
+    '-ss', at(i), '-threads:v', '1', '-i', resolve(output), ...card, '-filter_complex', graph,
+    '-map', '[score]', '-map', '[blocks]', '-map', '[shift]', '-fps_mode', 'passthrough', '-f', 'null', '-'], signal, folder);
   const score = /^n:1 Y:(\S+) U:(\S+) V:(\S+) All:(\S+)/m.exec(stats);
   check(score, 'no decoded comparison at frame ' + i);
   const [y,u,v,all] = score.slice(1).map(Number);
@@ -329,6 +397,18 @@ async function compare(output, file, plan, reference, folder, i, signal, overlay
     y >= .990 && u >= .970 && v >= .970 && all >= .985 &&
     YMAX < 24 && YAVG < 1.8 && UAVG < 1.8 && VAVG < 1.8,
     'frame ' + i + ' SSIM ' + [y,u,v,all].join('/') + ', mean YUV ' + [YAVG,UAVG,VAVG].join('/') + ', peak block ' + YMAX);
+  const error = [...stats.matchAll(/^n:([1-5]) mse_avg:(\S+)/gm)]
+    .sort((p, q) => Number(p[1]) - Number(q[1])).map(m => Number(m[2]));
+  check(error.length === 5 && error.every(Number.isFinite), 'no alignment measure at frame ' + i);
+  const [still, right, left, down, up] = error;
+  for (const [axis, plus, minus] of /** @type {[string, number, number][]} */ ([['x', right, left], ['y', down, up]])) {
+    // M(s) = a + c (s - shift)^2 through s = -1, 0, 1.
+    const curve = plus + minus - 2 * still;
+    const shift = curve >= ALIGN_CURVE ? (minus - plus) / (2 * curve) : 0;
+    check(still - Math.min(plus, minus) <= ALIGN_SLACK && Math.abs(shift) <= ALIGN_SHIFT,
+      'frame ' + i + ' is out of place along ' + axis + ': luma error ' + [still, plus, minus].join('/') +
+      ' in place/moved +1/-1, ' + shift.toFixed(2) + ' px');
+  }
 }
 
 // Reserve parallel samples across simultaneous grades, not per movie. A

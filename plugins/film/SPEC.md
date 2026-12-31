@@ -51,6 +51,7 @@ where, and CSS that says how each looks. A page draws a shot.
   and an editor keeps it from being changed. Like any element of the film it may carry `id`, `class`, `title`,
   `lang`, `dir`, `aria-*` and `data-*`, which say nothing to the film.
 - A clip is an element: `<iframe>` a page, `<video>`, `<img>` a still picture, `<audio>` a sound, holding nothing.
+  Write `<img>` without an end tag. Readers tolerate one redundant `</img>` immediately after the image, with only whitespace between.
   - `src`: its file, relative to film.html. Which seconds of it play is a media fragment: `#t=in,out` in the file's
     own seconds, `#t=in` to its end; without one, all of it. A still, or a page without a `duration`, has no end:
     its `#t=0,length` is required, and is how long it stays. A file with several sounds (a recording with the
@@ -66,7 +67,14 @@ where, and CSS that says how each looks. A page draws a shot.
     `(out − in) / speed` on the film. A page is asked for its seconds that much faster (below); a film in the film
     plays its picture and its sounds so. The clip's own animation (its `animation`, its fades) is on the film's time,
     as it is at any speed.
+  - `speed-curve` on videos and sounds: a speed that changes over the clip, as points of a second of the file (as
+    `#t=` counts them) and the speed there, 0.1 to 100: `speed-curve="2 1, 3.4 5, 6 1"`, two points or more. Between two
+    points the speed eases from the one to the other over the film's time, so a stretch from speed a to speed b lasts
+    its seconds of the file divided by (a + b) / 2; before the first point and after the last the speed stays. The
+    clip's length is still `(out − in) / speed`: its `speed` is the average, and what the curve says is brought to it.
+    A clip cut in two, or trimmed, keeps the same points in each part, with the average of that part.
   - `reverse` on `<video>`: plays its picture and embedded sound from the end of the source interval to its start.
+    An `<audio>` sourced from a video can reverse its detached sound. Standalone audio files cannot use `reverse`.
     The source interval is still written as `#t=in,out` in ascending order, and the clip keeps its duration.
   - `volume` on videos and sounds: linear gain, 1 the file's own level; `muted` is 0.
   - `disabled` on any clip: neither drawn nor heard. Its timing, source trim and volume stay in place, and its
@@ -81,8 +89,12 @@ where, and CSS that says how each looks. A page draws a shot.
     default to the picture's own size (a page's `width × height` (§2), a video's or still's pixels); with one of them,
     the other follows the picture's proportions. A video or still is its box, the picture in it as its CSS says
     (`object-fit: contain` unless the film says otherwise: `cover` crops it to the box); without a box it is the
-    stage. With `--of-fill: blur`, a video or still shown whole (`contain`) fills the rest of its box, its bars, with
-    itself scaled to cover the box and blurred (as far as 5% of the box's long side), drawn under it with its look.
+    stage. With `--of-fill`, a video or still fills the stage behind it, under it and with its opacity, blend mode and
+    filter, even when the clip's box is smaller than the stage: with `blur`, itself scaled to cover the stage and
+    blurred (as far as 5% of the stage's long side; `blur 80` says how strongly, 0–100, 50 when not said); with a
+    color (`--of-fill: #ffffff`), that color.
+    `--of-flip` turns a video or still over about its box's middle, before its `rotate`: `x` across, `y` down, `x y`
+    both. What its CSS says of its box (`clip-path`, `mask`, `object-position`, corners) goes over with it.
     A page is fitted whole inside its box, centered; without one it is its own size, centered, so a page without a
     size covers the stage.
   - How a picture looks is CSS: its `class` and the rest of its `style` (`border-radius`, `clip-path`, `mask`,
@@ -103,6 +115,12 @@ where, and CSS that says how each looks. A page draws a shot.
     looking at its middle), which the film has once any picture of it is in 3D. `--fx-ax` and `--fx-ay` (lengths) are
     its anchor point, stage px from its box's middle: its animation's `rotate` and `scale`, and its turns in 3D, are
     about there.
+    A mask moves by seven numbers of its own, which a host registers too: `--mask-x`, `--mask-y` (its middle), `--mask-w`
+    and `--mask-h` (its size), all four in % of the clip's box across or down (a band's `--mask-h`, of its shorter
+    side), `--mask-rotate` (degrees), `--mask-feather` and `--mask-radius` (% of the box's shorter side). The clip's
+    `mask-image` is the mask's shape (a line, a band, an ellipse, a rectangle, a star, a heart or one drawn by hand, as
+    the editor writes it); a number that keyframes set stands in the place of the shape's own, the host drawing the mask anew for each
+    picture: `@keyframes intro--mask-x { from { --mask-x: 20 } to { --mask-x: 80 } }`.
   - A video clip is graded by `--of-lut`: one or more color transform files of the project, applied in order to its
     decoded picture at the file's own bit depth, before any other CSS:
     `style="--of-lut: url(looks/in-sony-slog3.ctf) url(looks/beach.ctf) url(looks/out-rec709.ctf)"`. Each is an
@@ -115,37 +133,112 @@ where, and CSS that says how each looks. A page draws a shot.
     `--of-lut` too, its picture being what the screen shows (sRGB): an input (`in-*.ctf`) or an output (`out-*.ctf`)
     is not applied, the files between work on it in ACEScct (reached by the sRGB curve and ACEScct's, the primaries
     as they are) and back, and a file after the output on the picture as shown. What changes each channel by itself,
-    a saturation and a mix of the channels are applied; any other operation (hue curves, a 3D LUT) is left out.
+    a saturation and a mix of the channels are applied to a page; any other operation (hue curves, a 3D LUT) is left
+    out. A still has every operation.
+  - A grade moves by numbers that keyframes set, each in the place of what the clip's files say of it; what no keyframe
+    says stays as they have it. A clip may have more layers of its own, `looks/shot-<id>~2.ctf`, `~3`… up to `~9`: each
+    works on what those named before it in `--of-lut` make of the picture, so their order there is the order they are
+    applied in, whatever their numbers. Every number below that is of a layer is the first's as written, and of another
+    has its number after it: `--color-exposure-2`, `--color-lift-3`. A layer whose operations are inside an
+    `<Info name="off">` is put out: kept, and doing nothing. In the clip's own layer
+    (`looks/shot-<id>.ctf` in its `--of-lut`, empty where it has none): the numbers of its `adjust-…` operations, `--color-exposure` (−4–4, stops), `--color-contrast`,
+    `--color-highlights`, `--color-shadows`, `--color-whites`, `--color-blacks`, `--color-brilliance`,
+    `--color-temperature`, `--color-tint`, `--color-saturation`, `--color-vibrance` (−100–100) and `--color-fade`
+    (0–100); a color at a time, `--color-red-hue`, `--color-red-saturation`, `--color-red-lightness` (−100–100), and
+    so of `orange`, `yellow`, `green`, `cyan`, `blue`, `purple` and `magenta`; the saturation of the dark, the middle
+    and the bright parts apart, `--color-saturation-shadows`, `--color-saturation-midtones`,
+    `--color-saturation-highlights` (−100–100); the wheels, `--color-lift`,
+    `--color-gamma`, `--color-gain` (red, green, blue and all three, `1 1 1 1` as it is), `--color-wheel-shadows`,
+    `--color-wheel-midtones`, `--color-wheel-highlights` (red, green, blue); the curves, `--color-curve`,
+    `--color-curve-red`, `--color-curve-green`, `--color-curve-blue` (a curve's points, `x y x y…` from 0 to 1, as many
+    of them at each stop). And how strong a file after the output is, 0–100: a filter of the library's
+    (`looks/filter-*.ctf`), `--color-filter`, an imported LUT (`looks/luts/*.cube`), `--color-lut`.
+    `@keyframes intro--color-exposure { from { --color-exposure: 0 } to { --color-exposure: 1 } }`, and the clip's
+    `animation: intro--color-exposure 2s linear both`. It is graded so on every frame, in an export too; a page by what
+    a page takes of a grade (above).
+  - A layer may work on a part of the picture alone, on a video or a still. Where, the clip's style says:
+    `--of-place` for its first layer, `--of-place-2`, `--of-place-3`… for the others. A shape and its numbers by name,
+    `--of-place-2: ellipse x 50 y 40 w 30 h 45 rotate 10 feather 20`: `linear` (past a line), `mirror` (a band),
+    `ellipse`, `rect`, `star`, `heart` or `pen` (drawn by hand, with a `path "…"`), `x`, `y`, `w` and `h` in % of the
+    clip's own picture (not of its box: however it is cropped, turned over or framed, the shape stays on what it was put
+    on), `rotate` in degrees, `feather` and `radius` in % of its shorter side; or `person` (and a `feather`), the people
+    in it, found by the model of a cutout's portrait detail. `invert` at the end is everywhere else. Its numbers move by
+    keyframes, `--color-place-x`, `-y`, `-w`, `-h`, `-rotate`, `-feather` and `-radius` (`--color-place-x-2` of the
+    second layer). A page has no picture to be taken apart: a layer of it with a place is left out.
+    Which colors, the layer's own file says, in an `<Info>` a program that knows nothing of it passes over:
+    `<Info name="key" color="0.42 0.35 0.31" hue="15" saturation="40" brightness="60" soft="30" />`: those near `color`
+    (in ACEScct, as the picture comes to the layer), each of the three 0–100 how far from it still counts (100: all) and
+    `soft` how gradually it ends; `invert="true"`, every other color. Both may be said of one layer.
+  - A picture's finish is four numbers of its style, drawn after its grade and before its own `filter`, each 0 when not
+    said and eased by keyframes: `--of-sharpen` (0–1: its finest detail), `--of-clarity` (−1–1: its larger shapes
+    crisper, or softer below 0), `--of-grain` (0–1: film grain, another each 24th of a second, the same at the same
+    moment) and `--of-vignette` (−1–1: its corners darker, or lighter below 0, as its crop leaves it).
+    `style="--of-sharpen: 0.4; --of-vignette: 0.3"`. Their sizes go by the stage's long side. A further layer of its
+    color has a finish of its own, by the layer's number (`--of-grain-2`), which goes where the layer works and is out
+    when it is.
+  - A video clip's picture can be mended before its LUTs and any other CSS, each when said, in this order.
+    `--of-denoise` (1–100) takes its noise out: 25 a little, 50 as a rule, 85 strongly. `--of-stabilize` steadies it
+    (below). `--of-deflicker: on` evens a light that flickers (a lamp's, a screen's, a time lapse's), by bands down the
+    picture; a light that changes and stays is left. `--of-slow-motion` gives a clip that plays slower than it was shot
+    the frames in between (as many a second as its file has, 60 at most): `flow` worked out by how the picture moves,
+    `blend` one frame fading into the next, for motion too tangled to follow; it does nothing to a part played at 0.98×
+    or faster. `--of-motion-blur` (1–100) smears what moves as an open shutter would: 50 is a shutter open for a frame
+    of 1/30 s of the film, so a clip sped up is smeared over more of its file.
+    `style="--of-denoise: 50; --of-slow-motion: flow"`. As with steadying, a host works them out once, in the copy it
+    grades; a browser alone shows the picture as it is.
   - A video clip is steadied by `--of-stabilize`, a strength from 1 to 100: how its camera moves (across, down and
     turning) is measured, that path smoothed over about 0.1 s at 1 to 1.7 s at 100, and each frame moved and turned back
     onto it, before its LUTs and any other CSS. The picture is enlarged just enough that no edge moved in shows, by
     1.25 at most (a frame that would need more is steadied less); with `--of-stabilize-crop: none` it keeps its size
     and an edge moved in shows black. `style="--of-stabilize: 50"`. A host steadies the part of the file the clip plays
     once, in the copy it grades; a browser alone shows it as it is.
-  - Video clips use local person effects through ordinary CSS custom properties. `--of-cutout: 1` enables
-    background removal. `--of-cutout-mode` chooses fast portrait (0), bundled portrait detail (1, default), optional
-    detailed subject extraction (2), chroma key (3), or optional person edge refinement (4). `--of-cutout-edge` is spatial, image-guided edge softness
+  - Footage and still pictures use local person effects through ordinary CSS custom properties. A still is processed
+    once, an animated one picture by picture. `--of-cutout: 1` enables background removal. `--of-cutout-mode` chooses
+    fast portrait (0), portrait detail (1, default), optional detailed subject extraction (2), chroma key (3), person
+    edge refinement (4), or tracked subject (5). `--of-cutout-edge` is spatial, image-guided edge softness
     (0–1, default .25); `--of-cutout-shrink` contracts positive / expands negative (-1–1, default 0);
     `--of-cutout-despill` reduces foreground edge color contamination (0–1, default .35). Chroma key uses
     `--of-cutout-color` (a hex color, default #00ff00), `--of-cutout-key-tolerance` and `--of-cutout-key-softness`.
+    `--of-cutout-outline` (0–1, default 0) draws a line around what a cutout keeps, whichever mode made it, behind the
+    subject: 1 is 5% of the picture's shorter side wide. `--of-cutout-outline-style` is `solid` (default), `dashed` or
+    `glow`; `--of-cutout-outline-color` a hex color (default #ffffff); `--of-cutout-outline-offset` how far it stands off
+    (0–1, in the same measure, default 0). It follows the softened edge, holes included, and does not run along the edge
+    of the picture where that cuts the subject off.
+    Up to four faces of a picture are retouched: those higher than about an eighth of its longer side, or, where there is
+    none, from about 8% of it on.
     Face retouching uses the `--of-beauty-` properties `smooth`, `light`, `warm`, `rosy`, `detail`, `even`,
-    `dark-circles`, `eye-bright`, `teeth`, `slim`, `jaw`, `chin`, `eyes`, `nose`, `lip`, `blush`, `shadow`, `blemish`, and `highlights`.
-    Strengths default to 0 and range 0–1; `warm` and `chin` also accept negative values down to -1. Pigment colors
-    are `--of-beauty-lip-color`, `--of-beauty-blush-color`, and `--of-beauty-shadow-color` (hex colors).
+    `dark-circles`, `smile-lines`, `eye-bright`, `teeth`, `lip`, `blush`, `shadow`, `blemish`, and `highlights`; the
+    face's shape `slim`, `small-face`, `jaw`, `cheekbones`, `chin`, `forehead`, `eyes`, `eye-distance`, `eye-height`,
+    `brow-height`, `nose`, `nose-wing`, `nose-length`, `smile`, `mouth-size` and `mouth-height`.
+    Strengths default to 0 and range 0–1. `warm` and every shape but `slim`, `small-face` and `smile` also go down to -1:
+    above 0 is slimmer (`jaw`, `cheekbones`, `nose`, `nose-wing`), larger or longer (`eyes`, `mouth-size`, `chin`,
+    `forehead`, `nose-length`), higher (`eye-height`, `brow-height`, `mouth-height`) or farther apart (`eye-distance`).
+    Pigment colors are `--of-beauty-lip-color`, `--of-beauty-blush-color`, and `--of-beauty-shadow-color` (hex colors).
     `--of-beauty-quality` chooses landmark regions (0, default) or optional semantic face regions (1).
     `--of-beauty-texture` retains fine residual texture (0–1, default .6); `--of-beauty-protect-glasses`
     attenuates eye/nose reshaping around semantically detected spectacles (0–1, default 1). Neither option alone
     activates beauty processing. Face shaping is aligned to the eye axis with aspect correction.
+    A body is shaped over a part of the picture set by hand, without a model: `--of-body-legs` makes what lies between two
+    heights longer (0–1; 1 is 1.3 times), what is below staying and what is above going up; `--of-body-slim` (-1–1) draws a
+    box in toward its middle, below 0 out; `--of-body-zoom` (-1–1) enlarges a circle, below 0 shrinks it. Their areas are
+    in parts of the source picture's width and height, from its top left: `--of-body-legs-area: <top> <bottom>` (default
+    .55 .95), `--of-body-slim-area: <middle x> <middle y> <width> <height>` (default .5 .5, as wide as somebody standing
+    in a picture of that shape, .6) and `--of-body-zoom-area: <middle x> <middle y> <radius, of the height>` (default
+    .5 .3 .2). Nothing outside an area moves, but for what lies above longer legs.
     `--of-vision-bypass: 1` shows the original. These affect only the picture, keeping timing, placement and sound.
     The host processes decoded source frames before applying clip CSS. Preview may use a smaller analysis/output
     resolution; paused frames, reverse seeks and exports analyze their corresponding frames. Only explicit fast
     mode can reuse a mask, for at most 1/30 second during continuous forward playback. Analysis caches are bounded
     and distinguish source, timestamp, model, beauty, dimensions and preview quality. Quality modes never reuse an
     older mask for a different source time. Full-quality subject extraction may be substantially slower than playback.
-    The reference host bundles small portrait/face models and ONNX/MediaPipe runtimes. The larger subject, refinement and semantic face models are
-    optional, version-pinned, checksum-verified downloads, cached atomically on disk. No frames are sent to a service.
+    The reference host ships the ONNX and MediaPipe runtimes. Each model downloads on first use and is cached
+    on disk after its size and SHA-256 are verified. Chroma key works without a model. No frames are sent to a service.
     Model sources, licenses and sizes are in `src/vision-models.mjs`; bundled licenses are in `models/vision/licenses`.
-    All AI paths analyze frames independently, so reverse seeks and parallel exports do not rely on prior state.
+    Mode 5 uses `--of-cutout-track: t<64 lowercase hex digits>`. Cut and `openfilm film track` write the same
+    project asset at `cutouts/<id>.ofmask`. Keep it when moving the project. Tracking processes source frames in
+    order with bounded memory, restarting at each correction. A later first selection also tracks back to the in point.
+    Reverse seeks and parallel export workers read indexed 512×512 masks by source time, independently of playback order.
+    A missing mask fails export. Track again after replacing the source or extending the range.
   - `overrides` are the person's changes made in Studio, as JSON, a list of entries. An entry with `at` (a CSS
     selector), on a page clip only, tweaks an element of the page, applied by the host after each frame: optional `n`
     (which match, from 1), `t` (translate px), `s` (scale), `r` (rotate degrees) as the independent CSS transform
@@ -176,13 +269,27 @@ where, and CSS that says how each looks. A page draws a shot.
     easings of those names (`cubic-bezier(0.42, 0, 1, 1)`, `cubic-bezier(0, 0, 0.58, 1)`,
     `cubic-bezier(0.42, 0, 0.58, 1)`); the cube root then goes from one level to the next as that easing goes, over the
     file's seconds as they play forward (a reversed clip hears each curve backwards). Without one the stretch is linear;
-    a last point's curve says nothing.
-  - `alt`, `title`, `lang`, `dir`, `data-*` and `aria-*` are kept. The editor frame-cut marker below controls time precision.
+    a last point's curve says nothing. It may also hold `audio`, how the clip's sound is changed (Sound, below).
+    A video or sound clip's own override may also set `voiceClean` from 0 (off, the default) to 1. It blends
+    in a high-pass filter and a soft gate before volume and fades. The preview and renderer use the same processor.
+    An `audioRepair` override such as `{"src":"assets/repairs/a.wav","source":"assets/v.mp4","stream":1}`
+    replaces just this clip's sound with a full-length, single-stream WAV, aligned to source time zero.
+    `source` must match the clip's original file and `stream` its audio track number, starting at 1.
+    A missing WAV or a mismatch plays the original sound. Optional `settings` records `denoise`, `wind`,
+    `room` and `declip` amounts from 0 to 100. The WAV already includes that processing.
+    Trim, speed, reversal, volume, fades and stem assignment still follow the clip. A detached sound from
+    reversed video may carry `reverse` on its `<audio>` clip to stay in sync.
+    The optional `data-sound-role` assigns the clip to a stem. `voice` and `music` use their own stems,
+    `ambience` and `sfx` use effects, and `mixed` uses footage.
+  - `alt`, `title`, `lang`, `dir`, `data-*` and `aria-*` are kept. The editor frame-cut marker below controls time
+    precision, and `data-openfilm-loop` makes a page go round.
 - The editor marks both halves of a cut made on a project frame with `data-openfilm-frame-cut` set to the project rate in frames per second. Preserve the digits of the clip placement and source fragment. A computed clip end within floating-point arithmetic error of this grid lies on that frame.
 - On video or audio, a source fragment may give a frame timestamp exactly or rounded to the nearest nanosecond. Its frame time is preserved for 24, 25, 30, 48, 50, 60, 100 and 120 fps, and the 1000/1001 rates of 24, 30, 48, 60 and 120 fps. A value already given in whole milliseconds keeps that exact time, even just before a source frame begins.
 - Other unmarked times, including timeline placement (`at`), use millisecond precision. A host rounds each time separately as it reads it. Rounding a source trim across a physical frame boundary can change the visible picture. On one track, clips that overlap by at most one millisecond count as touching.
 - A page clip: the host calls the page's `frame` with the clip's local time `in + (t − at) × speed`, holding the
-  page's last frame when the clip runs past the page's `duration`.
+  page's last frame when the clip runs past the page's `duration`. With `data-openfilm-loop` on it (any value, none
+  needed) the page begins again at its end instead, for as long as the clip shows: an effect made to go round covers a
+  shot longer than it is. A page without a `duration` has no end to go round at.
 - Anything else is an error: a host reads film.html strictly, so a misspelled attribute or a stray element is
   reported, at its line, not ignored. The reference reading is `plugins/film/lib/film-doc.mjs`.
 - The film's sound is its sound clips and the sound of its video clips, each unless its volume is 0 or its track is
@@ -194,9 +301,9 @@ film.html, writing over only what they changed; the pages stay as their authors 
 
 What film.html says is kept to what an agent and a person must agree on, so it hardly ever changes. An attribute is
 added only when it changes the film (or is an agreement between the person and the agent) and cannot be CSS, a page
-or a file: a look is CSS, a title is a page, a transition is a page or clips that overlap and fade, a treated recording
-is a file. An editor's own state (its history, caches, what it shows) lives in its own folder (`.openfilm/`), not in
-film.html.
+or a file: a look is CSS, a title is a page, a transition is a page or clips that overlap and fade, a recording treated
+beyond what a clip says of its sound (`audio`, below) is a file. An editor's own state (its history, caches, what it
+shows) lives in its own folder (`.openfilm/`), not in film.html.
 
 ### Sound
 
@@ -205,6 +312,25 @@ trimmed, muted and set in volume on the timeline like any clip. An `<audio>` may
 A video file with no picture, such as a song kept as an `.mp4`, is written so, `<audio src="song.mp4">`, never as a
 `<video>`. A sound that belongs to a shot is placed at the film second the shot plays it; moving the page clip does
 not move it. The host mixes and encodes the sound; it never records it from the page.
+
+How a clip's sound is changed, its file untouched, is the `audio` of its own entry (`overrides`, the one without `at`),
+on a video or a sound: `{ "audio": { "denoise": 0.5, "eq": [2, 0, 3] } }`. It says only what differs from the sound as
+it is. The sound is taken at the clip's speed and goes through what is said here in this order; its volume over its
+time, its `volume` and its fades come after.
+
+| Field | What it says |
+|---|---|
+| `channels` | which of its two sides are heard: `"left"` or `"right"` (that one, on both sides), `"mono"` (both together, on both sides), `"swap"` (each on the other's side) |
+| `denoise` | 0 to 1: how far steady noise under it is taken down (1: about 30 dB) |
+| `dereverb` | 0 to 1: how far the echo of the room it was recorded in is taken down |
+| `enhance` | 0 to 1: how much its speech is made clear and even |
+| `voice` | another voice than the one speaking: `"deep"`, `"man"`, `"woman"`, `"child"`, `"elder"`, `"chipmunk"`, `"giant"`, `"monster"`, `"robot"`, `"mecha"`, `"alien"`, `"ghost"`, `"whisper"`, `"tremble"` or `"crowd"` |
+| `pitch`, `formant` | semitones, -24 to 24: how much higher the voice is, and how much smaller the mouth it seems to come from; each moves without the other. Not written: as its `voice` has them, or 0 |
+| `eq` | `[low, mid, high]` in dB, -12 to 12 |
+| `place`, `wet` | a place it is heard in or a device it comes out of, `"room"`, `"bathroom"`, `"corridor"`, `"hall"`, `"church"`, `"cave"`, `"valley"`, `"stadium"`, `"phone"`, `"intercom"`, `"radio"`, `"megaphone"`, `"announcement"` (over a station's loudspeakers), `"underwater"` or `"wall"` (behind one), and how much of it there is, 0 to 1 (0.5 when not written) |
+| `balance` | -1 (left alone) to 1 (right alone) |
+| `preservesPitch` | `false`: its pitch goes with its speed, as a tape's does. Not written, the pitch is kept, as a media element keeps it |
+| `duck` | 0 to 30: how many dB it goes down while someone speaks in the film's other sounds, down 0.18 s before the first word and back within 0.65 s of the last. The film says only this: a host finds where someone speaks in the sounds themselves (all but music and effects), and multiplies the way down with the clip's own `volume` over time. One that cannot tell plays it as if `duck` were not written |
 
 A film can be a clip of another: `<iframe src="parts/intro/film.html">`, a film.html in a folder of its own, its
 `src` relative to it. Its picture is a page's; its sound is heard in the film that holds it, each of its sounds where
@@ -221,7 +347,7 @@ in the file's own seconds: a cue is a line, timestamp tags inside it time its wo
 Its translations are beside it as `1.<language>.vtt`, the same lines at the same times. A file that begins with
 `NOTE Each cue is one subtitle, as cut by hand in OpenFilm Studio.` has its cues as the person cut them: each is shown
 as one subtitle as it is, where an editor would otherwise cut long lines into subtitles. An editor's subtitles are the
-lines of the clips that can be heard, placed by each clip's `at`, its `#t=` fragment and `speed`; a host draws none
+lines of the clips that can be heard, placed by each clip's `at`, its `#t=` fragment, `speed` and `speed-curve`; a host draws none
 of them into the picture. Words on the picture are a caption track.
 
 ### Captions
@@ -231,7 +357,8 @@ is a WebVTT file relative to film.html; `srclang` and `label` say its language a
 time, 0 at the film's start, and a host draws each over the tracks below it while it is on, laid out by its settings
 (`line`, `position`, `size`, `align`, `region`) and the file's REGION blocks as WebVTT lays out cues over a video.
 How they look is the CSS of the file's STYLE blocks, by `::cue` and `::cue(…)`: a cue by its id (`::cue(#c3)`), its
-spans by tag, class and voice (`<c.em>`, `<v Ana>`), a cue's words after its timestamps by `:past` and `:future`.
+spans by tag, class and voice (`<c.em>`, `<v Ana>`), a cue's words after its timestamps by `:past` and `:future`. The
+words in `<c.em>` are the track's keywords: Studio's caption panel shows them and picks them, their look `::cue(.em)`.
 Every CSS property applies there, `@keyframes` included; an animation runs on the cue's own time, 0 at its start, or
 on an element after a timestamp from that timestamp. A caption track has no sound, can be `hidden` or `locked` like
 any track, and is not part of the film's length.

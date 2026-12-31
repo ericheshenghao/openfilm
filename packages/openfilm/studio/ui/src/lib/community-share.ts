@@ -20,12 +20,14 @@ export interface CommunityProfile {
   pronouns?: string; headline?: string; location?: string; links?: string[]; followers?: number; following?: number;
   /** the background at the top of their page, one OpenFilm draws, by name (lib/profile-backgrounds; none: the one their name picks) */
   banner?: string;
+  /** the names they had before, the newest first: what they shared under one is still listed under it (lib/community-profiles namesOf) */
+  formerNames?: string[];
 }
 /** Someone in a list of followers or of those followed: who they are in a line; whether the person follows them; the person themselves. */
 export interface CommunityPerson { name: string; displayName: string; avatar: string | null; headline: string | null; following?: boolean; self?: true }
 /** What a page says that its owner writes (`PUT community/profile`): '' clears one. */
 export interface CommunityProfileWords { name?: string; displayName?: string; avatar?: string; bio?: string; pronouns?: string; headline?: string; location?: string; links?: string[]; banner?: string }
-export type ShareProblem = 'not-media' | 'nested' | 'format' | 'too-big' | 'too-long' | 'codec' | 'too-large';
+export type ShareProblem = 'not-media' | 'nested' | 'format' | 'too-big' | 'too-long' | 'codec' | 'too-large' | 'no-film' | 'outside' | 'no-look';
 /** A library file as it would be shared; `problem`: why the Community would not take it as it is. */
 /** `part`: the folder it is in, inside a pack of one's own shared whole: a part of the pack (a tab over what it holds) */
 export interface Shareable { path: string; media: 'video' | 'image' | 'audio' | null; ext: string; bytes: number; durationMs: number; name: string; title: string; problem?: ShareProblem; part?: string;
@@ -35,12 +37,12 @@ export type ShareSource = { kind: 'own' } | { kind: 'ai'; tool: string } | { kin
 export interface ShareRequest {
   language: string;
   agreed: true;
-  items: { path: string; name: string; title: string; about: string; tags: string[]; source: ShareSource; part?: string }[];
+  items: { path: string; name: string; title: string; about: string; tags: string[]; source: ShareSource; part?: string; /** a style for words that has no file: its values */ vars?: Record<string, string> }[];
   /** `cover`: one of its items' paths, the picture its cover is drawn from (none: its first picture or video) */
   pack?: { name: string; title: string; about: string; cover?: string };
   /** what changed, when it is shared again */
   notes?: string;
-  /** what it is in the Community: pictures and videos (media), stickers, music or sounds */
+  /** what it is in the Community: pictures and videos (media), or a material of the kind (sticker, music, sound, filter, text, template, effect, transition) */
   category?: string;
   /** its licence: CC0 when not said, or CC BY 4.0 (a film using it credits its maker; not for a CC0 work from elsewhere) */
   license?: 'CC0-1.0' | 'CC-BY-4.0';
@@ -59,15 +61,17 @@ export interface Submission {
  * files only they show), each chosen or not.
  */
 export type FilmPart = string;
-export type FilmProblem = 'no-film' | 'no-length' | 'too-big' | 'too-many' | 'secret' | 'left-empty' | 'left-name' | 'left-too-big' | 'unreadable' | 'render-name' | 'remix-missing' | 'remix-page';
+export type FilmProblem = 'no-film' | 'no-length' | 'too-big' | 'too-many' | 'secret' | 'left-empty' | 'left-name' | 'left-too-big' | 'unreadable' | 'render-name' | 'remix-missing' | 'remix-outside' | 'remix-page';
 export type { WebLibrary } from './web-libraries';
 type Held = { files: number; bytes: number };
 /** A project as a film to share: what each part holds (null: nothing), what a shared film may be, and what stands in the way. */
 export interface FilmShareable {
+  /** Files whose local references will be rewritten in the private publication copy. */
+  repairs?: number;
   title: string; duration?: number;
   /** each part that holds something, in its order; one that always goes (the film itself) says so */
   parts: ({ id: FilmPart; always?: boolean } & Held)[];
-  limits: { files: number; bytes: number; fileBytes: number };
+  limits: { files: number; bytes: number; fileBytes: number; renderBytes?: number };
   /** what cannot go, why, and the part it would have gone in (one the film plays: a problem, the film is not shared) */
   left: { path: string; why: 'empty' | 'name' | 'too-big'; part: FilmPart }[];
   /**
@@ -96,11 +100,15 @@ export interface FilmShareable {
   problem?: FilmProblem; file?: string; detail?: string;
 }
 export interface FilmRequest {
+  /** Only the finished playback and poster. In this mode parts must be empty. */
+  videoOnly?: true;
   language: string; agreed: true; name: string; title: string; about: string; category?: string; parts: FilmPart[]; notes?: string;
   /** its chapters as the person left them (none: an empty list); what to find it by; what is spoken in it (`none`: no words) */
   chapters?: { title: string; from: number; to: number }[]; tags?: string[]; spoken?: string;
   /** the models it was made with (lib/film-models): at most 8, each a line of at most 40 characters */
   models?: string[];
+  /** where else it can be watched (lib/film-elsewhere): at most 8 https addresses, each at most 500 characters; empty: nowhere any more */
+  elsewhere?: string[];
   /** its render made first, within the share, when it has none that is current (the person need not wait for it) */
   makeRender?: boolean;
   /** a picture put in place of its poster as it was edited: a JPEG, base64 (none: the project's cover) */
@@ -110,7 +118,7 @@ export interface FilmRequest {
  * A listed film changed in what is written of it alone, with no project (the film library's `community/edit`): its
  * files, its render and what it is played from stay as listed, its poster too unless `poster` gives a new one.
  */
-export type FilmWordsRequest = Omit<FilmRequest, 'parts' | 'makeRender'>;
+export type FilmWordsRequest = Omit<FilmRequest, 'parts' | 'makeRender' | 'videoOnly'>;
 /**
  * How far a share is (Studio's community-share.mjs ShareJob): preparing (`doing`: making a film's render, `rendering`
  * 0 to 1; reading its files, `read` of `files`; cutting a film's render for streaming, `encoding` 0 to 1; asking the
@@ -118,6 +126,7 @@ export type FilmWordsRequest = Omit<FilmRequest, 'parts' | 'makeRender'>;
  * person. `kind` and `title`: what is shared; `began`, `ended`: when (ms).
  */
 export interface ShareJob {
+  reconnecting?: boolean;
   state: 'preparing' | 'uploading' | 'handing' | 'done' | 'failed' | 'cancelled'; sent: number; total: number; submission?: Submission; error?: string; code?: string; item?: string; detail?: string;
   kind?: ShareKind; title?: string; doing?: 'rendering' | 'checking' | 'shrinking' | 'reading' | 'encoding' | 'asking'; rendering?: number; shrinking?: number; read?: number; files?: number; encoding?: number; began?: number; ended?: number;
 }
@@ -159,7 +168,9 @@ export const shareApi = {
       .catch((): { profile: CommunityProfile | null; unreached?: true } => ({ profile: null, unreached: true }));
   },
   /** what would go, and for a folder shared before, the pack's name it went out under (`pack`) */
-  check: (paths: string[]) => call<{ items: Shareable[]; folder?: string; pack?: string }>('community/share/check', 'POST', { paths }),
+  check: (paths: string[], category?: string) => call<{ items: Shareable[]; folder?: string; pack?: string }>('community/share/check', 'POST', { paths, ...(category ? { category } : {}) }),
+  /** the kinds the Community takes now, as its service says */
+  takes: () => call<{ takes: string[] }>('community/share/kinds').then((r) => r.takes),
   share: (request: ShareRequest) => call<{ job: string }>('community/share', 'POST', request),
   job: (id: string) => call<ShareJob>(`community/share/${encodeURIComponent(id)}`),
   /** every share Studio knows, newest first: on its way, failed until put away, done in the last two minutes */
@@ -199,7 +210,7 @@ export type PublishKind = 'pack' | 'film' | 'tutorial' | 'code';
  * What was asked to be published: files of the library, a project as a film, a film's notes (a draft to start from:
  * their next version), or a kind of work with what of it still to choose (`pick`: the Publish menu's).
  */
-export type AskedShare = { paths: string[] } | { tutorial: import('./community-tutorials').TutorialDraft | null } | { pick: Exclude<PublishKind, 'tutorial'>; /** a plugin or a skill (code); an asset's sort (pack) */ sort?: string };
+export type AskedShare = { paths: string[] } | { tutorial: import('./community-tutorials').TutorialDraft | null } | { pick: Exclude<PublishKind, 'tutorial'>; /** a plugin or a skill (code); an asset's sort (pack) */ sort?: string; /** a film's: of the activity it is for */ tag?: string };
 
 /* taken up by the Publish page */
 let asked: AskedShare | null = null;
@@ -229,9 +240,18 @@ export function packPublishPaths(line: string): string[] | null {
 }
 
 /** Share this project as a film: its own Publish page in the Community window (library/FilmPublishPage). */
-export function askShareFilm(projectId: string) {
-  if (!requireAccount('publish', () => askShareFilm(projectId))) return;
-  openPlugins({ line: `film-publish:${projectId}` });
+export function askShareFilm(projectId: string, tag?: string) {
+  if (!requireAccount('publish', () => askShareFilm(projectId, tag))) return;
+  openPlugins({ line: `film-publish:${projectId}`, ...(tag ? { sub: `${ENTRY_TAG}${tag}` } : {}) });
+}
+/** What a film published for an activity comes to its page with: the activity's tag. */
+export const ENTRY_TAG = 'tag:';
+/** Take part in an activity (library/ActivityPage): the project chosen, then its publish page with the activity's tag on it. */
+export function askEntry(tag: string) {
+  if (!requireAccount('publish', () => askEntry(tag))) return;
+  asked = { pick: 'film', tag };
+  tell();
+  openPlugins({ line: 'publish' });
 }
 
 /**

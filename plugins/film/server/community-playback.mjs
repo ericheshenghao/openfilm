@@ -1,7 +1,7 @@
 // @ts-check
 /**
- * What a shared film is played from in the Community, made from its render on the computer sharing it (as YouTube cuts
- * an upload, but here, so it costs the Community nothing): the render cut for streaming (HLS: `master.m3u8` names the
+ * Compatibility for services without server encoding. Only a confirmed share can start a local cut.
+ * The render is cut for streaming (HLS: `master.m3u8` names the
  * sizes it comes in, each size its own playlist, an init piece and 4-second pieces in fMP4, their key frames every 2
  * seconds in every size, so a player moves between sizes at any piece), a few seconds with no sound for its card
  * (`preview.mp4`), and its frames in one picture for the bar's pointer (`frames.jpg`, every `step` seconds). A size is
@@ -16,10 +16,12 @@
  * file").
  */
 import { spawn } from 'node:child_process';
+import { parseFfprobeJson } from 'openfilm/kernel/ffprobe-json';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
+import { HttpError } from 'openfilm/kernel/server/http';
 
 /** The sizes a film comes in, by height, and the most bits each one's picture takes (kb/s; sound is 128 kb/s in each). */
 export const PLAYBACK_LADDER = [
@@ -76,10 +78,12 @@ function run(program, args, { onLine, cwd } = {}) {
   });
 }
 
-/** What a render is: its picture's size and frame rate, its length, whether it has sound. @param {string} file */
-export async function probe(file) {
-  const out = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', file]);
-  const info = /** @type {{ streams?: Array<Record<string, any>>, format?: { duration?: string } }} */ (JSON.parse(String(out)));
+/** What a render is: its picture's size and frame rate, its length, whether it has sound.
+ * @param {string} file @param {boolean} [shared] */
+export async function probe(file, shared = false) {
+  const inputs = shared ? ['-protocol_whitelist', 'file', '-format_whitelist', 'mov,matroska,webm'] : [];
+  const out = await run('ffprobe', ['-v', 'error', ...inputs, '-print_format', 'json', '-show_streams', '-show_format', file]);
+  const info = /** @type {{ streams?: Array<Record<string, any>>, format?: { duration?: string } }} */ (parseFfprobeJson(String(out)));
   const video = info.streams?.find((s) => s.codec_type === 'video');
   if (!video) throw new Error('The render has no picture.');
   const [n, d] = String(video.avg_frame_rate || video.r_frame_rate || '30/1').split('/').map(Number);
@@ -126,7 +130,8 @@ export function playbackRates({ height, seconds, kbps = 0, sound = true }) {
     if (enough && (f >= 0.25 || rungs.length === 1)) return fitted;
     if (rungs.length === 1) {
       const most = Math.floor(((PLAYBACK_MAX_BYTES - BESIDE_BYTES) * 8 * FILL) / 1000 / (LEAST_KBPS + (sound ? AUDIO_KBPS : 0)) / 3600 * 10) / 10;
-      throw new Error(`This film is too long to be played in the Community: what it is played from is at most ${PLAYBACK_MAX_BYTES / MIB} MiB, about ${most} hours of it.`);
+      throw new HttpError(422, `This film is too long to be played in the Community: what it is played from is at most ${PLAYBACK_MAX_BYTES / MIB} MiB, about ${most} hours of it.`,
+        { code: 'playback-long', detail: String(most) });
     }
     /* the largest left out: the others, each its share of more, still play where a connection is slow */
     rungs = rungs.slice(1);
@@ -256,7 +261,8 @@ async function makePlayback(dir, render, onProgress) {
    * the last `/` in the playlist's path, and names each size in the master by its path from there. With Windows paths
    * (`\`) the init pieces went to ffmpeg's own folder, never shared, and the master said `v0\index.m3u8`.
    */
-  args.push('-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_flags', 'independent_segments', '-hls_segment_type', 'fmp4',
+  /* nor does it say what the render says of itself: a film brought in may name where it was filmed */
+  args.push('-map_metadata', '-1', '-f', 'hls', '-hls_time', '4', '-hls_playlist_type', 'vod', '-hls_flags', 'independent_segments', '-hls_segment_type', 'fmp4',
     '-hls_fmp4_init_filename', 'init.mp4', '-hls_segment_filename', 'v%v/seg_%05d.m4s', '-master_pl_name', 'master.m3u8',
     '-var_stream_map', rungs.map((_, i) => (info.sound ? `v:${i},a:${i}` : `v:${i}`)).join(' '), 'v%v/index.m3u8');
   await run('ffmpeg', args, {
@@ -269,7 +275,7 @@ async function makePlayback(dir, render, onProgress) {
   /* a few seconds for its card: from a fifth of the way in, no sound, small */
   const from = seconds > 10 ? Math.round(seconds * 0.2 * 10) / 10 : 0;
   await run('ffmpeg', ['-v', 'error', '-y', '-ss', String(from), '-t', '6', '-i', render, '-an', '-vf', 'scale=-2:360:flags=bicubic,fps=30,format=yuv420p',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-movflags', '+faststart', join(dir, 'preview.mp4')]);
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-map_metadata', '-1', '-movflags', '+faststart', join(dir, 'preview.mp4')]);
   onProgress(0.95);
   /* its frames in one picture: every `step` seconds, at most MAX_FRAMES */
   const step = Math.max(1, Math.ceil(seconds / MAX_FRAMES));
@@ -282,7 +288,8 @@ async function makePlayback(dir, render, onProgress) {
   const files = await filesIn(dir);
   if (!files.some((f) => f.path === 'master.m3u8') || !(await playbackWhole(dir))) throw new Error('The film could not be cut for streaming.');
   const bytes = files.reduce((sum, f) => sum + f.bytes, 0);
-  if (bytes > PLAYBACK_MAX_BYTES) throw new Error(`What the film is played from came to ${Math.round(bytes / MIB)} MiB; the Community takes at most ${PLAYBACK_MAX_BYTES / MIB} MiB.`);
+  if (bytes > PLAYBACK_MAX_BYTES) throw new HttpError(422, `What the film is played from came to ${Math.ceil(bytes / MIB)} MiB; the Community takes at most ${PLAYBACK_MAX_BYTES / MIB} MiB.`,
+    { code: 'playback-large', detail: `${Math.ceil(bytes / MIB)} MiB` });
   await writeFile(madeFile, `${JSON.stringify(made, null, 2)}\n`);
   onProgress(1);
   return { ...made, dir, files };

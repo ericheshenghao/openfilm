@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { navigationSessions } from './session-navigation.mjs';
+import { hasMessages, navigationSessions } from './session-navigation.mjs';
 
-test('the sidebar lists the conversations talked in, pinned first then the latest; a new one only once a message is sent', () => {
+test('the sidebar lists conversations with history, pinned first then the latest', () => {
   const sessions = [
     { id: 'new', title: '', updatedAt: '2026-11-23T10:00:00Z', turns: 0 },
     { id: 'old', title: 'Cut the intro', updatedAt: '2026-11-20T10:00:00Z', turns: 3 },
@@ -14,6 +14,20 @@ test('the sidebar lists the conversations talked in, pinned first then the lates
   const listed = navigationSessions(sessions, 'new');
   assert.equal(listed.current, 'new', 'the one shown is still said, though not listed: nothing on the list is lit');
   assert.deepEqual(listed.sessions.filter(s => !s.archived).map(s => s.id), ['pinned', 'late', 'old', 'kept']);
+});
+
+test('a conversation nothing was sent in is on no list, whatever is being written in it', () => {
+  const sessions = [
+    { id: 'new', title: 'Private prompt', turns: 0 },
+    { id: 'existing', title: 'Intro', pinned: true, turns: 1 },
+  ];
+  for (const current of ['new', 'unsaved', 'existing', null]) {
+    assert.deepEqual(navigationSessions(sessions, current), {
+      current, sessions: [{ id: 'existing', title: 'Intro', pinned: true, updatedAt: '' }],
+    });
+  }
+  assert.deepEqual(sessions.map(hasMessages), [false, true]);
+  assert.equal(hasMessages({ id: 'older' }), true, 'an older record counts no turns');
 });
 
 test('an archived conversation stays on the list, marked, so the sidebar can show it under Archived and put it back', () => {

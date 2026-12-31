@@ -5,8 +5,11 @@ nothing else is needed to run it, change it or test it.
 
 ## Quick start
 
-You need Node 22.18 or later (the tests run TypeScript directly), pnpm 9 (`corepack enable` gives you the version
-this repository names in package.json), ffmpeg on the PATH, and git.
+Use the version of Node bundled with the desktop app (see `NODE_VERSION` in
+`apps/desktop/scripts/bundled-node.mjs`) for the full suite. The desktop proxy tests need
+`http.setGlobalProxyFromEnv`. Node 22.18 or later works for Studio and the quick checks.
+You also need pnpm 9 (`corepack enable` gives you the version this repository names in package.json),
+ffmpeg on the PATH, and git.
 
 ```sh
 git clone https://github.com/openfilm/openfilm && cd openfilm
@@ -23,12 +26,14 @@ From the root:
 | `pnpm dev` | Studio from source (packages/openfilm's `dev`), apart from an installed OpenFilm |
 | `pnpm dev:desktop` | the desktop app from source, as "OpenFilm Dev" |
 | `pnpm test` | every package's tests |
+| `pnpm test:quick` | all the quick PR tests, without a browser, FFmpeg or GPU |
 | `pnpm typecheck` | every package's types |
 | `pnpm build` | Studio's editor and the desktop app's window |
 | `pnpm audit:public` | what must not be in a public repository: secrets (gitleaks), home folders, paths out of the repository, prose in another language than English outside the translations, dependencies outside this workspace |
+| `pnpm check:notices` | after `pnpm build`, checks both editor license indexes, desktop packaging and runtime records |
 | `pnpm check:pack` | packs `openfilm` as npm would get it, lists its files and checks them |
 | `pnpm check:local` | local tests, type checks, public audit, Git history scan and package checks (requires gitleaks) |
-| `pnpm pr` | open a pull request using GitHub CLI and select the other desktop system for CI |
+| `pnpm pr` | open a pull request using GitHub CLI |
 | `pnpm changeset` | adds a changeset to your pull request (below, Releases) |
 
 `pnpm --filter <package> <script>` runs one package's script; the packages are `openfilm`, `@openfilm/shared` and
@@ -125,11 +130,25 @@ Settings → Services, or each service's variable in the environment (`ELEVENLAB
 
 ## Releases
 
+Review [the notices and source checklist](THIRD_PARTY_NOTICES.md#verifying-a-release) before publishing.
+[Prepare the source archive](THIRD_PARTY_NOTICES.md#retaining-and-verifying-the-reviewed-source-files)
+from the release checkout. Set `OPENFILM_SOURCE_CACHE` to the retained directory and
+`OPENFILM_PUBLIC_SOURCES` to the public HTTPS base, without the version. Follow the
+[desktop source review](docs/media-sources.md) and run `pnpm sources:check --release`.
+Keep historical tags immutable. Use a new version with the current checks for a new build.
+Restrict the desktop release environment to reviewed release tags, including for manual reruns.
+The release checks test availability and file integrity. They cannot establish a right to redistribute
+a binary, verify the complete source of every linked library, or grant rights to demo material.
+Keep the notices and applicable source downloads accessible beside the binaries, including for older versions.
+
 Every pull request that changes what a package's users get carries a **changeset**: run `pnpm changeset`, pick the
 packages it changes (`openfilm`, `@openfilm/desktop`, `@openfilm/shared`) and how much (`patch` for a fix, `minor`
 for something new; `major` only by agreement), and write a line for the changelog, as a user would read it. Commit the
 file it writes in `.changeset/`. A change to tests, docs or CI alone needs none (`pnpm changeset --empty` says so).
 Each line in the changelog links its pull request and thanks its author.
+
+Before a release, run the full Windows and macOS suites from **Actions → ci**. Check Metal, CUDA and WebGPU
+on machines with the corresponding hardware. Hosted runners may lack the required devices.
 
 All the packages share one version, and a maintainer releases it from their own computer:
 
@@ -150,7 +169,7 @@ A version is released once: whatever is merged after it goes into the next versi
 
 ### Versions
 
-OpenFilm follows Semantic Versioning, as VS Code, Electron and Node.js do:
+OpenFilm follows Semantic Versioning:
 
 - `x.y.0` is a **release**, which brings new things. It gets a GitHub Release with the installers and notes in the form
   below, and an announcement in Discussions.
@@ -198,8 +217,8 @@ summary and the kinds of change it brings, but no highlights.
 
 Issues labeled `good first issue` are small and say what is needed; `help wanted` ones are bigger. To take one, say so
 on the issue and start once a maintainer assigns it to you: an issue with an assignee is taken, so nobody does it
-twice. For a large change, open an issue first and take it the same way. Questions go to
-[Discussions](https://github.com/openfilm/openfilm/discussions).
+twice. For a large change, open an issue first and take it the same way. Ask questions on
+[Discord](https://discord.gg/a462Rs88hF).
 
 ## What we keep small
 
@@ -244,7 +263,7 @@ plugin that brings a service, in the order of their manifests. [plugins/groq/](p
 from. Its pull request comes with:
 
 - **Tests against a fake service** on 127.0.0.1, beside its code, as `groq.test.mjs` does: what is sent, what lands in
-  the project, and what the person is told when it fails. CI runs them with no key.
+  the project, and what the person is told when it fails. The full suite runs them with no key.
 - **What the real service did**, in the description: the commands you ran with your own key, what they printed, and
   a sample of what it made (an audio file, a picture). **Never a key**: not in the code, the tests, the description
   or a screenshot. We do not ask for one.
@@ -267,13 +286,20 @@ changes what people see, show it before and after, in screenshots or a recording
 and `pnpm audit:public` locally. Use `pnpm check:local` for the full set including the package and Git history.
 
 After pushing your branch, run `pnpm pr --title "…" --body "…"` with GitHub CLI signed in. Add `--draft` for work
-in progress or `--base <branch>` for a stacked PR. On macOS this selects Windows tests. On Windows (including WSL)
-it checks **Developed on Windows** in the PR description to select macOS tests. When opening a PR on GitHub,
-check that box yourself if you use Windows. PRs without the marker default to Windows tests.
+in progress or `--base <branch>` for a stacked PR.
 
-CI runs on opening, reopening, marking ready or pushing to a ready PR. It skips drafts and documentation-only
-changes. If you switch computers, update the checkbox before pushing. To test a branch on demand, run **ci** in
-Actions and choose Windows or macOS. The **agents** compatibility check is also manual. Merging into `main`
+For a ready PR, **ci** runs one Linux job on opening, reopening, marking ready or pushing a new commit. It skips
+drafts and documentation-only changes. The job runs `pnpm typecheck`, quick tests and `pnpm build` (Studio and the
+desktop shell). GitHub runs CodeQL separately.
+
+To reproduce the test selection locally, run `pnpm test:quick "$(git merge-base origin/main HEAD)"` after fetching
+the base branch. Shared tests and plugin manifest checks always run. [The test selector](scripts/ci-quick.mjs)
+adds groups for the modules changed by the whole PR. Shared code, package manifests, CI and unrecognized paths
+run all quick groups. Run `pnpm test` locally for full coverage.
+
+Use **Actions → ci → Run workflow** on your branch and select **quick** to run all quick groups on Linux,
+including the build and package checks, while a PR is still a draft. Choose Windows or macOS for the full
+suite, including browser, media and rendering tests. The **agents** compatibility check and **desktop** packaging are also manual. Merging into `main`
 requires a PR and resolved conversations. Cloud tests are advisory.
 
 A maintainer reviews every pull request, and may ask for changes. It is squash-merged, so its title becomes the
@@ -282,6 +308,13 @@ when the change ships (above, Releases).
 
 ## License
 
-What you contribute is under the [MIT license](LICENSE), like the rest of the code. There is no agreement to sign.
+Your original code contributions are under the [MIT license](LICENSE). There is no agreement to sign.
+
+If you drew on a design, mention the reference and what it informed. For third-party code, data, fonts, artwork
+or sample media, give the upstream URL and revision, creator, licence and modifications in the pull request.
+Keep the applicable copyright and licence text with the material, update the [notices](THIRD_PARTY_NOTICES.md)
+and check that recipients can get any required notices and corresponding source. Check what actually ships,
+including compiled assets. For demos, confirm rights to show the reference as well as the result. See
+[design references and media credits](docs/provenance.md).
 
 Be kind: see the [code of conduct](CODE_OF_CONDUCT.md). To report a security issue, see [SECURITY.md](SECURITY.md).

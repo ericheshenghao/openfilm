@@ -10,10 +10,10 @@
  *
  * What an export asks (POST exports, one ask or `{ jobs: [ask…], folder? }`):
  *
- *   { kind: 'video', codec?, frame?, fill?, shortEdge?, fps?, quality?, bitrate?, maxrate?, audio?, clip?, scale?, preset?, sidecar?, sidecarTracks?, loudness?, captions? }
+ *   { kind: 'video', codec?, frame?, fill?, shortEdge?, fps?, quality?, bitrate?, maxrate?, audio?, clip?, scale?, preset?, sidecar?, sidecarTracks?, timecodes?, loudness?, captions? }
  *       codec    h264 (default) | hevc | vp9 | prores422hq | prores4444 | hevc_alpha | png (a zipped PNG sequence);
  *                vp9, prores4444, hevc_alpha and png keep transparency
- *       frame    native (default), or a ratio W:H from 1:4 to 4:1 (16:9, 9:16, 4:5, 2.39:1…): a delivery frame around
+ *       frame    native (default), or a ratio W:H from 1:10 to 10:1 (16:9, 9:16, 4:5, 2.39:1…): a delivery frame around
  *                the film, which is fitted with bars (fill: 'contain', default) or fills it and is cropped (fill: 'cover')
  *       shortEdge the picture's short side in pixels (default: the film's own size)
  *       clip     only this clip of film.html (by id), from its start, at the stage's size × `scale` (default 1)
@@ -22,7 +22,8 @@
  *       maxrate  with a bitrate, its peaks over a second, bitrate to twice it (default: a fifth over); a file size's
  *                bitrate is asked with its peaks at it, so the file never comes out over
  *       preset   a platform's name, for the file name
- *       sidecar  'srt' | 'vtt': the subtitles as a file beside the video too
+ *       sidecar  'srt' | 'vtt' | 'txt': the subtitles as a file beside the video too
+ *       timecodes  prefix each TXT cue with its start time in the export
  *       sidecarTracks  'visible' merges visible caption tracks into the file. Omit for the usual first track.
  *       captions false: the film's caption tracks left out of the picture (drawn as hidden ones are, not at all), for
  *                a player that draws them over it, as the Community's does (its render made in Publish)
@@ -38,7 +39,7 @@
  *       one frame from the middle of each picture clip (or at the seconds `at`, each named by the scene it is in), zipped
  *       when there are several unless `as` explicitly asks for separate files or a zip (even for one frame)
  *   { kind: 'poster', format?, frame?, fill?, shortEdge?, at?: number }   one frame (default: the middle)
- *   { kind: 'subtitles', format?: 'srt' (default) | 'vtt' | 'txt', sidecarTracks?: 'visible' }   the film's subtitle cues as a file (txt: a
+ *   { kind: 'subtitles', format?: 'srt' (default) | 'vtt' | 'txt', sidecarTracks?: 'visible', timecodes?: boolean }   the film's subtitle cues as a file (txt: a
  *       plain transcript); refused when the film has none
  *   { kind: 'slides', format?: 'pptx' (default) | 'pdf', frame?, fill?, shortEdge? (default 1080), at?: number[] }
  *       the stills (each scene's middle, or the seconds `at`) bound as a deck (the scene's name in the speaker notes) or a
@@ -79,11 +80,14 @@
  * order, with the picture, sound and subtitles on the joined clock. Choose either `range` or `ranges`.
  */
 import { execFile, spawn } from 'node:child_process';
+import { parseFfprobeJson } from 'openfilm/kernel/ffprobe-json';
+import { createInterface } from 'node:readline';
 import { pipeline } from 'node:stream/promises';
 import { createInflate } from 'node:zlib';
 import { promisify } from 'node:util';
 import { verifiedWindowsBrowser, waitForHeadlessInstallation } from 'openfilm/browser';
-import { startMediaCopy } from 'openfilm/kernel/seekable';
+import { memoryError } from 'openfilm/kernel/browser-memory';
+import { gradeDevice, startMediaCopy } from 'openfilm/kernel/seekable';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, open as openFile, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, statfs, utimes, writeFile } from 'node:fs/promises';
@@ -98,10 +102,10 @@ import { externalDestination, requireDestination, observeStage, discardStage, qu
 import { isCompanion, nameRetries, publishFile, publishFolder, removePublishedFile, renameSafely } from './export-publish.mjs';
 export { renameSafely } from './export-publish.mjs';
 import { recoverMoviePairs } from './movie-pair.mjs';
-import { alphaCompositeFilter, appleSoftwareHevc10, usesAppleSoftwareHevc10, alternateWindowsEncoder, broken, BT709, H264_709, HEVC_709, mp4ChipDelivery, chipMaster, encoders, FRAMES_709, hardwareEncoder, hardwareOptions, holdsQuality, nvencBusy, onTheChip, prores709, proresOptions, unheld, withNvencSlot } from 'openfilm/kernel/encoders';
-import { audioDirection, checkSound, COMMAND_ROOM, filmSound, filterScriptOption, kill as killProcess, mix, open, rangeArgument } from '../lib/shared.mjs';
+import { alphaCompositeFilter, appleSoftwareHevc10, usesAppleSoftwareHevc10, alternateWindowsEncoder, broken, BT709, H264_709, HEVC_709, mp4ChipDelivery, chipMaster, encoders, FRAMES_709, h264ColorTags, hardwareEncoder, hardwareOptions, holdsQuality, nvencBusy, nvencMain10, onTheChip, prores709, proresOptions, unheld, withNvencSlot } from 'openfilm/kernel/encoders';
+import { audioDirection, checkSound, COMMAND_ROOM, curvedSound, filmSound, filterScriptOption, kill as killProcess, mix, open, rangeArgument } from '../lib/shared.mjs';
 import { browserBacklog, minuteFramePace } from './picture-eta.mjs';
-import { draftProgress } from './draft-progress.mjs';
+import { draftMediaProgress, draftProgress } from './draft-progress.mjs';
 import { AS_DRAWN, decoderMemory, defaultWorkers, drawingMemory, machine, memoryBack, memoryShort, moreWorkers, peakWorkerMemory } from '../lib/render.mjs';
 import { diskFull, failureOf, keepRendering } from '../lib/render-retry.mjs';
 import { watchWindowsMemory } from '../lib/windows-memory.mjs';
@@ -110,9 +114,12 @@ import { exactRate, ffmpegRate } from '../lib/rate.mjs';
 import { isLoudness, LOUDNESS_RANGE, toLoudness } from '../lib/loudness.mjs';
 import { selectionClips } from '../lib/render-ranges.mjs';
 import { filmVideos } from '../lib/film-videos.mjs';
-import { FILM_FILE, clipFade, clipLevels, filmHtml, fittedFade, frameCutRate, kindOf, lutsOf, pictureLutsOf, pictureRect, readFilmFile, steadyOf } from '../lib/film-doc.mjs';
+import { FILM_FILE, audioRepairOf, audioSteps, clipAudio, clipMix, clipFade, clipLevels, filmHtml, fittedFade, frameCutRate, kindOf, lutsOf, mapClipSources, pictureLutsOf, pictureRect, readFilmFile, treatOf } from '../lib/film-doc.mjs';
+import { movedColor } from '../lib/color-motion.mjs';
+import { curveClock } from '../lib/speed-curve.mjs';
 import { layerBlocks, rowBadges, trackKind } from './track-layout.mjs';
 import { recentFilm, revOf } from './film.mjs';
+import { fitFades } from './ops.mjs';
 import { fcpxmlDocument } from './fcpxml.mjs';
 import { blenderNotes, capCutMoveNotes, cutOnlyXmlNotes, timedAudioNotes } from './i18n/export-notes.mjs';
 import { cutOnlyXml } from './xmeml-cut-view.mjs';
@@ -124,12 +131,12 @@ import { OPEN_IN_BLENDER, confirmBlenderMovieClocks, linkedBlenderClock, openInB
 import { MARKERS_FILE, readMarkers } from '../markers.mjs';
 import { markHevcStraightAlpha } from './hevc-alpha.mjs';
 import { containMotion, exportStem, frameSpan, NLE_FPS, nleFps, nleRate, nleShared, ownLook, ownSize, plainFootageCss, planNleTimeline, probeSource, soundStem, xmemlDocument } from './nle.mjs';
-import { draftLibrary, draftsRoot, jianyingClipLook, jianyingDraft, jianyingTimelines } from './jianying.mjs';
+import { draftFile, draftLibrary, draftsRoot, jianyingClipLook, jianyingDraft, jianyingTimelines } from './jianying.mjs';
 import { TIMELINES, TIMELINES_MAX, movedFilmText, nestedTimelines, timelineOfSrc, timelineOuter } from './timelines.mjs';
 import { placeMarkers, sequenceMarkers } from './nle-markers.mjs';
 import { draftAudioSliceArgs } from './draft-audio-slice.mjs';
 import { draftTimedRange, prepareDraftTimedSound, writeDraftTimedFootage } from './draft-timed-footage.mjs';
-import { jianyingCaptionFonts } from './jianying-captions.mjs';
+import { captionsAsDrawn, jianyingCaptionFonts } from './jianying-captions.mjs';
 import { freeName, isTextClipSrc, jianyingText, sampleTextPage } from './draft-texts.mjs';
 import { draftPictureMotion, editorMotion } from './draft-pictures.mjs';
 import { metalLayers } from '../lib/metal-layers.mjs';
@@ -168,13 +175,13 @@ export { diskFull, exportsRoot };
  * @typedef {'standard' | 'high' | 'master'} Quality
  * @typedef {{ frame?: FrameId, fill?: 'contain' | 'cover', burnSubtitles?: boolean }} Framing
  * @typedef {Framing & { kind: 'video', codec?: VideoCodec, shortEdge?: number, scale?: number,
- *   fps?: number, quality?: Quality, bitrate?: number, maxrate?: number, audio?: boolean, clip?: string, preset?: string, sidecar?: 'srt' | 'vtt', sidecarTracks?: 'visible', hardware?: boolean, loudness?: number,
+ *   fps?: number, quality?: Quality, hdr?: 'hlg', bitrate?: number, maxrate?: number, audio?: boolean, clip?: string, preset?: string, sidecar?: 'srt' | 'vtt' | 'txt', timecodes?: boolean, sidecarTracks?: 'visible', hardware?: boolean, loudness?: number,
  *   samples?: number, shutter?: number, cover?: string, captions?: boolean }} VideoAsk
  * @typedef {Framing & { kind: 'gif', width?: number, fps?: number }} GifAsk
  * @typedef {{ kind: 'audio', format?: 'wav' | 'm4a' | 'mp3', mix?: boolean, stems?: boolean, loudness?: number }} AudioAsk
  * @typedef {Framing & { kind: 'stills', as?: 'files' | 'zip', format?: 'png' | 'jpg', shortEdge?: number, at?: number[] }} StillsAsk
  * @typedef {Framing & { kind: 'poster', format?: 'png' | 'jpg', shortEdge?: number, at?: number }} PosterAsk
- * @typedef {{ kind: 'subtitles', format?: 'srt' | 'vtt' | 'txt', sidecarTracks?: 'visible' }} SubtitlesAsk
+ * @typedef {{ kind: 'subtitles', format?: 'srt' | 'vtt' | 'txt', timecodes?: boolean, sidecarTracks?: 'visible' }} SubtitlesAsk
  * @typedef {Framing & { kind: 'slides', format?: 'pptx' | 'pdf', shortEdge?: number, at?: number[] }} SlidesAsk
  * @typedef {{ kind: 'nle', format?: 'xml' | 'fcpxml' | 'otio' | 'jianying' | 'capcut', fps?: number, audio?: 'clips' | 'stems', media?: 'copy' | 'link', footage?: 'source' | 'render', draftCaptions?: 'srt', alpha?: 'auto' | 'png' | 'prores' | 'prores4444', timelines?: string[] }} NleAsk
  *   `timelines`: the ids of several of the project's timelines (the projects they are opened as), all in one editing
@@ -192,12 +199,12 @@ export { diskFull, exportsRoot };
  * @typedef {import('./film-subtitle.mjs').FilmSubtitleStyle} SubtitleStyle
  * @typedef {'preparing' | 'destination' | 'audio' | 'loudness' | 'rendering' | 'encoding' | 'retrying' | 'memory' | 'muxing' | 'cover' | 'subtitles' | 'copying' | 'packaging' | 'saving' | 'checking' | 'finishing'} ExportPhase
  * @typedef {'audio' | 'loudness'} AudioPhase
- * @typedef {{ id: string, project: string, name: string, label: string, kind: ExportSpec['kind'], ask: ExportAsk,
+ * @typedef {{ id: string, project: string, name: string, label: string, kind: ExportSpec['kind'], ask: ExportAsk, timelineCaptured?: boolean,
  *   status: 'waiting' | 'running' | 'done' | 'failed' | 'cancelled', progress: number, phase: ExportPhase | null,
  *   phaseAt: number | null, progressAt?: number, phaseProgress: number | null, packageFile?: string, packageFolder?: string, openingFolder?: string, audioPhase: AudioPhase | null,
  *   framesDone: number, framesTotal: number, rate: number, etaMs: number | null, encoder: string | null, hevcMasterDepth?: number | null,
  *   out?: string, outputs: string[], bytes: number | null, alpha: { any: boolean } | null, error?: string, cancelling?: boolean,
- *   at: number, startedAt: number | null, finishedAt: number | null, draftsRefused?: string, destinationAccess?: 'denied' | 'readOnly' | 'notDirectory', diskFull?: boolean, lowMemory?: boolean, graphicsStuck?: boolean, resumable?: boolean, againAs?: string, missingProjectFiles?: string[], captionSourceFailure?: CaptionSourceError['detail'], timelineFailure?: TimelineFailure, missingAudioTrack?: MissingAudioTrack, unavailableMedia?: UnavailableMedia, pageReadyFailure?: { clip: string, source: string }, rendererClipFailure?: { clip: string, source: string, renderTime?: number }, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, software?: boolean,
+ *   at: number, startedAt: number | null, finishedAt: number | null, inDrafts?: boolean, draftsRefused?: string, destinationAccess?: 'denied' | 'readOnly' | 'notDirectory', diskFull?: boolean, lowMemory?: boolean, graphicsStuck?: boolean, resumable?: boolean, againAs?: string, missingProjectFiles?: string[], captionSourceFailure?: CaptionSourceError['detail'], timelineFailure?: TimelineFailure, missingAudioTrack?: MissingAudioTrack, unavailableMedia?: UnavailableMedia, probeFailure?: { kind: 'spawn' | 'exit' | 'parse', stderr?: string, stdoutTail?: string }, pageReadyFailure?: ClipPageReadyError['detail'], rendererClipFailure?: { clip: string, source: string, renderTime?: number }, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, software?: boolean,
  *   renderWorkers?: number, postWorkers?: number, mediaStats?: Record<string, unknown>[], draftPictures?: Record<string, string> }} ExportJob
  */
 /** @typedef {{ from: number, to: number, route: string, reason: string, state: string, at: number }} ChunkRouteEvent */
@@ -243,6 +250,11 @@ export function exportLog(job, phases, file = join(dirname(problemsFile()), 'exp
       phases: phases.map((p, i) => ({ phase: p.phase, seconds: Math.round(((phases[i + 1]?.at ?? end) - p.at) / 100) / 10 })),
       frames: job.framesTotal, encoder: job.encoder, bytes: job.bytes, ...(job.status === 'done' && job.hevcMasterDepth !== undefined ? { hevcMasterDepth: job.hevcMasterDepth } : {}), ...(job.renderWorkers != null ? { browsers: job.renderWorkers, postWorkers: job.postWorkers } : {}),
       ...(job.software ? { software: true } : {}), ...(job.error ? { error: redact(job.error).slice(0, 500) } : {}),
+      ...(job.probeFailure ? { probeFailure: {
+        kind: job.probeFailure.kind,
+        stderr: redact(job.probeFailure.stderr || ''),
+        stdoutTail: redact(job.probeFailure.stdoutTail || ''),
+      } } : {}),
       ...(job.mediaStats?.length ? { pages: job.mediaStats } : {}),
       ...(interrupted ? { routes: interrupted } : {}),
       ...(drawn?.copies ? { mediaCopies: {
@@ -267,7 +279,7 @@ export function exportLog(job, phases, file = join(dirname(problemsFile()), 'exp
 }
 
 /** @typedef {{ clip: string, source: string, requested: number, available: number }} MissingAudioTrack */
-/** @typedef {{ clip: string, source: string, reason: 'location' | 'missing' | 'unreadable' | 'noAudio' | 'trimPastEnd' }} UnavailableMedia */
+/** @typedef {{ clip: string, source: string, reason: 'location' | 'missing' | 'unreadable' | 'noAudio' | 'trimPastEnd' | 'probeStart' | 'probeParse', probeDetail?: string }} UnavailableMedia */
 
 export class ExportError extends Error {
   /** @param {string} message @param {number} status @param {string} [code] */
@@ -313,7 +325,7 @@ class NleRendererClipError extends ExportError {
 }
 
 class ClipPageReadyError extends ExportError {
-  /** @param {string} message @param {{ clip: string, source: string }} detail */
+  /** @param {string} message @param {{ clip: string, source: string, reason?: FrameError['pageReadyReason'] }} detail */
   constructor(message, detail) {
     super(message);
     this.detail = detail;
@@ -321,17 +333,21 @@ class ClipPageReadyError extends ExportError {
 }
 
 class UnavailableMediaError extends ExportError {
-  /** @param {UnavailableMedia} detail @param {string} [message] */
-  constructor(detail, message) {
+  /** @param {UnavailableMedia} detail @param {string} [message] @param {{ kind: 'spawn' | 'exit' | 'parse', stderr?: string, stdoutTail?: string }} [probeFailure] */
+  constructor(detail, message, probeFailure) {
     const description = {
       location: 'the project cannot access the media at this location. Reconnect the drive or relink the media in the project.',
       missing: 'the file is missing. Restore it or relink the media in the project.',
       unreadable: 'the media could not be read. Check the file, its permissions and its format.',
       noAudio: 'an audio clip requires a source with a readable audio stream.',
       trimPastEnd: 'the trim extends past the end of the source. Adjust the trim or restore the original file.',
+      probeStart: `the media probe program (ffprobe) could not be started${detail.probeDetail ? ` (${detail.probeDetail})` : ''}.`,
+      probeParse: `the media information from ffprobe could not be parsed as JSON (output tail: ${detail.probeDetail || 'empty output'}). Check for security software interference.`,
     };
-    super(message ?? `Cannot export clip "${detail.clip}" (${detail.source}): ${description[detail.reason]}`, 422, 'nle-media-unavailable');
+    super(message ?? `Cannot export clip "${detail.clip}" (${detail.source}): ${description[detail.reason]}`, 422,
+      detail.reason === 'probeStart' ? 'nle-media-probe-spawn' : detail.reason === 'probeParse' ? 'nle-media-probe-parse' : 'nle-media-unavailable');
     this.detail = detail;
+    if (probeFailure) this.probeFailure = probeFailure;
   }
 }
 
@@ -406,6 +422,10 @@ export async function exportCapabilities() {
     hevcEncoderChoice: process.platform === 'darwin' && have.has('hevc_videotoolbox') && have.has('libx265'),
     proresEncoderChoice: process.platform === 'darwin' && Boolean(proresChip) && have.has('prores_ks'),
     hevc: Boolean(hevc),
+    // Only the CUDA compositor can deliver HLG. A failed NVIDIA trial must
+    // not open Intel, AMD and Media Foundation sessions just to say no.
+    hevcHlg: gradeDevice('h264_nvenc') === 'cuda' && have.has('hevc_nvenc')
+      && await nvencMain10(),
     /* Target bitrate needs a working software encoder for fallback. */
     hevcBitrate: have.has('libx265'),
     hevcAlpha: have.has('hevc_videotoolbox'),
@@ -425,19 +445,23 @@ export const draftApps = () => ({ jianying: Boolean(defaultDrafts('jianying')), 
 /* ── delivery frames (the same arithmetic as the editor's lib/film-frame.ts) ── */
 
 const MAX_DIM = 4096;
-
+/** The longest side a box longer than MAX_DIM is delivered at, at its own size (a wall of screens, 10800 × 1080). */
+const MAX_OWN_SIDE = 16384;
 
 /**
  * A box's size with its short side at `shortEdge` (even, no side over 4096), in the box's exact shape: a 16:9 frame
- * at 1080 is 1920 × 1080, whatever its rounded pixels around a 2:1 film.
+ * at 1080 is 1920 × 1080, whatever its rounded pixels around a 2:1 film. A box whose own long side is past 4096 (a
+ * wall of screens at an event, #723) may go up to that side, at most 16384, never larger than it is.
  * @param {{ w: number, h: number, ratio?: number }} box @param {number} shortEdge
  */
 export function dimsForShortEdge(box, shortEdge) {
   const r = box.ratio ?? box.w / Math.max(1, box.h);
   let w, h;
   if (r >= 1) { h = even(shortEdge); w = even(h * r); } else { w = even(shortEdge); h = even(w / r); }
-  if (w > MAX_DIM || h > MAX_DIM) {
-    const k = Math.min(MAX_DIM / w, MAX_DIM / h);
+  const long = Math.min(MAX_OWN_SIDE, Math.max(MAX_DIM, Math.floor(Math.max(box.w, box.h) / 2) * 2));
+  const [mw, mh] = w >= h ? [long, MAX_DIM] : [MAX_DIM, long];
+  if (w > mw || h > mh) {
+    const k = Math.min(mw / w, mh / h);
     w = even(w * k); h = even(h * k);
   }
   return { w, h };
@@ -458,7 +482,9 @@ function gifDims(box, width) {
 export function framing(stage, frame, fill, out, alpha) {
   const box = frameBox(stage, frame, fill);
   const scale = (out.w / box.w) * box.scale;
-  const native = frame === 'native' || Math.abs(stage.w / stage.h - out.w / out.h) < 0.01;
+  // Allow a pixel of rounding to even dimensions. A fixed ratio tolerance stretches
+  // near-matching tall footage (e.g. 1080 × 2304 in a 1080 × 2340 frame).
+  const native = frame === 'native' || Math.abs(stage.w * out.h - stage.h * out.w) <= Math.max(stage.w, stage.h);
   const mix = (/** @type {string} */ vf) => alpha ? alphaCompositeFilter(vf) : vf;
   if (native) return { scale: out.w / stage.w, vf: mix(`scale=${out.w}:${out.h}:flags=lanczos`) };
   const w = Math.round(stage.w * scale), h = Math.round(stage.h * scale);
@@ -639,26 +665,10 @@ function baseName(project, ask) {
  * @param {Cue[]} cues
  */
 function mergedSidecarCues(cues) {
-  const events = cues.flatMap((c, index) => [
-    { at: c.startMs, index, start: true },
-    { at: c.startMs + c.durMs, index, start: false },
-  ]).sort((a, b) => a.at - b.at);
-  /** @type {Set<number>} */
-  const active = new Set();
-  /** @type {Cue[]} */
-  const result = [];
-  let from = 0;
-  for (const { at, index, start } of events) {
-    if (at > from && active.size) {
-      const text = [...active].sort((i, j) => (cues[i].captionTrack?.index ?? 0) - (cues[j].captionTrack?.index ?? 0) || i - j)
-        .map(i => cues[i].text.trim()).join('\n');
-      result.push({ startMs: from, durMs: at - from, text });
-    }
-    if (start) active.add(index);
-    else active.delete(index);
-    from = at;
-  }
-  return result;
+  const ordered = [...cues].sort((a, b) => (a.captionTrack?.index ?? 0) - (b.captionTrack?.index ?? 0));
+  return filmSubtitleSequence(ordered, { allTracks: true }).map(({ startMs, durMs, cues: lines }) => ({
+    startMs, durMs, text: lines.map(c => c.text.trim()).join('\n'),
+  }));
 }
 
 /* ── checking what was asked ────────────────────────────────────────────── */
@@ -670,9 +680,13 @@ const between = (/** @type {unknown} */ v, /** @type {number} */ lo, /** @type {
 function checked(/** @type {ExportAsk} */ ask) {
   const kinds = ['video', 'gif', 'audio', 'stills', 'poster', 'subtitles', 'slides', 'nle', 'project', 'media'];
   if (!ask || typeof ask !== 'object' || !kinds.includes(ask.kind)) throw new ExportError(`export one of: ${kinds.join(', ')}`);
+  if ('timecodes' in ask && ask.timecodes !== undefined) {
+    const txt = ask.kind === 'subtitles' ? ask.format === 'txt' : ask.kind === 'video' && ask.sidecar === 'txt';
+    if (!txt || typeof ask.timecodes !== 'boolean') throw new ExportError('timecodes: use true or false for a TXT transcript');
+  }
   if ('sidecarTracks' in ask && ask.sidecarTracks !== undefined) {
     const timedFile = (ask.kind === 'subtitles' && ask.format !== 'txt') ||
-      (ask.kind === 'video' && ask.sidecar && ask.codec !== 'png' && ask.clip === undefined);
+      (ask.kind === 'video' && (ask.sidecar === 'srt' || ask.sidecar === 'vtt') && ask.codec !== 'png' && ask.clip === undefined);
     if (ask.sidecarTracks !== 'visible' || !timedFile) throw new ExportError('sidecarTracks: visible requires an SRT or VTT file');
   }
   if (ask.range !== undefined && !(Array.isArray(ask.range) && ask.range.length === 2 && isNum(ask.range[0]) && isNum(ask.range[1]) && ask.range[0] >= 0 && ask.range[1] > ask.range[0])) {
@@ -684,7 +698,7 @@ function checked(/** @type {ExportAsk} */ ask) {
   }
   if (ask.label !== undefined && (typeof ask.label !== 'string' || ask.label.length > 120)) throw new ExportError('label: text, at most 120 characters');
   if (ask.name !== undefined && (typeof ask.name !== 'string' || ask.name.length > 120)) throw new ExportError('name: text, at most 120 characters');
-  if ('frame' in ask && ask.frame !== undefined && ask.frame !== 'native' && frameRatio(ask.frame) == null) throw new ExportError('frame: native, or a ratio W:H from 1:4 to 4:1 (16:9, 2.39:1)');
+  if ('frame' in ask && ask.frame !== undefined && ask.frame !== 'native' && frameRatio(ask.frame) == null) throw new ExportError('frame: native, or a ratio W:H from 1:10 to 10:1 (16:9, 2.39:1)');
   if ('fill' in ask && ask.fill !== undefined && ask.fill !== 'contain' && ask.fill !== 'cover') throw new ExportError('fill: contain or cover');
   if ('shortEdge' in ask && !between(ask.shortEdge, 64, MAX_DIM)) throw new ExportError(`shortEdge: 64 to ${MAX_DIM} pixels`);
   if ('burnSubtitles' in ask && ask.burnSubtitles !== undefined && typeof ask.burnSubtitles !== 'boolean') throw new ExportError('burnSubtitles: true or false');
@@ -695,6 +709,10 @@ function checked(/** @type {ExportAsk} */ ask) {
       break;
     case 'video':
       if (ask.codec !== undefined && !CODECS.includes(ask.codec)) throw new ExportError(`codec: ${CODECS.join(', ')}`);
+      if (ask.hdr !== undefined && (ask.hdr !== 'hlg' || ask.codec !== 'hevc' || ask.bitrate != null || ask.quality === 'master'
+        || ask.hardware === false || ask.cover != null || (ask.samples ?? 1) !== 1)) {
+        throw new ExportError('HLG requires hardware HEVC at standard or high quality without a cover or motion blur.');
+      }
       if (!between(ask.fps, 1, 120)) throw new ExportError('fps: 1 to 120');
       if (!between(ask.scale, 0.25, 4)) throw new ExportError('scale: 0.25 to 4');
       if (ask.samples !== undefined && (!Number.isInteger(ask.samples) || !between(ask.samples, 1, 64))) throw new ExportError('samples: 1 to 64 whole samples');
@@ -709,7 +727,7 @@ function checked(/** @type {ExportAsk} */ ask) {
       if (ask.hardware !== undefined && typeof ask.hardware !== 'boolean') throw new ExportError('hardware: true or false');
       if (ask.clip !== undefined && (typeof ask.clip !== 'string' || !ask.clip || ask.clip.length > 200)) throw new ExportError(`clip: a clip id of ${FILM_FILE}`);
       if (ask.preset !== undefined && (typeof ask.preset !== 'string' || ask.preset.length > 60)) throw new ExportError('preset: a name, at most 60 characters');
-      if (ask.sidecar !== undefined && ask.sidecar !== 'srt' && ask.sidecar !== 'vtt') throw new ExportError('sidecar: srt or vtt');
+      if (ask.sidecar !== undefined && !['srt', 'vtt', 'txt'].includes(ask.sidecar)) throw new ExportError('sidecar: srt, vtt or txt');
       if (ask.captions !== undefined && ask.captions !== false && ask.captions !== true) throw new ExportError('captions: true, or false to leave the caption tracks out of the picture');
       if (ask.captions === false && ask.clip !== undefined) throw new ExportError('captions: for the whole film, not a clip');
       if (ask.cover !== undefined && (typeof ask.cover !== 'string' || !/^covers\/[^/]+$/.test(ask.cover))) throw new ExportError('cover: a cover of the film, covers/<name>');
@@ -1030,13 +1048,20 @@ const below = (proc) => { try { if (proc.pid) setPriority(proc.pid, 10); } catch
 
 /**
  * ffmpeg, stopped when `signal` aborts. `input`: what it reads from its standard input.
- * @param {string[]} args @param {AbortSignal} signal @param {Buffer} [input]
+ * @param {string[]} args @param {AbortSignal} signal @param {Buffer} [input] @param {(seconds: number) => void} [onTime]
  */
-function run(args, signal, input) {
+function run(args, signal, input, onTime) {
   if (signal.aborted) return Promise.reject(new Error('cancelled'));
   return new Promise((done, fail) => {
-    const proc = spawn('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...args], { stdio: [input ? 'pipe' : 'ignore', 'ignore', 'pipe'], windowsHide: true });
+    const progress = onTime ? ['-nostats', '-progress', 'pipe:1'] : [];
+    const proc = spawn('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...progress, ...args], { stdio: [input ? 'pipe' : 'ignore', onTime ? 'pipe' : 'ignore', 'pipe'], windowsHide: true });
     below(proc);
+    if (onTime && proc.stdout) {
+      createInterface({ input: proc.stdout, crlfDelay: Infinity }).on('line', (line) => {
+        const match = /^out_time_us=(\d+)$/.exec(line);
+        if (match && !signal.aborted) onTime(Number(match[1]) / 1e6);
+      });
+    }
     let err = '';
     proc.stderr?.on('data', (d) => { err += d; });
     const kill = () => killProcess(proc);
@@ -1102,11 +1127,17 @@ function clipPath(root, src, clip) {
 }
 
 /** Keep observed request failures when a render worker passes its result back to the queue.
- * @param {{ error: string, code?: string, failure: import('../lib/render-retry.mjs').Failure, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, missingFiles?: string[] }} message */
-function renderFailure({ error, code, failure, pageFrameFailure, missingFiles }) {
+ * @param {{ error: string, code?: string, failure: import('../lib/render-retry.mjs').Failure, pageFrameFailure?: import('../lib/host.mjs').PageFrameFailure, missingFiles?: string[], pageReadyClip?: string, pageReadyReason?: FrameError['pageReadyReason'] }} message */
+function renderFailure({ error, code, failure, pageFrameFailure, missingFiles, pageReadyClip, pageReadyReason }) {
   const made = pageFrameFailure ? Object.assign(new PageFrameError(error), { pageFrameFailure })
-    : missingFiles?.length ? Object.assign(new FrameError(error), { missingFiles }) : new Error(error);
+    : pageReadyClip !== undefined || missingFiles?.length
+      ? Object.assign(new FrameError(error), { missingFiles: missingFiles ?? [], pageReadyClip, pageReadyReason }) : new Error(error);
   return Object.assign(made, { failure }, code === undefined ? {} : { code });
+}
+
+/** @param {FilmClip} clip @param {FrameError} error */
+function pageReadyDetail(clip, error) {
+  return { clip: clip.id, source: clip.src, ...(error.pageReadyReason ? { reason: error.pageReadyReason } : {}) };
 }
 
 /** A real missing request for a single timeline source that the person linked from outside this project.
@@ -1145,7 +1176,9 @@ async function filmElsewhere(root, dir, value, timeline = '', privateRate) {
   const head = urls(timeline.replace(/(<link\b[^>]*\bhref\s*=\s*)(["'])([^"']*)\2/gi, (_, a, q, /** @type {string} */ path) => `${a}${q}${back(path)}${q}`));
   const moved = { ...value, tracks: value.tracks.map((t) => ({ ...t,
     ...(t.captions ? { captions: { ...t.captions, src: back(t.captions.src) } } : {}),
-    clips: t.clips.map((c) => ({ ...c, src: back(c.src), ...(typeof c.style === 'string' ? { style: urls(c.style) } : {}) })) })) };
+    clips: t.clips.map((c) => ({ ...mapClipSources(c, back), ...(typeof c.style === 'string' ? { style: urls(c.style) } : {}) })) })) };
+  /* a clip drawn over whole frames can be a little shorter than in the project: its fades with it, or the film is not read */
+  fitFades(moved);
   // Keep the editor's element for the first HTML response, before CSS runs. Only the
   // internal timing readers (including the timeline's unhosted fetch) need the extra precision.
   const clipView = privateRate ? filmHtml(moved, head) : undefined;
@@ -1155,6 +1188,28 @@ async function filmElsewhere(root, dir, value, timeline = '', privateRate) {
   }
   await writeFile(join(dir, FILM_FILE), filmHtml(moved, head));
   return clipView;
+}
+
+/**
+ * A film's captions as it draws them, for a draft whose editor draws their words itself: the caption tracks shown, in a
+ * film of their own that the browser lays out (timeline.mjs captionLayouts), so that a line is broken, placed and sized
+ * in the draft as it is in the film. As they are when no track's style was read.
+ * @template {{ text: string, captionTrack?: { index: number }, draftLook?: import('./jianying-captions.mjs').CaptionLook }} T
+ * @param {readonly T[]} cues @param {{ stage: { w: number, h: number }, tracks: readonly any[] }} doc
+ * @param {{ root: string, scratch: string, markup: string, browser: import('playwright-core').Browser, signal: AbortSignal }} at
+ */
+async function drawnCaptions(cues, doc, { root, scratch, markup, browser, signal }) {
+  const tracks = doc.tracks.flatMap((t, index) => (t.captions && !t.hidden ? [{ index, captions: t.captions }] : []));
+  if (!tracks.length || !cues.some((c) => c.draftLook)) return [...cues];
+  const dir = join(scratch, 'captions');
+  await mkdir(dir, { recursive: true });
+  await filmElsewhere(root, dir, { stage: doc.stage, tracks: tracks.map(({ captions }) => ({ clips: [], captions })) }, markup);
+  signal.throwIfAborted();
+  const film = await open(dir, { root, browser, signal });
+  try {
+    const layouts = await film.film.page.evaluate(() => /** @type {any} */ (window).__filmEditor.stage.captionLayouts());
+    return captionsAsDrawn(cues, tracks.map((t) => t.index), layouts);
+  } finally { await film.close(); }
 }
 
 /**
@@ -1184,7 +1239,7 @@ const MOVES_IT = /^(?:animation|transition|translate|rotate|scale|opacity|object
  * @param {import('../lib/film-doc.mjs').FilmClip} row
  */
 function layerDrawnBy(row) {
-  return JSON.stringify([row.class ?? '', lutsOf(row), steadyOf(row), ownLook(row.style ?? '').filter(([key]) => !MOVES_IT.test(key)).map((d) => d.join(':')).sort()]);
+  return JSON.stringify([row.class ?? '', lutsOf(row), treatOf(row), ownLook(row.style ?? '').filter(([key]) => !MOVES_IT.test(key)).map((d) => d.join(':')).sort()]);
 }
 
 /**
@@ -1408,38 +1463,64 @@ function tempo(speed) {
 }
 
 /**
- * A source an editor can't read, made into one it can: video → ProRes 422 HQ, or with its alpha the export's alpha
- * codec (PNG, ProRes 4444 or HEVC with alpha); sound → 48 kHz WAV (`segment`: only those source seconds, at that
- * speed, exactly `seconds` long). `video`: the picture's size and rate, which HEVC's bitrate follows.
+ * A source an editor can't read, made into one it can: H.264 for ordinary VP9 in drafts, otherwise ProRes 422 HQ
+ * or the export's alpha codec. Sound alone becomes 48 kHz WAV (`segment`: only those source seconds, at that
+ * speed, exactly `seconds` long).
  * `premultiplied`: a PNG's color multiplied by its alpha, as a 剪映 or CapCut draft's (draft-media.mjs finishDraftPicture).
  * @param {Extract<import('./nle.mjs').NleMediaJob, { kind: 'transcode' }>} make @param {string} out @param {AbortSignal} signal
- * @param {{ w: number, h: number, fps?: number }} [video] @param {boolean} [premultiplied]
+ * @param {{ video?: { w: number, h: number, fps?: number }, premultiplied: boolean, onTime?: (seconds: number) => void, onEncoder: (encoder: string) => void }} options
  */
-async function transcode(make, out, signal, video, premultiplied = false) {
+async function transcode(make, out, signal, { video, premultiplied, onTime, onEncoder }) {
   if (make.to === 'wav') {
     const seg = make.segment;
+    if (seg?.curve) {
+      const bent = `${out}.curve.wav`;
+      try {
+        await curvedSound({ ...seg, file: make.from, curve: seg.curve }, bent, signal);
+        await run(['-i', bent, '-af', `apad=whole_dur=${seg.seconds},atrim=0:${seg.seconds}`, '-c:a', 'pcm_s16le', '-ar', '48000', out], signal, undefined, onTime);
+      } finally { await rm(bent, { force: true }); }
+      return;
+    }
     /* the part is cut from the source before its speed changes, as the film's mix cuts it (after the -i, -ss and -t
        would count the seconds coming out, slowed or sped); then padded with silence or trimmed to its clip's length,
        so the file ends where its clip does */
     await run([...(seg ? ['-ss', String(seg.from), '-t', String(seg.to - seg.from)] : []), '-vn', '-i', make.from, '-map', '0:a:0',
       ...(seg ? ['-af', `${audioDirection(seg)},${tempo(seg.speed)},apad=whole_dur=${seg.seconds},atrim=0:${seg.seconds}`] : []),
-      '-c:a', 'pcm_s16le', '-ar', '48000', out], signal);
+      '-c:a', 'pcm_s16le', '-ar', '48000', out], signal, undefined, onTime);
     return;
+  }
+  const have = await encoders();
+  if (make.to === 'h264') {
+    // Keep the recording's size, every frame and every sound track, including unused handles.
+    // The source rate sets the keyframe spacing and bitrate only. A draft may run at a different rate.
+    const size = video ?? { w: 1920, h: 1080 };
+    const fps = video?.fps ?? 30, gop = Math.max(1, Math.round(fps * 2));
+    const bits = Math.min(120e6, Math.max(2e6, size.w * size.h * fps * BPP.high * 1.5));
+    const chip = await hardwareEncoder('h264', have, process.platform, size);
+    return onTheChip(chip, async (encoder, decoding) => {
+      const codec = encoder
+        ? ['-pix_fmt', 'nv12', ...hardwareOptions(encoder, bits, { gop, quality: await holdsQuality(encoder, size) ? 'high' : undefined })]
+        : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(H264_CRF.high), '-g', String(gop), '-pix_fmt', 'yuv420p'];
+      onEncoder(encoder ?? 'libx264');
+      const args = [...decoding, '-i', make.from, '-map', '0:V:0', '-map', '0:a?', '-fps_mode', 'passthrough',
+        ...codec, ...h264ColorTags(make.color), ...SOUND_CODECS.m4a, '-ar', '48000', out];
+      await withNvencSlot(encoder, () => run(args, signal, undefined, onTime), signal);
+    }, signal);
   }
   const alpha = make.to !== 'prores422hq';
   const prores = make.to === 'prores422hq' || make.to === 'prores4444';
-  const have = await encoders();
   /* decoded on the graphics chip and, ProRes, written by the Mac's ProRes engine when it can, else by ffmpeg's own encoder */
   const chip = prores ? await hardwareEncoder('prores', have) : null;
   await onTheChip(chip, async (encoder, decoding) => {
     const own = prores ? null : encoding('png', 'master', video ?? { w: 1920, h: 1080 }, video?.fps ?? 30, have).format;
     const { video: codec, pix } = own ? { video: own.video, pix: /** @type {{ pix: string }} */ (/** @type {unknown} */ (own)).pix } : proresOptions(encoder ?? 'prores_ks', alpha);
+    onEncoder(own ? 'png' : encoder ?? 'prores_ks');
     const tail = ['-map', '0:v:0', '-map', '0:a?', '-vf', own && premultiplied ? `${pix},${await premultiplyFilter()}` : pix, ...codec, '-c:a', 'pcm_s16le', '-ar', '48000', out];
     /* VP9's alpha is a side channel ffmpeg's own decoder drops: libvpx reads it */
     if (alpha) {
-      try { await run(['-c:v', 'libvpx-vp9', '-i', make.from, ...tail], signal); return; } catch (e) { if (signal.aborted) throw e; }
+      try { await run(['-c:v', 'libvpx-vp9', '-i', make.from, ...tail], signal, undefined, onTime); return; } catch (e) { if (signal.aborted) throw e; }
     }
-    await run([...decoding, '-i', make.from, ...tail], signal);
+    await run([...decoding, '-i', make.from, ...tail], signal, undefined, onTime);
   }, signal);
 }
 
@@ -1590,7 +1671,7 @@ export async function hevcMasterDepth(file, signal) {
   try {
     const { stdout } = await execFileP('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
       'stream=codec_name,pix_fmt', '-of', 'json', file], { signal, timeout: 5000, killSignal: 'SIGKILL', windowsHide: true });
-    const stream = JSON.parse(stdout).streams?.[0];
+    const stream = parseFfprobeJson(stdout).streams?.[0];
     if (stream?.codec_name !== 'hevc') return null;
     const format = /^yuvj?(?:420|422|444)p(?:(9|10|12|14|16)(?:le|be))?$/.exec(stream.pix_fmt);
     return format ? Number(format[1] ?? 8) : null;
@@ -1623,7 +1704,7 @@ async function stemSources(clips, signal) {
   try {
     for (const group of groups.values()) {
       signal.throwIfAborted();
-      if (group.length < 2 || group.length > 512 || group.some(c => c.chain?.length)) continue;
+      if (group.length < 2 || group.length > 512 || group.some(c => c.chain?.length || c.bent)) continue;
       const windows = group.map(c => ({ from: c.from, to: c.to ?? Infinity }));
       const first = group[0], track = (first.stream ?? 1) - 1;
       const earliest = Math.min(...windows.map(c => c.from)), last = Math.max(...windows.map(c => c.to));
@@ -1646,7 +1727,7 @@ async function stemSources(clips, signal) {
         const info = await execFileP('ffprobe', ['-v', 'error', '-select_streams', `a:${track}`, ...extra, '-show_entries',
           'stream=codec_name,sample_fmt,sample_rate,channels,time_base,start_time,duration_ts:format=start_time' + (dense ? ':frame=pts' : ''), '-of', 'json', first.file],
           { windowsHide: true, signal, timeout: 15_000 });
-        const facts = JSON.parse(info.stdout), a = facts.streams?.[0];
+        const facts = parseFfprobeJson(info.stdout), a = facts.streams?.[0];
         if (a?.codec_name !== 'aac' || a.sample_fmt !== 'fltp' || ![1, 2].includes(a.channels)
           || Number(a.sample_rate) !== 48000 || Number(a.start_time) !== 0 || Number(facts.format?.start_time) !== 0) continue;
         if (dense) {
@@ -1695,6 +1776,27 @@ async function soundOfFile(path, stream, dir, signal) {
   if (existsSync(out)) return out;
   await mkdir(dir, { recursive: true });
   await run(['-i', path, '-map', `0:a:${stream - 1}`, '-vn', '-sn', '-dn', ...(aac ? ['-c:a', 'copy'] : ['-c:a', 'pcm_s16le', '-ar', '48000']), out], signal);
+  return out;
+}
+
+/**
+ * A clip's sound as the film plays it, for an editor that has nothing of its own for what changes it (what it goes
+ * through, `chain`; its pitch gone with its speed): the part the clip plays, at its speed, in a WAV as long as the clip.
+ * Its volume and its fades are not in it: they are the editor's own there.
+ * @param {{ file: string, stream?: number, from: number, to: number, speed: number, curve?: [number, number][], reverse?: boolean, preservesPitch?: false, chain?: import('../lib/film-doc.mjs').AudioStep[], joined?: readonly [number, number] }} sound
+ * @param {string} dir @param {AbortSignal} signal
+ */
+async function changedSound(sound, dir, signal) {
+  const out = join(dir, `${createHash('sha1').update(JSON.stringify(sound)).digest('hex').slice(0, 16)}.wav`);
+  if (existsSync(out)) return out;
+  await mkdir(dir, { recursive: true });
+  const part = `${out}.part.wav`;
+  try {
+    const { curve, ...plain } = sound, length = (sound.to - sound.from) / sound.speed;
+    const bent = curve ? { from: sound.from, to: sound.to, speed: sound.speed, curve, ...(sound.reverse ? { reverse: true } : {}), ...(sound.preservesPitch === false ? { preservesPitch: /** @type {const} */ (false) } : {}) } : null;
+    await mix([{ ...plain, at: 0, volume: 1, ...(bent ? { bent, from: 0, to: length, speed: 1, reverse: undefined, preservesPitch: undefined } : {}) }], length, part, SOUND_CODECS.wav, { limit: true, signal });
+    await rename(part, out);
+  } finally { await rm(part, { force: true }); }
   return out;
 }
 
@@ -1814,6 +1916,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
   // by its request and never appears in the delivery tray, completion notifications or export log.
   /** @type {WeakMap<ExportJob, (job: ExportJob) => void>} */
   const previews = new WeakMap();
+  /** @type {WeakMap<ExportJob, () => void>} Only the current render attempt can receive a seek hint. */
+  const seekHints = new WeakMap();
   const repeatSession = randomUUID();
   let received = 0;
   /** @type {Map<number, { project: string, abort: AbortController }>} requests still reading before their batch can be admitted */
@@ -2083,13 +2187,13 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
    * `attempt` over as many tries as that takes (keepRendering): each failure it goes on after noted for the exports log,
    * and said on the export while memory is waited for.
    * @template T @param {ExportJob} job @param {AbortSignal} signal @param {Parameters<typeof keepRendering<T>>[0]} attempt
-   * @param {{ short?: () => boolean, destination?: import('./export-volume.mjs').Destination | null }} [o] `destination`:
+   * @param {{ short?: () => boolean, plenty?: () => boolean, destination?: import('./export-volume.mjs').Destination | null }} [o] `destination`:
    *   the drive it writes to, which has to be there at each try
    */
-  const lasting = (job, signal, attempt, { short, destination = null } = {}) => keepRendering((...start) => {
+  const lasting = (job, signal, attempt, { short, plenty, destination = null } = {}) => keepRendering((...start) => {
     if (job.phase === 'memory') phase(job, 'retrying');
     return attempt(...start);
-  }, { signal, short, room: memoryBack, onRetry: async ({ error, ...why }) => {
+  }, { signal, short, plenty, room: memoryBack, onRetry: async ({ error, ...why }) => {
     await requireDestination(destination);
     const drawing = drawnOf.get(job) ?? {};
     drawnOf.set(job, drawing);
@@ -2112,22 +2216,24 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     const resumes = opts.resumeAs && !previews.has(job);
     let folder = '';
     let short = () => false;
+    let plenty = () => false;
     delete job.resumable;
     try {
       return await lasting(job, signal, async (start, onKept, onBrowsers) => {
         const routes = routeOptions(job);
         const memory = process.platform === 'win32' ? watchWindowsMemory() : null;
-        if (memory) short = memory.short;
+        if (memory) ({ short, plenty } = memory);
         let browsers = 0;
         try {
           const result = await render([target, ...range], { ...opts, ...routes, ...(reuse ? { repeatScope: repeatSession + '/' + job.project } : {}),
             /* a look at a range, on the way to exporting it: one browser, beside the editor */
             ...(previews.has(job) ? { workers: 1 } : {}), ...(job.ask.ranges ? { ranges: job.ask.ranges } : {}), ...start, out, signal,
             onProgress: frames(job, share, job.framesDone),
+            onSeekHint: (/** @type {(() => void) | null} */ send) => send ? seekHints.set(job, send) : seekHints.delete(job),
             /* the work before the first frame (opening the film, looking at how to make it): the start of the bar */
             onPrepare: (/** @type {number} */ k) => { if (!job.framesDone) update(job, { phase: 'preparing', phaseProgress: k, progress: Math.max(job.progress, Math.floor(PREPARED * k * 1000) / 1000) }); },
             onWorkerLimit: (/** @type {number} */ n) => { browsers = Math.max(browsers, n); onBrowsers(n); routes.onWorkerLimit?.(n); },
-            onKept: (/** @type {number} */ kept, /** @type {string} */ where) => { folder = where; onKept(kept); },
+            onKept: (/** @type {number} */ kept, /** @type {string} */ where) => { folder = where; onKept(kept, where); },
             onEncoder: (/** @type {string} */ encoder) => update(job, { encoder, rate: 0, etaMs: null }),
             onPhase: (/** @type {ExportPhase} */ step) => phase(job, step),
             onAudioPhase: (/** @type {AudioPhase | null} */ audioPhase) => update(job, { audioPhase }),
@@ -2139,7 +2245,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           memory?.stop();
           if (memory) recordMemory(job, memory.stats, browsers);
         }
-      }, { short: () => short(), destination });
+      }, { short: () => short(), plenty: () => plenty(), destination });
     } catch (e) {
       if (resumes && /** @type {{ kept?: number }} */ (e)?.kept) job.resumable = true;
       throw e;
@@ -2279,12 +2385,13 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         : encoding(codec, quality, size, fps ?? 30, have, null, false);
       /** @param {string | null} chip */
       const how = (chip) => {
+        if (ask.hdr && chip !== 'hevc_nvenc') throw new ExportError('HEVC Main 10 HLG requires NVIDIA hardware encoding.');
         if (masterHevc && !held) chip = null;
         if (masterHevc && ask.hardware === false && !appleCpu && !have.has('libx265')) {
           throw new ExportError('This computer has no usable software HEVC master encoder.');
         }
         const { encoder, format } = ask.bitrate ? targetEncoding(codec, ask.bitrate, ask.maxrate, have, chip, fps ?? 30)
-          : masterHevc && !chip ? softwareMaster() : encoding(codec, quality, size, fps ?? 30, have, chip, held);
+          : masterHevc && !chip ? softwareMaster() : encoding(codec, quality, size, fps ?? 30, have, chip, ask.hdr ? true : held);
         const pixOf = (/** @type {Record<string, unknown> & { pix?: string }} */ f) => `${squareFrame},${f.pix ?? (codec === 'h264' || codec === 'hevc' ? YUV_709('yuv420p') : codec === 'vp9' ? YUV_709('yuva420p') : 'format=yuva444p10le')}`;
         /* master on the chip: x264's or x265's master beside it, for a film whose picture the chip would not keep (a
            grain or a dither changing by a level from frame to frame, which the chip's encoder holds still: render's
@@ -2297,6 +2404,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         /* master: frames taken as PNG and footage read from copies near the file (`fine`), so nothing on the way bands */
         return { encoder, opts: { fps, verifyDolbyPicture, hardwareStallFallback, samples: ask.samples, shutter: ask.shutter, scale: place.scale, alpha, silent: ask.audio === false || codec === 'png', ...(ask.loudness != null ? { loudness: ask.loudness } : {}), format: { ...format, pix: pixOf(format) },
           skipMissingAudio: true,
+          ...(ask.hdr ? { hdr: ask.hdr, hardwareStallFallback: false } : {}),
           ...(desktopHighAac(ask, previews.has(job)) ? { desktopHighAac: true } : {}),
           ...(cpu ? { keepsChange: { ...cpu.format, pix: pixOf(cpu.format) } } : {}),
           ...(quality === 'master' ? { fine: true } : {}), ...(ask.bitrate ? { partSeconds: PART_SECONDS } : {}),
@@ -2312,7 +2420,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         if (destination) monitor = await observeStage(part, destination, (proof) => { observed.proof = proof; });
         /** @type {[number, number][] | null} The ranges actually drawn, at the output's rate and within the film. */
         let selectedRanges = null;
-        const renderPart = () => renderTo(job, target, part, { ...opts, existingOutputDir: !!destination, ...(target === root ? { resumeAs: out } : {}) }, signal,
+        const renderPart = () => renderTo(job, target, part, { ...opts, stagedOutput: true, existingOutputDir: !!destination, ...(target === root ? { resumeAs: out } : {}) }, signal,
           { destination, prepared });
         update(job, { out: part, outputs: [part] });
         try {
@@ -2335,6 +2443,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             selectedRanges = rendered.ranges ?? null;
           }
         } catch (e) {
+          if (ask.hdr) throw e;
           /* the graphics chip's encoder gave up partway (a driver, a size it does not take, sessions or memory it ran out
              of): the rest of this launch encodes without it, starting with this export again. One held to a quality is
              first given its bitrate, as it was before it could be held */
@@ -2412,7 +2521,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           const cues = sidecarCues ?? (await subtitlesOf(root, false, timeline)).cues;
           const selected = selectedRanges?.map(([from, to]) => /** @type {[number, number]} */ ([from * 1000, to * 1000]));
           const visible = selected ? filmSubtitleCuesInRanges(cues, selected) : ask.range ? filmSubtitleCuesInRange(cues, ask.range[0] * 1000, ask.range[1] * 1000) : cues;
-          const text = ask.sidecar === 'vtt' ? filmSubtitleVtt(visible) : filmSubtitleSrt(visible);
+          const text = ask.sidecar === 'vtt' ? filmSubtitleVtt(visible) : ask.sidecar === 'txt' ? filmSubtitleTranscript(visible, ask.timecodes) : filmSubtitleSrt(visible);
           if (text) {
             const file = `${part.slice(0, -CODEC_EXT[codec].length)}.${ask.sidecar}`;
             parts.push(file);
@@ -2513,7 +2622,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       if (ask.mix !== false) plan.push({ suffix: ' - mix', clips, mix: true });
       if (ask.stems) {
         for (const role of STEMS) {
-          const part = clips.filter((c) => soundStem(relative(root, c.file).split(sep).join('/')) === role);
+          const part = clips.filter((c) => (c.role ?? soundStem(relative(root, c.file).split(sep).join('/'))) === role);
           if (part.length) plan.push({ suffix: ` - ${role}`, clips: part });
         }
       }
@@ -2696,7 +2805,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     const all = merge ? mergedSidecarCues(raw) : raw;
     const cues = ask.ranges ? filmSubtitleCuesInRanges(all, ask.ranges.map(([from, to]) => [from * 1000, to * 1000])) : ask.range ? filmSubtitleCuesInRange(all, ask.range[0] * 1000, ask.range[1] * 1000) : all;
     const format = ask.format ?? 'srt';
-    const text = format === 'vtt' ? filmSubtitleVtt(cues) : format === 'txt' ? filmSubtitleTranscript(cues) : filmSubtitleSrt(cues);
+    const text = format === 'vtt' ? filmSubtitleVtt(cues) : format === 'txt' ? filmSubtitleTranscript(cues, ask.timecodes) : filmSubtitleSrt(cues);
     if (!text) throw new ExportError('this film has no subtitles');
     update(job, { encoder: format });
     const name = baseName(job.name, ask);
@@ -2727,7 +2836,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
        write (security software, or the app's own permissions on it) leaves the draft in the exports folder, said so */
     const draftsDir = app ? drafts(app) : null;
     const dir = draftsDir && await writableFolder(draftsDir) ? draftsDir : out;
-    if (draftsDir && dir !== draftsDir) update(job, { draftsRefused: draftsDir });
+    if (app) update(job, dir === draftsDir ? { inDrafts: true } : draftsDir ? { draftsRefused: draftsDir } : { inDrafts: false });
     if (app && process.platform === 'darwin' && dir === out) await prepareDestination(job, out, signal);
     else if (dir !== out) await sweep(dir, LEFT.output);
     const destination = await externalDestination(dir);
@@ -2777,10 +2886,19 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     const probeSignal = process.platform === 'darwin' ? signal : undefined;
     const checkedStills = new Set();
     /** @param {string} path @returns {Promise<import('./nle.mjs').SourceFacts>} */
+    const readFacts = async (path) => {
+      if (!existsSync(path)) return {};
+      const source = await probeSource(path, app === 'jianying', probeSignal);
+      // Some custom FFmpeg builds can write MOV but lack an MP4 encoder. Check only eligible recordings.
+      if (app && source.draftH264 && ((source.hasAudio && !have.has('aac')) ||
+        (!have.has('libx264') && !await hardwareEncoder('h264', have)))) delete source.draftH264;
+      return source;
+    };
+    /** @param {string} path @returns {Promise<import('./nle.mjs').SourceFacts>} */
     const factsOf = (path) => {
       const known = facts.get(path);
       if (known) return known;
-      const pending = existsSync(path) ? probeSource(path, app === 'jianying', probeSignal) : Promise.resolve({});
+      const pending = readFacts(path);
       facts.set(path, pending);
       return pending;
     };
@@ -2791,11 +2909,16 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     let stage = null;
     /** A probe could not identify this source. Preserve its project path and the authored clip through the tray.
      * @param {string} path @param {string} clip @param {string} source
+     * @param {import('./nle.mjs').SourceFacts | null} [probed]
      */
-    const unreadableSource = (path, clip, source) => {
+    const unreadableSource = (path, clip, source, probed) => {
       let missing = false;
       try { missing = !statSync(path, { throwIfNoEntry: false }); } catch { /* a denied file is unreadable */ }
-      return new UnavailableMediaError({ clip, source, reason: missing ? 'missing' : 'unreadable' });
+      const probe = missing ? undefined : probed?.probeError;
+      if (probe?.kind === 'parse' || probe?.kind === 'spawn') {
+        return new UnavailableMediaError({ clip, source, reason: probe.kind === 'parse' ? 'probeParse' : 'probeStart', probeDetail: probe.detail || '' }, undefined, probe);
+      }
+      return new UnavailableMediaError({ clip, source, reason: missing ? 'missing' : 'unreadable' }, undefined, probe);
     };
     /** @type {string[]} each timeline's scratch folder */
     const scratches = [];
@@ -2809,8 +2932,44 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     // Launch only after validating the sources. Each timeline gets its own page and server.
     /** @type {ReturnType<typeof launch> | undefined} */
     let probeBrowser;
-    const browserFor = () => (probeBrowser ??= launch());
+    /** The browser the timelines are read in, another once it has ended. @returns {ReturnType<typeof launch>} */
+    const browserFor = async () => {
+      const was = probeBrowser;
+      if (was && !(await was.catch(() => null))?.isConnected() && probeBrowser === was) probeBrowser = undefined;
+      signal.throwIfAborted();
+      return probeBrowser ??= launch();
+    };
     const closeProbes = () => probeBrowser?.then((browser) => browser.close()).catch(() => {});
+    /* Timelines are read side by side in one browser. Once it has ended (it crashed, or took more memory than the
+       computer can spare: browser-memory.mjs), what was reading in it reads again one at a time, in a new one. */
+    const alone = workGate(1);
+    let endedOnce = false;
+    /**
+     * `read` in that browser, over as many tries as the drawing gets (lasting): a browser that ends does not end the export.
+     * @template T @param {(browser: import('playwright-core').Browser, tries: number) => Promise<T>} read
+     * @returns {Promise<T>}
+     */
+    const inProbe = (read) => {
+      let tries = 0;
+      return lasting(job, signal, async () => {
+        tries++;
+        const release = endedOnce ? await alone(signal) : null;
+        try {
+          const browser = await browserFor();
+          signal.throwIfAborted();
+          phase(job, 'preparing');
+          try { return await read(browser, tries); }
+          catch (error) {
+            if (signal.aborted) throw error;
+            /* why it ended, not what was being asked of it then ("page.evaluate: Target page … has been closed") */
+            const gone = !browser.isConnected() || /(?:has been|target) closed/i.test(error instanceof Error ? error.message : '');
+            const why = memoryError(browser) ?? (gone ? new Error('the browser drawing the page closed', { cause: error }) : error);
+            if (failureOf(why) === 'passing') endedOnce = true;
+            throw why;
+          }
+        } finally { release?.(); }
+      });
+    };
     /**
      * A timeline read as the browser plays it (its clips' times, looks and sounds), from its own project's folder.
      * @param {NleTimelineAsk} film @param {(fraction: number) => void} preparing
@@ -2838,7 +2997,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         probeSignal?.throwIfAborted();
         for (const [index, { row, path }] of batch.entries()) {
           const source = sources[index];
-          if (source.hasAudio === undefined) throw unreadableSource(path, row.id, row.src);
+          if (source.hasAudio === undefined) throw unreadableSource(path, row.id, row.src, source);
           if (kindOf(row) === 'sound' && !source.hasAudio) throw new UnavailableMediaError({ clip: row.id, source: row.src, reason: 'noAudio' });
           /* another of its file's sounds than the first (film.html's #track=): one the file holds */
           const stream = /** @type {{ stream?: number }} */ (row).stream ?? 1;
@@ -2847,68 +3006,24 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         }
       }
       preparing(0.25);
-      const { cues, style: shown } = await subtitlesOf(root, true, timeline).catch((error) => {
+      const { cues: written, style: shown } = await subtitlesOf(root, true, timeline).catch((error) => {
         if (fcp || app || error instanceof CaptionSourceError) throw error;
         return { cues: [], style: null };
       });
       const markers = otio || xmeml ? await readMarkers(root) : [];
-      const fonts = app && !localCaptions ? await jianyingCaptionFonts(cues) : new Map();
       const scratch = join(root, '.openfilm', 'cache', 'export', `nle-${process.pid}-${randomBytes(4).toString('hex')}`);
       scratches.push(scratch);
       await mkdir(scratch, { recursive: true });
       await filmElsewhere(root, scratch, { stage: doc.stage, tracks: doc.tracks.map((t) => ({ clips: t.clips })) }, markup);
+      const cues = app && !localCaptions ? await inProbe((browser) => drawnCaptions(written, doc, { root, scratch, markup, browser, signal })) : written;
+      const fonts = app && !localCaptions ? await jianyingCaptionFonts(cues) : new Map();
       /** @type {Map<string, { look: import('./draft-texts.mjs').TextLook | { reason: string }, seconds: number[] }>} */
       const textLooks = new Map();
       /** @type {Map<string, import('./nle.mjs').DraftMotion | { reason: string }>} footage and stills as the draft's editor moves them */
       const pictureMotions = new Map();
-      /* footage the browser does not decode (ProRes; HEVC without a chip for it) is looked at through the copy a video
-         export plays (`playable`): its picture is sought frame by frame below. Read as it was, the draft failed where the
-         video export of the same film worked (a person on Windows, 2026-12-09: "this browser can't play its video") */
-      // FilmPage bounds navigation and stalled loading at 60 s. A long playable copy can legitimately take longer.
-      signal.throwIfAborted();
-      const browser = await browserFor();
-      signal.throwIfAborted();
-      const opening = open(scratch, { root, browser, playable: true, signal }).catch(async (error) => {
-        if (!(error instanceof FrameError)) throw error;
-        if (error.trimPastEndClip !== undefined) {
-          // Use the original source name. The playback probe opened the clip from a temporary film.
-          const failed = doc.tracks.flatMap((t) => t.clips).find((row) => row.id === error.trimPastEndClip);
-          if (failed && (kindOf(failed) === 'video' || kindOf(failed) === 'sound')) {
-            throw new UnavailableMediaError({ clip: failed.id, source: failed.src, reason: 'trimPastEnd' });
-          }
-        }
-        if (error.pageReadyClip !== undefined) {
-          const failed = doc.tracks.flatMap((t) => t.clips).find((row) => row.id === error.pageReadyClip);
-          if (failed && kindOf(failed) === 'page') throw new ClipPageReadyError(error.message, { clip: failed.id, source: failed.src });
-          // Resolve the original project name by clip id. The temporary film uses a different relative path.
-          if (failed && kindOf(failed) === 'still' && macHeic(failed.src)) {
-            const source = clipFile(failed.src);
-            if (source) throw new UnavailableMediaError({ clip: failed.id, source, reason: 'unreadable' }, 'Cannot export clip: the HEIC picture could not be decoded.');
-          }
-        }
-        if (!error.missingFiles.length) throw error;
-        // Only attribute a missing dependency to a clip when the failed request is for the clip itself.
-        const missing = new Set(error.missingFiles);
-        const folder = relative(outerProject(root), root).split(sep).join('/');
-        for (const track of doc.tracks) for (const row of track.clips) {
-          const kind = kindOf(row);
-          if (kind !== 'page' && kind !== 'still') continue;
-          const source = clipFile(folder ? srcOutOf(row.src, folder) : row.src);
-          if (!source || !missing.has(source)) continue;
-          const path = clipPath(root, row.src, row.id);
-          try { await stat(path); }
-          catch (err) {
-            const code = /** @type {NodeJS.ErrnoException} */ (err).code;
-            if (code === 'ENOENT' || code === 'ENOTDIR') throw new UnavailableMediaError({ clip: row.id, source: row.src, reason: 'missing' });
-            if (code === 'EACCES' || code === 'EPERM') throw new UnavailableMediaError({ clip: row.id, source: row.src, reason: 'unreadable' });
-          }
-        }
-        throw error;
-      });
-      const probe = await openWithStills(opening, stills, factsOf, signal);
       /** @type {{ id: string, at: number, end: number, from: number, to: number, speed: number, native: number | null, w: number | null, h: number | null,
        * brokenImage: boolean, hasEffect: boolean, draftStyle: import('./jianying.mjs').DraftStyle | null, plainSurface: boolean, fit: string | null, position: string | null, animationTiming?: { durations: number[], delays: number[] } }[]} */
-      let loaded;
+      let loaded = [];
       /** @type {Map<string, import('./nle.mjs').DraftClipLook | undefined>} */
       const draftLooks = new Map();
       /** The motion probe and the timeline must agree on which controls the editor can place itself.
@@ -2916,7 +3031,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
        * @param {string} kind @param {import('./nle.mjs').SourceFacts | null} f
        * @returns {import('./nle.mjs').DraftClipLook | undefined} */
       const draftLookFor = (row, c, kind, f) => {
-        if (app !== 'jianying' || kind !== 'video' || !f?.w || !f.h || row.overrides?.length) return;
+        if (app !== 'jianying' || kind !== 'video' || !f?.w || !f.h || clipFade(row)) return;
         if (draftLooks.has(row.id)) return draftLooks.get(row.id);
         const rect = pictureRect(kind, { w: f.w, h: f.h }, doc.stage, row.box);
         const maskFits = Math.abs(rect.w / rect.h - f.w / f.h) < 1e-6;
@@ -2929,126 +3044,191 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         draftLooks.set(row.id, look);
         return look;
       };
-      /** @type {Map<string, (typeof loaded)[number]>} */
-      let byId;
-      /** @type {(import('../lib/host.mjs').FilmSound & { fade?: [number, number], levels?: [number, number][] })[]} */
-      const nestedSounds = probe.film.meta.sounds;
-      const probeUrl = new URL(probe.entry, probe.site.url);
-      /* the page is served from the project around a timeline (open: kernel outerProject), so a path it names is of
-         that folder, not of the timeline's: `assets/a.mp4`, where the timeline's film says `../../assets/a.mp4` */
-      const served = probe.root;
-      let browserVersion = '';
-      try {
-        browserVersion = probe.browser.version();
-        const selectorFilters = Boolean(app && (/<(?:link|script)\b/i.test(markup) || (/<style\b/i.test(markup) && /filter|@import|\\/i.test(markup))));
-        loaded = await probe.film.page.evaluate((selectorFilters) => /** @type {any} */ (window).__filmEditor.stage.clips().map((/** @type {any} */ c) => {
-          const css = c.el ? getComputedStyle(c.el) : null;
-          const seconds = (/** @type {string} */ value) => value.split(',').map((v) => parseFloat(v) * (v.trim().endsWith('ms') ? 0.001 : 1));
-          const timing = css && css.animationName !== 'none' ? { durations: seconds(css.animationDuration), delays: seconds(css.animationDelay) } : null;
-          /* The host suppresses filters on hidden clips. A tag or ID rule can otherwise bypass the motion probe
-             as a plain source. Read it synchronously, leaving transitions to the probe after its seek. */
-          let filtered = css?.filter !== 'none';
-          if (selectorFilters && css && !filtered && !timing && !c.row?.class && (c.kind === 'video' || c.kind === 'still')
-            && c.el.style.visibility !== 'visible') {
-            if ([css.transitionDuration, css.transitionDelay].some((v) => seconds(v).some((s) => s !== 0))) filtered = true;
-            else {
-              const style = c.el.getAttribute('style');
-              try { c.el.style.visibility = 'visible'; filtered = css.filter !== 'none'; }
-              finally { if (style === null) c.el.removeAttribute('style'); else c.el.setAttribute('style', style); }
+      /** @type {Map<string, number>} how often the browser ended while it read a clip */
+      const ends = new Map();
+      /** the clip being read for a draft */
+      let reading = '';
+      /* A clip the browser ended on twice, or any not read yet at the last try, is drawn as every page is: that is done
+         in browsers of its own, a part at a time, and goes on from what it finished. The last: render-retry.mjs TRIES. */
+      const LAST_TRY = 4;
+      const leftToDraw = (/** @type {string} */ id, /** @type {number} */ tries) => tries >= LAST_TRY || (ends.get(id) ?? 0) >= 2;
+      const NOT_READ = 'the browser ended while it was read';
+      const { byId, nestedSounds, probeUrl, served, browserVersion } = await inProbe(async (browser, tries) => {
+        /* footage the browser does not decode (ProRes; HEVC without a chip for it) is looked at through the copy a video
+           export plays (`playable`): its picture is sought frame by frame below. Read as it was, the draft failed where the
+           video export of the same film worked (a person on Windows, 2026-12-09: "this browser can't play its video") */
+        // FilmPage bounds navigation and stalled loading at 60 s. A long playable copy can legitimately take longer.
+        const opening = open(scratch, { root, browser, playable: true, signal }).catch(async (error) => {
+          if (!(error instanceof FrameError)) throw error;
+          if (error.trimPastEndClip !== undefined) {
+            // Use the original source name. The playback probe opened the clip from a temporary film.
+            const failed = doc.tracks.flatMap((t) => t.clips).find((row) => row.id === error.trimPastEndClip);
+            if (failed && (kindOf(failed) === 'video' || kindOf(failed) === 'sound')) {
+              throw new UnavailableMediaError({ clip: failed.id, source: failed.src, reason: 'trimPastEnd' });
             }
           }
-          const all = (/** @type {string} */ value, /** @type {string} */ expected) => value.split(',').every((part) => part.trim() === expected);
-          const standardMask = !css || css.maskImage === 'none' || (all(css.maskSize, 'auto') && all(css.maskPosition, '0% 0%')
-            && all(css.maskOrigin, 'border-box') && all(css.maskClip, 'border-box') && all(css.maskMode, 'match-source'));
-          const simple = Boolean(css && standardMask && css.clipPath === 'none' && !filtered && css.backdropFilter === 'none'
-            && css.mixBlendMode === 'normal' && css.borderRadius === '0px' && css.borderWidth === '0px' && css.boxShadow === 'none'
-            && css.backgroundColor === 'rgba(0, 0, 0, 0)' && css.backgroundImage === 'none'
-            && !timing);
-          const hasEffect = Boolean(css && (css.maskImage !== 'none' || css.clipPath !== 'none' || filtered || css.opacity !== '1' || timing));
-          const draftStyle = css ? { opacity: Number(css.opacity), maskImage: css.maskImage, maskComposite: css.maskComposite, simple } : null;
-          const plainSurface = Boolean(css && standardMask && css.maskImage === 'none' && css.clipPath === 'none' && !filtered
-            && css.backdropFilter === 'none' && css.mixBlendMode === 'normal' && css.borderRadius === '0px' && css.borderWidth === '0px'
-            && css.boxShadow === 'none' && css.opacity === '1' && css.backgroundImage === 'none' && !timing
-            && css.getPropertyValue('object-view-box') === 'none' && css.transitionDuration.split(',').every((v) => parseFloat(v) === 0));
-          return { id: c.id, at: c.at, end: c.end, from: c.span.from, to: c.span.to, speed: c.span.speed, hasEffect, draftStyle, plainSurface,
-            brokenImage: c.el instanceof HTMLImageElement && c.el.complete && c.el.naturalWidth === 0,
-            fit: css ? css.objectFit : null, position: css ? css.objectPosition : null,
-            native: Number.isFinite(c.native) ? c.native : null, w: c.nw ?? null, h: c.nh ?? null,
-            ...(timing && [...timing.durations, ...timing.delays].every(Number.isFinite) ? { animationTiming: timing } : {}) };
-        }), selectorFilters);
-        byId = new Map(loaded.map((c) => [c.id, c]));
-        preparing(0.5);
-        /* a draft's lines of words, read where each shows (its page open then), frame by frame on the draft's rate:
-           the editor's own text when it can hold their look (draft-texts.mjs), else drawn as every page is */
-        if (app) for (const row of doc.tracks.flatMap((t) => t.clips)) {
-          const c = byId.get(row.id);
-          if (!c || kindOf(row) !== 'page' || !isTextClipSrc(row.src) || row.reverse || !(c.speed > 0) || !(c.end > c.at)) continue;
-          signal.throwIfAborted();
-          const span = frameSpan(c.at, c.end, rate);
-          const seconds = Array.from({ length: Math.max(0, span.end - span.start) }, (_, i) => Math.min(c.end - c.at, Math.max(0, (span.start + i) / rate.fps - c.at)));
-          if (!seconds.length) continue;
-          await probe.film.seek((c.at + c.end) / 2);
-          const look = await probe.film.page.evaluate(sampleTextPage, { id: row.id, times: seconds, pageTimes: seconds.map((s) => c.from + s * c.speed) });
-          textLooks.set(row.id, { look, seconds });
-        }
-        /* a draft's footage and stills the browser would draw (a look, a fade, a motion of their own): the editor's own
-           clip, moved by its keyframes as the film moves it, where the browser's frame of it alone is the same picture
-           (draft-pictures.mjs); what the editor can't hold stays drawn */
-        /* in the order they come on: the probe then only seeks forward (sought back far, a video the host waits on can
-           take a second to show its frame) */
-        // On short layered edits the same flat-stage reader used for compositing can
-        // prove a filter is static without decoding an intermediate frame per clip.
-        // It restores hidden clips and rejects dynamic selectors and animated filters.
-        const end = loaded.reduce((t, c) => Math.max(t, c.end), 0);
-        const count = Math.ceil(end * rate.fps);
-        const layers = process.platform === 'win32' && app && ask.footage !== 'render' && count <= 600 && /filter\s*:/i.test(markup)
-          ? await metalLayers(probe.film.page, count, rate.fps, end) : null;
-        const filtered = new Set(layers?.frames.flat().filter(l => l.filter && l.filter !== 'none').map(l => l.id));
-        const byStart = (/** @type {{ id: string }} */ r) => byId.get(r.id)?.at ?? Infinity;
-        const motionRows = app && ask.footage !== 'render' ? doc.tracks.flatMap((t) => t.clips).sort((x, y) => byStart(x) - byStart(y)) : [];
-        for (const [index, row] of motionRows.entries()) {
-          preparing(0.5 + 0.4 * index / motionRows.length);
-          const c = byId.get(row.id);
-          const kind = kindOf(row);
-          /* its fades are its opacity's keyframes and its volume line its sound's (written on the sound); another tweak of
-             its look over its time is not read here */
-          if (!c || (kind !== 'video' && kind !== 'still') || row.reverse || row.overrides?.some((o) => Object.keys(o).some((k) => k !== 'fade' && k !== 'volume')) || /\.svg$/i.test(row.src)
-            || pictureLutsOf(row).length || !(c.speed > 0) || !(c.end > c.at)) continue;
-          const fade = fittedFade(clipFade(row), c.end - c.at);
-          const probed = await factsOf(clipPath(root, row.src));
-          const f = { ...probed, ...(ownSize(probed, c, doc.stage, kind === 'still' ? row.src : undefined) ?? {}) };
-          if (!f.w || !f.h) continue;
-          /* what the plan places as it is (nle.mjs containMotion) stays as it was */
-          const styled = Boolean(row.class || ownLook(row.style ?? '').length || c.hasEffect || lutsOf(row).length || steadyOf(row));
-          /* its bars filled with it blurred (video-fill.mjs): no editor's own look draws that, so it is drawn as a picture */
-          if (/--of-fill\s*:\s*blur/.test(row.style ?? '')) {
-            pictureMotions.set(row.id, { reason: 'a blurred fill' });
-            continue;
+          if (error.pageReadyClip !== undefined) {
+            const failed = doc.tracks.flatMap((t) => t.clips).find((row) => row.id === error.pageReadyClip);
+            if (failed && kindOf(failed) === 'page') throw new ClipPageReadyError(error.message, pageReadyDetail(failed, error));
+            // Resolve the original project name by clip id. The temporary film uses a different relative path.
+            if (failed && kindOf(failed) === 'still' && macHeic(failed.src)) {
+              const source = clipFile(failed.src);
+              if (source) throw new UnavailableMediaError({ clip: failed.id, source, reason: 'unreadable' }, 'Cannot export clip: the HEIC picture could not be decoded.');
+            }
           }
-          if (!fade) {
-            const look = draftLookFor(row, c, kind, f);
-            // placementOf in nle.mjs applies a native look's rotation separately and only uses motion for a bake.
-            const box = look && row.box ? { ...row.box, r: 0 } : row.box;
-            if ((!styled || look) && containMotion(f, doc.stage, box, { fit: c.fit ?? undefined, position: c.position ?? undefined }).kind !== 'bake') continue;
+          if (!error.missingFiles.length) throw error;
+          // Only attribute a missing dependency to a clip when the failed request is for the clip itself.
+          const missing = new Set(error.missingFiles);
+          const folder = relative(outerProject(root), root).split(sep).join('/');
+          for (const track of doc.tracks) for (const row of track.clips) {
+            const kind = kindOf(row);
+            if (kind !== 'page' && kind !== 'still') continue;
+            const source = clipFile(folder ? srcOutOf(row.src, folder) : row.src);
+            if (!source || !missing.has(source)) continue;
+            const path = clipPath(root, row.src, row.id);
+            try { await stat(path); }
+            catch (err) {
+              const code = /** @type {NodeJS.ErrnoException} */ (err).code;
+              if (code === 'ENOENT' || code === 'ENOTDIR') throw new UnavailableMediaError({ clip: row.id, source: row.src, reason: 'missing' });
+              if (code === 'EACCES' || code === 'EPERM') throw new UnavailableMediaError({ clip: row.id, source: row.src, reason: 'unreadable' });
+            }
           }
-          signal.throwIfAborted();
-          if (filtered.has(row.id)) {
-            pictureMotions.set(row.id, { reason: 'a filter' });
-            continue;
+          throw error;
+        });
+        const probe = await openWithStills(opening, stills, factsOf, signal);
+        try {
+          const browserVersion = probe.browser.version();
+          const selectorFilters = Boolean(app && (/<(?:link|script)\b/i.test(markup) || (/<style\b/i.test(markup) && /filter|@import|\\/i.test(markup))));
+          loaded = await probe.film.page.evaluate((selectorFilters) => /** @type {any} */ (window).__filmEditor.stage.clips().map((/** @type {any} */ c) => {
+            const css = c.el ? getComputedStyle(c.el) : null;
+            const seconds = (/** @type {string} */ value) => value.split(',').map((v) => parseFloat(v) * (v.trim().endsWith('ms') ? 0.001 : 1));
+            const timing = css && css.animationName !== 'none' ? { durations: seconds(css.animationDuration), delays: seconds(css.animationDelay) } : null;
+            /* The host suppresses filters on hidden clips. A tag or ID rule can otherwise bypass the motion probe
+               as a plain source. Read it synchronously, leaving transitions to the probe after its seek. */
+            let filtered = css?.filter !== 'none';
+            if (selectorFilters && css && !filtered && !timing && !c.row?.class && (c.kind === 'video' || c.kind === 'still')
+              && c.el.style.visibility !== 'visible') {
+              if ([css.transitionDuration, css.transitionDelay].some((v) => seconds(v).some((s) => s !== 0))) filtered = true;
+              else {
+                const style = c.el.getAttribute('style');
+                try { c.el.style.visibility = 'visible'; filtered = css.filter !== 'none'; }
+                finally { if (style === null) c.el.removeAttribute('style'); else c.el.setAttribute('style', style); }
+              }
+            }
+            const all = (/** @type {string} */ value, /** @type {string} */ expected) => value.split(',').every((part) => part.trim() === expected);
+            const standardMask = !css || css.maskImage === 'none' || (all(css.maskSize, 'auto') && all(css.maskPosition, '0% 0%')
+              && all(css.maskOrigin, 'border-box') && all(css.maskClip, 'border-box') && all(css.maskMode, 'match-source'));
+            const simple = Boolean(css && standardMask && css.clipPath === 'none' && !filtered && css.backdropFilter === 'none'
+              && css.mixBlendMode === 'normal' && css.borderRadius === '0px' && css.borderWidth === '0px' && css.boxShadow === 'none'
+              && css.backgroundColor === 'rgba(0, 0, 0, 0)' && css.backgroundImage === 'none'
+              && !timing);
+            const hasEffect = Boolean(css && (css.maskImage !== 'none' || css.clipPath !== 'none' || filtered || css.opacity !== '1' || timing));
+            const draftStyle = css ? { opacity: Number(css.opacity), maskImage: css.maskImage, maskComposite: css.maskComposite, simple } : null;
+            const plainSurface = Boolean(css && standardMask && css.maskImage === 'none' && css.clipPath === 'none' && !filtered
+              && css.backdropFilter === 'none' && css.mixBlendMode === 'normal' && css.borderRadius === '0px' && css.borderWidth === '0px'
+              && css.boxShadow === 'none' && css.opacity === '1' && css.backgroundImage === 'none' && !timing
+              && css.getPropertyValue('object-view-box') === 'none' && css.transitionDuration.split(',').every((v) => parseFloat(v) === 0));
+            return { id: c.id, at: c.at, end: c.end, from: c.span.from, to: c.span.to, speed: c.span.speed, hasEffect, draftStyle, plainSurface,
+              brokenImage: c.el instanceof HTMLImageElement && c.el.complete && c.el.naturalWidth === 0,
+              fit: css ? css.objectFit : null, position: css ? css.objectPosition : null,
+              native: Number.isFinite(c.native) ? c.native : null, w: c.nw ?? null, h: c.nh ?? null,
+              ...(timing && [...timing.durations, ...timing.delays].every(Number.isFinite) ? { animationTiming: timing } : {}) };
+          }), selectorFilters);
+          const byId = new Map(loaded.map((c) => [c.id, c]));
+          preparing(0.5);
+          /* a draft's lines of words, read where each shows (its page open then), frame by frame on the draft's rate:
+             the editor's own text when it can hold their look (draft-texts.mjs), else drawn as every page is */
+          if (app) for (const row of doc.tracks.flatMap((t) => t.clips)) {
+            const c = byId.get(row.id);
+            if (!c || kindOf(row) !== 'page' || !isTextClipSrc(row.src) || row.reverse || !(c.speed > 0) || !(c.end > c.at) || textLooks.has(row.id)) continue;
+            signal.throwIfAborted();
+            const span = frameSpan(c.at, c.end, rate);
+            const seconds = Array.from({ length: Math.max(0, span.end - span.start) }, (_, i) => Math.min(c.end - c.at, Math.max(0, (span.start + i) / rate.fps - c.at)));
+            if (!seconds.length) continue;
+            if (leftToDraw(row.id, tries)) {
+              textLooks.set(row.id, { look: { reason: NOT_READ }, seconds });
+              continue;
+            }
+            reading = row.id;
+            await probe.film.seek((c.at + c.end) / 2);
+            const look = await probe.film.page.evaluate(sampleTextPage, { id: row.id, times: seconds, pageTimes: seconds.map((s) => c.from + s * c.speed) });
+            textLooks.set(row.id, { look, seconds });
+            reading = '';
           }
-          const span = frameSpan(c.at, c.end, rate);
-          const seconds = Array.from({ length: Math.max(0, span.end - span.start) }, (_, i) => Math.min(c.end - c.at, Math.max(0, (span.start + i) / rate.fps - c.at)));
-          if (!seconds.length) continue;
-          pictureMotions.set(row.id, await draftPictureMotion(probe.film, { id: row.id, kind, at: c.at, length: c.end - c.at, seconds, fade,
-            stage: doc.stage, file: { w: f.w, h: f.h }, drawnBy: layerDrawnBy(row), allowRectangle: app === 'jianying' }));
+          /* a draft's footage and stills the browser would draw (a look, a fade, a motion of their own): the editor's own
+             clip, moved by its keyframes as the film moves it, where the browser's frame of it alone is the same picture
+             (draft-pictures.mjs); what the editor can't hold stays drawn */
+          /* in the order they come on: the probe then only seeks forward (sought back far, a video the host waits on can
+             take a second to show its frame) */
+          // On short layered edits the same flat-stage reader used for compositing can
+          // prove a filter is static without decoding an intermediate frame per clip.
+          // It restores hidden clips and rejects dynamic selectors and animated filters.
+          const end = loaded.reduce((t, c) => Math.max(t, c.end), 0);
+          const count = Math.ceil(end * rate.fps);
+          const layers = process.platform === 'win32' && app && ask.footage !== 'render' && count <= 600 && /filter\s*:/i.test(markup)
+            ? await metalLayers(probe.film.page, count, rate.fps, end) : null;
+          const filtered = new Set(layers?.frames.flat().filter(l => !l.look && l.filter && l.filter !== 'none').map(l => l.id));
+          const byStart = (/** @type {{ id: string }} */ r) => byId.get(r.id)?.at ?? Infinity;
+          const motionRows = app && ask.footage !== 'render' ? doc.tracks.flatMap((t) => t.clips).sort((x, y) => byStart(x) - byStart(y)) : [];
+          for (const [index, row] of motionRows.entries()) {
+            preparing(0.5 + 0.4 * index / motionRows.length);
+            const c = byId.get(row.id);
+            const kind = kindOf(row);
+            /* its fades are its opacity's keyframes and its volume line its sound's (written on the sound); another tweak of
+               its look over its time is not read here */
+            if (!c || pictureMotions.has(row.id) || (kind !== 'video' && kind !== 'still') || row.reverse || row.speedCurve || row.overrides?.some((o) => Object.keys(o).some((k) => k !== 'fade' && k !== 'volume' && k !== 'audio')) || /\.svg$/i.test(row.src)
+              || pictureLutsOf(row).length || (kind === 'still' && movedColor(row, doc.keyframes).length) || !(c.speed > 0) || !(c.end > c.at)) continue;
+            const fade = fittedFade(clipFade(row), c.end - c.at);
+            const probed = await factsOf(clipPath(root, row.src));
+            const f = { ...probed, ...(ownSize(probed, c, doc.stage, kind === 'still' ? row.src : undefined) ?? {}) };
+            if (!f.w || !f.h) continue;
+            /* what the plan places as it is (nle.mjs containMotion) stays as it was */
+            const styled = Boolean(row.class || ownLook(row.style ?? '').length || c.hasEffect || lutsOf(row).length || treatOf(row));
+            /* the stage behind it filled (video-fill.mjs): no editor's own look draws that, so it is drawn as a picture */
+            if (/--of-fill\s*:\s*(?!none\b)\S/.test(row.style ?? '')) {
+              pictureMotions.set(row.id, { reason: 'a fill behind it' });
+              continue;
+            }
+            if (!fade) {
+              const look = draftLookFor(row, c, kind, f);
+              // placementOf in nle.mjs applies a native look's rotation separately and only uses motion for a bake.
+              const box = look && row.box ? { ...row.box, r: 0 } : row.box;
+              if ((!styled || look) && containMotion(f, doc.stage, box, { fit: c.fit ?? undefined, position: c.position ?? undefined }).kind !== 'bake') continue;
+            }
+            signal.throwIfAborted();
+            if (filtered.has(row.id)) {
+              pictureMotions.set(row.id, { reason: 'a filter' });
+              continue;
+            }
+            const span = frameSpan(c.at, c.end, rate);
+            const seconds = Array.from({ length: Math.max(0, span.end - span.start) }, (_, i) => Math.min(c.end - c.at, Math.max(0, (span.start + i) / rate.fps - c.at)));
+            if (!seconds.length) continue;
+            if (leftToDraw(row.id, tries)) {
+              pictureMotions.set(row.id, { reason: NOT_READ });
+              continue;
+            }
+            reading = row.id;
+            pictureMotions.set(row.id, await draftPictureMotion(probe.film, { id: row.id, kind, at: c.at, length: c.end - c.at, seconds, fade,
+              stage: doc.stage, file: { w: f.w, h: f.h }, drawnBy: layerDrawnBy(row), allowRectangle: app === 'jianying' }));
+            reading = '';
+          }
+          if (pictureMotions.size) {
+            for (const [id, m] of pictureMotions) draftPictures[several ? `${film.name}/${id}` : id] = 'reason' in m ? m.reason : 'native';
+            update(job, { draftPictures: { ...draftPictures } });
+          }
+          /** @type {(import('../lib/host.mjs').FilmSound & { fade?: [number, number], levels?: [number, number][] })[]} */
+          const nestedSounds = probe.film.meta.sounds;
+          /* the page is served from the project around a timeline (open: kernel outerProject), so a path it names is of
+             that folder, not of the timeline's: `assets/a.mp4`, where the timeline's film says `../../assets/a.mp4` */
+          return { byId, nestedSounds, probeUrl: new URL(probe.entry, probe.site.url), served: probe.root, browserVersion };
+        } catch (error) {
+          if (reading && !signal.aborted) ends.set(reading, (ends.get(reading) ?? 0) + 1);
+          reading = '';
+          throw error;
+        } finally {
+          await probe.close();
         }
-        if (pictureMotions.size) {
-          for (const [id, m] of pictureMotions) draftPictures[several ? `${film.name}/${id}` : id] = 'reason' in m ? m.reason : 'native';
-          update(job, { draftPictures: { ...draftPictures } });
-        }
-      } finally {
-        await probe.close();
-      }
+      });
       if (signal.aborted) throw new Error('cancelled');
 
       const rows = ask.format === 'fcpxml' ? doc.tracks.flatMap((track) => {
@@ -3094,7 +3274,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
               if (!font || !own) return font;
               const name = textFonts.get(font.path) ?? freeName(basename(font.path), new Set(textFonts.values()));
               textFonts.set(font.path, name);
-              return { name: font.name, path: join(final, 'media', 'fonts', name) };
+              return { ...font, path: join(final, 'media', 'fonts', name) };
             };
             const font = placed(text.font, text.ownFont);
             const runs = text.runs.map((r) => {
@@ -3111,9 +3291,9 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             const probed = kind === 'page' ? null : await factsOf(path);
             if (process.platform === 'darwin' && kind === 'still' && /\.(?:png|jpe?g)$/i.test(path)) {
               // A failed image falls back to the stage size in the timeline.
-              if (c.brokenImage && !(probed?.w && probed.h)) throw unreadableSource(path, row.id, row.src);
+              if (c.brokenImage && !(probed?.w && probed.h)) throw unreadableSource(path, row.id, row.src, probed);
               if (!checkedStills.has(path)) {
-                if (await truncatedStill(path, signal)) throw unreadableSource(path, row.id, row.src);
+                if (await truncatedStill(path, signal)) throw unreadableSource(path, row.id, row.src, probed);
                 checkedStills.add(path);
               }
             }
@@ -3124,7 +3304,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
               f = { ...f, w: Math.max(1, Math.round(f.w * k)), h: Math.max(1, Math.round(f.h * k)) };
             }
             const draftLook = fade ? undefined : draftLookFor(row, c, kind, f);
-            const moved = pictureMotions.get(row.id);
+            const moved = pictureMotions.get(row.id), treat = kind === 'video' ? treatOf(row) : null;
             /* another timeline of the export: a clip of its sequence (its sound said once the sounds are read) */
             const into = several && !app && kind === 'page' ? films?.find((f) => f.folder === timelineOfSrc(row.src, film.folder)) : undefined;
             const intoText = into && into !== film ? textOf(into) : undefined;
@@ -3132,25 +3312,41 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             pictures.push({ id: row.id, kind, src: row.src, path, at: c.at, end: c.end, from: c.from, speed: c.speed, box: row.box,
               ...(sourceStarts && kind === 'video' ? { writtenFrom: sourceStarts.get(row.id) ?? c.from, to: c.to } : {}),
               ...(nested ? { nested } : {}),
-              ...(row.reverse ? { reverse: true, to: c.to } : {}),
+              ...(kind === 'video' && row.speedCurve ? { curve: row.speedCurve, to: c.to } : {}),
+              ...(row.reverse ? { reverse: true, to: c.to } : {}), ...(treat?.speed || treat?.curve ? { paced: true } : {}),
               ...(draftLook ? { draftLook } : {}), ...(moved && !('reason' in moved) ? { draftMotion: moved } : {}),
               track: ti, hidden: Boolean(track.hidden || row.disabled), styled: Boolean(row.class || ownLook(row.style ?? '').length || c.hasEffect),
               ...(c.fit ? { fit: c.fit } : {}), ...(c.position ? { position: c.position } : {}), ...(fade ? { faded: true, fade } : {}), facts: f,
               ...(c.animationTiming ? { animationTiming: c.animationTiming } : {}) });
           }
           if (kind === 'sound' || kind === 'video') {
-            const f = await factsOf(path);
+            const repair = audioRepairOf(row);
+            const repaired = repair && inProject(root, repair.src);
+            const audio = repaired && existsSync(repaired) ? repaired : path;
+            const f = await factsOf(audio);
             /* another of its file's sounds than the first (film.html's #track=): taken out of it into a file of its
                own, which every editor plays (none picks a stream of a file the same way) */
-            const stream = /** @type {{ stream?: number }} */ (row).stream ?? 1;
+            const stream = audio === path ? row.stream ?? 1 : 1;
             const own = stream > 1 && f.hasAudio ? await soundOfFile(path, stream, join(scratch, 'sounds'), signal) : null;
-            /* its volume over its time, at seconds into it on the film */
-            const levels = clipLevels(row, { from: c.from, to: c.to, speed: c.speed });
-            if (f.hasAudio) {
-              sounds.push({ id: row.id, src: own ? `${row.src}#track=${stream}` : row.src, path: own ?? path, at: c.at, from: c.from, to: c.to, speed: c.speed, volume,
-                enabled: heard, role: soundStem(row.src), track: ti, sourceRow: sourceRows.get(row.id), facts: own ? await factsOf(own) : f,
+            /* its volume over its time, at seconds into it on the film; where it gives way to speech, as the page worked it out */
+            const levels = clipAudio(row)?.duck ? nestedSounds.find((s) => s.clip === row.id)?.levels
+              : clipLevels(row, { from: c.from, to: c.to, speed: c.speed, ...(row.speedCurve ? { clock: curveClock(row.speedCurve, c.from, c.to, c.speed) } : {}) });
+            /* how it is changed (its audio): its sound made as the film plays it, a file of its own */
+            const settings = clipAudio(row), mix = clipMix(row);
+            const chain = [...(mix.chain ?? []), ...audioSteps(settings)], retuned = settings?.preservesPitch === false && (c.speed !== 1 || Boolean(row.speedCurve));
+            if (f.hasAudio && heard && (chain.length || retuned) && c.to > c.from) {
+              const joined = nestedSounds.find((s) => s.clip === row.id)?.joined;
+              const made = await changedSound({ file: audio, ...(stream > 1 ? { stream } : {}), from: c.from, to: c.to, speed: c.speed, ...(row.speedCurve ? { curve: row.speedCurve } : {}),
+                ...(row.reverse ? { reverse: true } : {}), ...(retuned ? { preservesPitch: false } : {}), ...(chain.length ? { chain } : {}), ...(joined ? { joined } : {}) }, join(scratch, 'sounds'), signal);
+              sounds.push({ id: row.id, src: `${row.src}#sound=${row.id}`, path: made, at: c.at, from: 0, to: (c.to - c.from) / c.speed, speed: 1, volume,
+                enabled: heard, role: mix.role ?? soundStem(row.src), track: ti, sourceRow: sourceRows.get(row.id), facts: await factsOf(made),
+                extracted: `${basename(row.src).replace(/\.[^.]+$/, '')} - ${row.id} sound`,
+                ...(kind === 'video' && audio === path ? { picture: row.id } : {}), ...(fade ? { fade } : {}), ...(levels ? { levels } : {}) });
+            } else if (f.hasAudio) {
+              sounds.push({ id: row.id, src: own ? `${row.src}#track=${stream}` : repair && audio !== path ? repair.src : row.src, path: own ?? audio, at: c.at, from: c.from, to: c.to, speed: c.speed, volume,
+                enabled: heard, role: mix.role ?? soundStem(row.src), track: ti, sourceRow: sourceRows.get(row.id), facts: own ? await factsOf(own) : f,
                 ...(own ? { extracted: `${basename(row.src).replace(/\.[^.]+$/, '')} - sound ${stream}` } : {}),
-                ...(kind === 'video' ? { picture: row.id } : {}), ...(row.reverse ? { reverse: true } : {}), ...(fade ? { fade } : {}), ...(levels ? { levels } : {}) });
+                ...(kind === 'video' && audio === path ? { picture: row.id } : {}), ...(row.speedCurve ? { curve: row.speedCurve } : {}), ...(row.reverse ? { reverse: true } : {}), ...(fade ? { fade } : {}), ...(levels ? { levels } : {}) });
             }
           } else if (kind === 'page' && (((xmeml || otio) && compoundFolder(row.src)) || timelineOfSrc(row.src, film.folder) !== null)) {
             /* The rendered picture is silent. Use the compound sounds the preview has already placed and trimmed
@@ -3164,11 +3360,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
               // The preview serves sibling timelines from their outer project. Its URL is relative to that root,
               // while NLE source names share a namespace with the current timeline's authored clip paths.
               const servedPath = decodeURIComponent(url.pathname.slice(1));
-              const source = url.origin === probeUrl.origin ? inProject(probe.root, servedPath) : null;
+              const source = url.origin === probeUrl.origin ? inProject(served, servedPath) : null;
               if (!source) throw new ExportError(`Cannot export audio clip "${sound.clip}": ${sound.src} is not a project path.`);
-              const src = relative(root, join(probe.root, servedPath)).split(sep).join('/');
+              const src = relative(root, join(served, servedPath)).split(sep).join('/');
               const f = await factsOf(source);
-              if (f.hasAudio === undefined) throw unreadableSource(source, sound.clip, src);
+              if (f.hasAudio === undefined) throw unreadableSource(source, sound.clip, src, f);
               const stream = sound.stream ?? 1;
               const held = f.sounds ?? (f.hasAudio ? 1 : 0);
               if (stream > 1 && stream > held) throw new MissingAudioTrackError({ clip: sound.clip, source: src, requested: stream, available: held });
@@ -3176,12 +3372,22 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
                 if (sound.audioOnly) throw new UnavailableMediaError({ clip: sound.clip, source: src, reason: 'noAudio' });
                 continue;
               }
+              const { chain, joined } = sound, retuned = sound.preservesPitch === false && (sound.speed !== 1 || Boolean(sound.curve));
+              if (heard && (chain?.length || retuned)) {
+                const made = await changedSound({ file: source, ...(stream > 1 ? { stream } : {}), from: sound.from, to: sound.to, speed: sound.speed,
+                  ...(sound.curve ? { curve: sound.curve } : {}), ...(sound.reverse ? { reverse: true } : {}), ...(retuned ? { preservesPitch: false } : {}), ...(chain?.length ? { chain } : {}), ...(joined ? { joined } : {}) }, join(scratch, 'sounds'), signal);
+                sounds.push({ id: sound.clip, src: `${src}#sound=${sound.clip}`, path: made, at: sound.at, from: 0, to: (sound.to - sound.from) / sound.speed, speed: 1,
+                  volume: sound.volume, enabled: heard, role: sound.role ?? soundStem(src), track: ti, facts: await factsOf(made),
+                  extracted: `${basename(src).replace(/\.[^.]+$/, '')} - ${sound.clip.split('/').at(-1)} sound`,
+                  ...(sound.fade ? { fade: sound.fade } : {}), ...(sound.levels?.length ? { levels: sound.levels } : {}), ...(within !== undefined ? { within } : {}) });
+                continue;
+              }
               const own = stream > 1 ? await soundOfFile(source, stream, join(scratch, 'sounds'), signal) : null;
               sounds.push({ id: sound.clip, src: own ? `${src}#track=${stream}` : src, path: own ?? source,
                 at: sound.at, from: sound.from, to: sound.to, speed: sound.speed, volume: sound.volume, enabled: heard,
-                role: soundStem(src), track: ti, facts: own ? await factsOf(own) : f,
+                role: sound.role ?? soundStem(src), ...(sound.chain ? { chain: sound.chain } : {}), track: ti, facts: own ? await factsOf(own) : f,
                 ...(own ? { extracted: `${basename(src).replace(/\.[^.]+$/, '')} - sound ${stream}` } : {}),
-                ...(sound.reverse ? { reverse: true } : {}), ...(sound.fade ? { fade: sound.fade } : {}), ...(sound.levels?.length ? { levels: sound.levels } : {}),
+                ...(sound.curve ? { curve: sound.curve } : {}), ...(sound.reverse ? { reverse: true } : {}), ...(sound.fade ? { fade: sound.fade } : {}), ...(sound.levels?.length ? { levels: sound.levels } : {}),
                 ...(within !== undefined ? { within } : {}) });
             }
           }
@@ -3193,9 +3399,9 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       if (clipless && (fcp || app)) {
         // A subtitle-only edit still has a timeline when this editor receives the words themselves.
         // Follow the target's caption frame rounding, including the draft's one-frame minimum.
-        const spans = fcp ? filmSubtitleSequence(cues) : cues.map((cue) => ({ cue, end: cue.startMs + cue.durMs }));
-        for (const { cue, end } of spans) {
-          const span = app ? draftCaptionSpan(cue, rate) : frameSpan(cue.startMs / 1000, end / 1000, rate);
+        const spans = fcp ? filmSubtitleSequence(cues) : cues;
+        for (const cue of spans) {
+          const span = app ? draftCaptionSpan(cue, rate) : frameSpan(cue.startMs / 1000, (cue.startMs + cue.durMs) / 1000, rate);
           if (span && span.end > span.start) captionFrames = Math.max(captionFrames, span.end);
         }
       }
@@ -3213,7 +3419,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       // percentage while inspecting longer timelines, leaving rendering and its time estimate untouched.
       const progress = new Array(reading.length).fill(0);
       const report = (/** @type {number} */ index, /** @type {number} */ fraction) => {
-        progress[index] = fraction;
+        progress[index] = Math.max(progress[index], fraction); // read again in another browser, it holds until past it
         const portion = Math.floor(progress.reduce((sum, part) => sum + part, 0) * 100 / reading.length) / 100;
         if (portion > (job.phaseProgress ?? 0)) update(job, { phaseProgress: portion,
           progress: Math.round((0.01 + (PREPARED - 0.01) * portion) * 1000) / 1000 });
@@ -3231,7 +3437,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         const first = app === 'jianying' && read.find((t) => t.chosen && t.byId.size);
         if (first) {
           // The editing probe exposes hidden tracks. Open the frozen, visible edit in its browser for the home card.
-          const card = await open(first.root, { timeline: first.text, browser: await browserFor(), signal }).catch(() => null);
+          const card = await browserFor().then((browser) => open(first.root, { timeline: first.text, browser, signal })).catch(() => null);
           if (card) {
             try {
               await card.film.seek(0);
@@ -3240,7 +3446,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
               draftCover = await card.film.capture({ format: 'jpeg', width: previewWidth, quality: 85 });
             } catch {
               // A preview that Chromium cannot draw must not prevent delivery of editable source media.
-            } finally { await card.close(); }
+            } finally { await card.close().catch(() => {}); }
           }
           signal.throwIfAborted();
         }
@@ -3274,7 +3480,9 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             if (!part.length) continue;
             if (signal.aborted) throw new Error('cancelled');
             const file = join(scratch, `${role}.wav`);
-            await mix(part.map((x) => ({ file: x.path, at: x.at, from: x.from, to: x.to, volume: x.volume, speed: x.speed, reverse: x.reverse,
+            await mix(part.map((x) => ({ file: x.path, ...(x.chain ? { chain: x.chain } : {}), at: x.at, volume: x.volume,
+              ...(x.curve ? { from: 0, to: (x.to - x.from) / x.speed, speed: 1, bent: { from: x.from, to: x.to, speed: x.speed, curve: x.curve, ...(x.reverse ? { reverse: true } : {}) } }
+                : { from: x.from, to: x.to, speed: x.speed, reverse: x.reverse }),
               ...(x.fade || x.levels?.length ? { fade: { in: x.fade?.[0] ?? 0, out: x.fade?.[1] ?? 0, length: (x.to - x.from) / x.speed, skip: 0,
                 ...(x.levels?.length ? { levels: x.levels } : {}) } } : {}) })),
               duration || 0.001, file, SOUND_CODECS.wav);
@@ -3335,7 +3543,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           const p = t.pictures.find((x) => x.id === job.clip);
           if (!track || !row || !p) continue;
           const key = JSON.stringify({ head: movedFilmText(t.head, t.folder, ''), stage: t.doc.stage, muted: Boolean(track.muted),
-            row: { ...row, src: srcOutOf(row.src, t.folder), at: undefined }, native: t.byId.get(job.clip)?.native ?? null,
+            row: { ...mapClipSources(row, src => srcOutOf(src, t.folder)), at: undefined }, native: t.byId.get(job.clip)?.native ?? null,
             picture: { kind: p.kind, from: p.from, to: p.to, speed: p.speed, reverse: p.reverse, timing: p.animationTiming, motion: p.draftMotion },
             job, frames: file.durationFrames, video: file.video, audio: file.audio });
           const first = drawnAs.get(key);
@@ -3389,7 +3597,9 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
          pictures are thinned while the next ones draw. One that fails stops the others */
       const renders = [...owner.keys()].filter((f) => f.job.kind === 'render').sort((a, b) => framesOf(b) - framesOf(a));
       const totalFrames = renders.reduce((n, f) => n + framesOf(f), 0);
-      const draft = app && totalFrames ? draftProgress(totalFrames, (progress) => update(job, progress)) : null;
+      const others = [...owner.keys()].filter((f) => f.job.kind !== 'render' && f.job.kind !== 'link');
+      const bar = app ? draftMediaProgress(totalFrames, others) : null;
+      const draft = bar && totalFrames ? draftProgress(totalFrames, (event) => update(job, { ...event, progress: bar.drawing(event.progress) })) : null;
       const tick = frames(job, 0.88);
       /** @type {Map<string, number>} */
       const drawnFrames = new Map();
@@ -3598,6 +3808,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
            long as it is told */
         const seconds = frames / rate.fps;
         const time = played ? [played[0], Math.min(limit, played[1])]
+          : p.curve && p.to != null ? [p.from, p.to]
           : p.kind === 'video'
             ? p.reverse && p.to != null ? [Math.max(p.from, p.to - seconds * p.speed), p.to] : [p.from, Math.min(limit, p.from + seconds * p.speed)]
             : [p.from, p.from + seconds * (p.speed > 0 ? p.speed : 1)];
@@ -3655,7 +3866,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         try {
           const one = layer ? await layerFilm(root, id, layer, time, doc, markup, played ? 1 : undefined)
             : fullSource ? await sourceClipFilm(root, p, native, doc, markup)
-            : await clipFilm(root, id, { change: { time, disabled: undefined }, doc, timeline: markup, privateRate: exactReverse ? rate.fps : undefined });
+            : await clipFilm(root, id, { change: { time, disabled: undefined, /* all of its part, over exactly its frames */ ...(p.curve ? { speed: (time[1] - time[0]) / seconds } : {}) }, doc, timeline: markup, privateRate: exactReverse ? rate.fps : undefined });
           try {
             /** @param {Record<string, unknown>} how @param {string} [to] */
             const draw = async (how, to = staged(file)) => {
@@ -3741,14 +3952,15 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           const audio = /** @type {Extract<import('./nle.mjs').NleMediaJob, { kind: 'render' }>} */ (file.job).audio;
           if (audio) {
             const seconds = file.durationFrames / rate.fps;
-            const temp = `${staged(file)}.audio.mov`;
+            const temp = `${staged(file)}.audio.mov`, bent = audio.curve ? `${staged(file)}.audio.wav` : null;
             try {
-              await run(['-i', staged(file), '-ss', String(audio.from), '-t', String(audio.to - audio.from), '-i', audio.path,
+              if (bent) await curvedSound({ ...audio, file: audio.path, curve: /** @type {[number, number][]} */ (audio.curve) }, bent, stop.signal);
+              await run(['-i', staged(file), ...(bent ? ['-i', bent] : ['-ss', String(audio.from), '-t', String(audio.to - audio.from), '-i', audio.path]),
                 '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy',
-                '-af', `${audioDirection(audio)},${tempo(audio.speed)},apad=whole_dur=${seconds},atrim=0:${seconds}`,
+                '-af', `${bent ? 'anull' : `${audioDirection(audio)},${tempo(audio.speed)}`},apad=whole_dur=${seconds},atrim=0:${seconds}`,
                 '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', String(file.audio?.channels ?? 2), '-t', String(seconds), temp], stop.signal);
               await rename(temp, staged(file));
-            } finally { await rm(temp, { force: true }); }
+            } finally { await rm(temp, { force: true }); if (bent) await rm(bent, { force: true }); }
           }
           const bytes = (await Promise.all((parts ?? [{ suffix: '' }]).map((part) => stat(draftPartPath(staged(file), part.suffix))))).reduce((n, s) => n + s.size, 0);
           const stats = { clip: several ? `${ctx.name}/${id}` : id, kind: p.kind, workers, cached: false, frames: file.durationFrames, bytes, seconds: (performance.now() - started) / 1000,
@@ -3821,17 +4033,23 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       if (signal.aborted) throw new Error('cancelled');
       if (failed) throw failed;
 
-      update(job, { phase: 'encoding', phaseProgress: null, progress: 0.9, rate: 0, etaMs: null });
-      const others = [...owner.keys()].filter((f) => f.job.kind !== 'render' && f.job.kind !== 'link');
+      update(job, { phase: 'encoding', phaseProgress: null, progress: bar?.media(0) ?? 0.9, rate: 0, etaMs: null });
       /** @type {{ browser?: import('playwright-core').Browser }} */
       const raster = {};
       try {
-        await writeNleMedia(others, signal, async (file) => {
+        await writeNleMedia(others, signal, async (file, partial) => {
           const make = file.job;
           const to = staged(file);
-          phase(job, make.kind === 'copy' || make.kind === 'stem' ? 'copying' : 'encoding');
+          // The whole source is processed, even when a draft uses only a short excerpt of it.
+          const seconds = make.kind === 'transcode' && make.segment ? make.segment.seconds : file.durationFrames / rate.fps;
+          const onTime = app && seconds > 0 ? (/** @type {number} */ time) => partial(time / seconds) : undefined;
+          phase(job, make.kind === 'copy' || make.kind === 'remux' || make.kind === 'stem' ? 'copying' : 'encoding');
           /* a clone where the disk makes one (clone.mjs): at once, and no more room taken */
           if (make.kind === 'copy') await cloneFile(make.from, to);
+          /* the first picture and every sound, as they are; subtitles and attachments stay behind. HEVC tagged hvc1,
+             the one Apple's decoders (剪映 on a Mac) read */
+          else if (make.kind === 'remux') await run(['-i', make.from, '-map', '0:v:0', '-map', '0:a?', '-c', 'copy',
+            ...(make.hevc ? ['-tag:v', 'hvc1'] : []), '-movflags', '+faststart', to], signal, undefined, onTime);
           else if (make.kind === 'draft-timed-footage') await writeDraftTimedFootage(make, to, signal, run);
           else if (make.kind === 'draft-audio-slice') await run(draftAudioSliceArgs(make, to), signal);
           else if (make.kind === 'stem') await cloneFile(/** @type {string} */ (ownerOf(file).ctx.stems.get(make.role)), to);
@@ -3848,12 +4066,15 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             });
             await cloneFile(picture, to);
           } else if (make.kind === 'raster') {
-            raster.browser ??= await launch();
-            await rasterize(raster.browser, make.from, make.w, make.h, to);
+            await lasting(job, signal, async () => {
+              if (!raster.browser?.isConnected()) raster.browser = await launch();
+              phase(job, 'encoding');
+              await rasterize(raster.browser, make.from, make.w, make.h, to);
+            });
           } else if (make.kind === 'transcode') {
             const finish = process.platform === 'darwin' ? startMediaCopy('transcode', !!make.segment, copyObserver(job)) : undefined;
             try {
-              await transcode(make, to, signal, file.video, Boolean(app));
+              await transcode(make, to, signal, { video: file.video, premultiplied: Boolean(app), onTime, onEncoder: encoder => update(job, { encoder }) });
               finish?.('made', to);
             } catch (error) {
               finish?.(signal.aborted ? 'cancelled' : 'failed');
@@ -3863,8 +4084,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
             if (!app && !fcp && !otio && file.video && !make.segment) file.timecode = (await probeSource(to, false, probeSignal)).timecode;
           }
         }, (completed) => {
-          const progress = app ? (900 + Math.floor(80 * completed / others.length)) / 1000
-            : Math.floor((0.9 + 0.08 * (completed / others.length)) * 100) / 100;
+          // Keep sub-percent motion for progressAt even while the tray shows the same rounded number.
+          const progress = bar?.media(completed) ?? Math.floor((0.9 + 0.08 * (completed / others.length)) * 100) / 100;
           if (process.platform !== 'win32' || progress !== job.progress) update(job, { progress });
         });
       } finally {
@@ -3894,8 +4115,9 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         /* the project fonts its texts are in, beside its media (the draft names them where it will be) */
         if (textFonts.size) await mkdir(join(staging, 'media', 'fonts'), { recursive: true });
         for (const [from, name] of textFonts) await cloneFile(from, join(staging, 'media', 'fonts', name));
-        /* the app on Windows reads draft_content.json, on a Mac draft_info.json: the same draft in both. Several
-           timelines: one draft, each in Timelines/<its id>/, the first the draft's own (jianying.mjs) */
+        /* the draft in the one file the app on this computer reads and saves (jianying.mjs draftFile): a copy under
+           the other name would stay as exported and bring the draft back so. Several timelines: one draft, each in
+           Timelines/<its id>/, the first the draft's own (jianying.mjs) */
         const library = draftLibrary();
         const drafts = timelines.map((t) => ({ t, id: randomUUID().toUpperCase() }));
         /* the subtitles' language: a translation shown alone is in its own; else told from the words (jianying.mjs) */
@@ -3914,9 +4136,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
           await writeFile(join(staging, 'draft_cover.jpg'), draftCover);
           made[0].meta.draft_cover = 'draft_cover.jpg';
         }
-        const info = JSON.stringify(made[0].info);
-        await writeFile(join(staging, 'draft_info.json'), info, 'utf8');
-        await writeFile(join(staging, 'draft_content.json'), info, 'utf8');
+        await writeFile(join(staging, draftFile()), JSON.stringify(made[0].info), 'utf8');
         await writeFile(join(staging, 'draft_meta_info.json'), JSON.stringify(made[0].meta), 'utf8');
         if (several) {
           for (const [i, { id }] of drafts.entries()) {
@@ -3994,7 +4214,7 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
         return names.filter((n) => !isCompanion(n, all));
       };
       const media = existsSync(join(final, 'media')) ? (await namesIn(join(final, 'media'))).sort().map((n) => join(final, 'media', n)) : [];
-      const first = app ? 'draft_info.json' : fcp ? '.fcpxml' : otio ? '.otio' : '.xml';
+      const first = app ? draftFile() : fcp ? '.fcpxml' : otio ? '.otio' : '.xml';
       const top = (await namesIn(final)).filter((n) => n !== 'media').sort((a, b) => Number(!a.endsWith(first)) - Number(!b.endsWith(first)) || a.localeCompare(b));
       /* the XML (the draft) first: "Show in Finder" shows the first */
       const outputs = [...top.map((n) => join(final, n)), ...media];
@@ -4254,19 +4474,28 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       const error = full ? 'the disk is full: free up some space, then export again'
         : lowMemory ? 'this computer is out of memory: close some apps, or lower the resolution, then export again'
         : graphicsStuck ? 'the graphics stopped answering as the export got ready: update the graphics driver, then export again' : said;
+      const probeFailure = e instanceof UnavailableMediaError ? e.probeFailure : undefined;
+      // Resolve the worker's clip ID against the queued snapshot, never a changed project or an error string.
+      let pageReadyFailure = e instanceof ClipPageReadyError ? e.detail : undefined;
+      if (e instanceof FrameError && e.pageReadyClip !== undefined && timeline && job.ask.kind === 'video' && !job.ask.clip) {
+        const clip = readFilmFile(timeline).doc?.tracks.flatMap(track => track.clips).find(row => row.id === e.pageReadyClip);
+        if (clip && kindOf(clip) === 'page') pageReadyFailure = pageReadyDetail(clip, e);
+      }
       update(job, abort.signal.aborted ? { ...ended, status: 'cancelled' } : { ...ended, status: 'failed', error,
         ...(e instanceof OutputFolderError ? { destinationAccess: e.reason } : {}),
         ...(full ? { diskFull: true } : {}), ...(lowMemory ? { lowMemory } : {}), ...(graphicsStuck ? { graphicsStuck } : {}),
         ...(e instanceof MissingAudioTrackError ? { missingAudioTrack: e.detail } : {}),
         ...(unavailable ? { unavailableMedia: unavailable } : {}),
+        ...(probeFailure ? { probeFailure } : {}),
         ...(e instanceof CaptionSourceError ? { captionSourceFailure: e.detail } : {}),
         ...(e instanceof MissingProjectFilesError ? { missingProjectFiles: e.files } : {}),
         ...(e instanceof TimelineContentError ? { timelineFailure: e.reason } : {}),
-        ...(e instanceof ClipPageReadyError ? { pageReadyFailure: e.detail } : {}),
+        ...(pageReadyFailure ? { pageReadyFailure } : {}),
         ...(e instanceof NleRendererClipError ? { rendererClipFailure: e.detail } : {}),
         ...(job.ask.kind === 'video' && !job.ask.clip && e instanceof PageFrameError && e.pageFrameFailure
           ? { pageFrameFailure: e.pageFrameFailure } : {}) });
       if (!abort.signal.aborted) recordProblem({ area: 'export', step: job.ask.kind, what: said, project: root,
+        stderr: probeFailure?.stderr, stdoutTail: probeFailure?.stdoutTail,
         code: full ? 'ENOSPC' : /** @type {{ code?: string }} */ (e)?.code ?? `export-${failedPhase}` });
     } finally {
       video?.worker?.discard();
@@ -4291,6 +4520,8 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
     /** @type {ExportJob} */
     const job = {
       id: randomBytes(6).toString('hex'), project: project.id, name: project.name, label: ask.label ?? '', kind: ask.kind, ask,
+      // Project backups and source copies read files directly. A Community video can also be an index page with no film.
+      ...(ask.kind !== 'media' && (timeline !== undefined || films) ? { timelineCaptured: true } : {}),
       status: 'waiting', progress: 0, phase: null, phaseAt: null, phaseProgress: null, audioPhase: null, framesDone: 0, framesTotal: 0, rate: 0, etaMs: null, encoder: null,
       outputs: [], bytes: null, alpha: null, at: Date.now(), startedAt: null, finishedAt: null,
     };
@@ -4506,6 +4737,11 @@ export function createExports({ onChange = () => {}, captions = subtitlesForExpo
       return { subtitles: info ? filmSubtitleShown(info.cues, info.style).filter((cue) => cue.durMs > 0 && cue.text.trim()).length : 0,
         captionTracks: Boolean(info?.tracks) };
     },
+    /** @param {string} project @param {string} id */
+    seeking(project, id) {
+      const job = jobs.find(j => j.id === id && j.project === project && j.status === 'running');
+      if (job) seekHints.get(job)?.();
+    },
     /** Whether an export is being prepared, waiting or running. @param {string} [id] */
     busy: (id) => id === undefined ? preparing.size > 0 || work.size > 0
       : [...preparing.values()].some((request) => request.project === id)
@@ -4544,15 +4780,18 @@ function startVideoWorker() {
  * @returns {Promise<{ out: string, encoder: string, lines: string[], ranges?: [number, number][] }>}
  */
 function render(args, opts, prepared) {
-  const { signal, onProgress, onPrepare, onSoftware, onEncoder, onPhase, onAudioPhase, onChunkRoute, onMediaCopy, onWorkerLimit, onKept, ...rest } = opts;
+  const { signal, onProgress, onPrepare, onSoftware, onEncoder, onPhase, onAudioPhase, onChunkRoute, onMediaCopy, onWorkerLimit, onKept, onSeekHint, ...rest } = opts;
   return new Promise((done, fail) => {
     if (signal?.aborted) return fail(new Error('cancelled'));
     const child = prepared?.take() ?? startVideoWorker();
+    if (process.platform === 'win32') onSeekHint?.(() => {
+      if (child.connected && !signal?.aborted) child.send({ type: 'seeking' }, () => {});
+    });
     let said = '';
     child.stderr?.on('data', (d) => { said = (said + d).slice(-4000); process.stderr.write(d); });
     let settled = false;
     /** @param {() => void} end */
-    const settle = (end) => { if (settled) return; settled = true; signal?.removeEventListener('abort', cancel); end(); };
+    const settle = (end) => { if (settled) return; settled = true; onSeekHint?.(null); signal?.removeEventListener('abort', cancel); end(); };
     function cancel() {
       if (child.connected) child.send({ type: rest.resumeAs && signal.reason === STUDIO_SHUTDOWN ? STUDIO_SHUTDOWN : 'cancel' });
       /* its browsers and encoders with it: on Windows ending a process leaves its children running */

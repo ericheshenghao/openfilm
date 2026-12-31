@@ -2,8 +2,8 @@
 
 import * as React from 'react';
 import {
-  AudioLines, Captions, ChevronDown, CornerDownRight, ChevronRight, Circle, CircleCheck, CircleDot, Clapperboard, Ear, Eye, FilePen, FileSearch,
-  FileText, Globe, ImagePlus, Languages, Layers, MessageCircleQuestion, Mic, Music, Pause, PenLine, Play, Search, SquareTerminal,
+  AudioLines, Captions, Check, ChevronDown, Copy, CornerDownRight, ChevronRight, Circle, CircleAlert, CircleCheck, CircleDot, Clapperboard, Ear, Eye, FilePen, FileSearch,
+  FileText, Globe, ImagePlus, Languages, Layers, MessageCircleQuestion, Mic, Music, Pause, PenLine, Play, RotateCw, Search, SquareTerminal,
   UserRound, Video, type LucideIcon,
 } from 'lucide-react';
 import type { AgentActAsset } from '@openfilm/shared';
@@ -11,7 +11,10 @@ import { Markdown } from './Markdown';
 import { AttachmentPreview } from './AttachmentPreview';
 import { elapsedLabel, useTick } from './useTicker';
 import { useT } from '@/i18n';
-import { actGroupParts, buildRuns, EPHEMERAL_ACT_LABELS, idleStatus, pendingWork } from '@/lib/agent-activity-runs';
+import type { LocalStall } from '@/lib/desktop-bridge';
+import { disconnectStalledSession, keepWaitingForModel } from '@/lib/local-agent-run';
+import { CopyDiagnostics } from './CopyDiagnostics';
+import { actGroupParts, buildRuns, EPHEMERAL_ACT_LABELS, idleStatus, pendingWork, stepLabel, unfinished, type ActivityRunItem } from '@/lib/agent-activity-runs';
 import { StickToBottomContext } from './useStickToBottom';
 import { WaitingContext } from '@/lib/developer';
 
@@ -24,12 +27,18 @@ import { WaitingContext } from '@/lib/developer';
  * sight does not depend on anyone guarding a switch.
  *
  * No expandable input / output here, no ✓/✗. One row is one plain sentence. Acts finished back to back
- * fold into one row that opens on click, including while they run, like Cursor's step summary.
+ * fold into one row that opens on click, including while they run.
  */
 
-export interface AgentActivityItem {
-  /** thought / plan only come from an agent on the user's machine (see TranscriptItem in agent-transcript). */
-  kind: 'text' | 'act' | 'notice' | 'thought' | 'plan';
+export interface ChatTurnAnchorInfo {
+  turnId: string;
+  turnLabel: string;
+}
+
+/** Provides the enclosing turn's anchor identity to assistant text blocks without breaking ROW_ELEMENTS caching. */
+export const ChatTurnAnchorContext = React.createContext<ChatTurnAnchorInfo | null>(null);
+
+export interface AgentActivityItem extends ActivityRunItem {
   /**
    * i18n token.
    *   · act    — `act.<name>`, a closed set (see AGENT_ACTS in @openfilm/shared)
@@ -47,7 +56,7 @@ export interface AgentActivityItem {
   detail?: string;
   plan?: Array<{ content: string; status: 'pending' | 'in_progress' | 'completed' }>;
   /** The question the agent asks the user (chat.ask). */
-  ask?: { question: string; options: Array<{ label: string; description?: string }>; answer?: string; status?: 'answered' | 'skipped' | 'timeout' };
+  ask?: { question: string; options: Array<{ label: string; description?: string }>; answer?: string; status?: 'answered' | 'skipped' | 'closed' | 'timeout' };
   /** The asset this step made. */
   asset?: AgentActAsset;
   turnNo?: number;
@@ -134,6 +143,7 @@ const AgentActivityRow = React.memo(function AgentActivityRow({
   items: AgentActivityItem[];
 }) {
   const t = useT();
+  const turnAnchor = React.useContext(ChatTurnAnchorContext);
   const item = items[0];
   if (!item) return null;
 
@@ -153,14 +163,40 @@ const AgentActivityRow = React.memo(function AgentActivityRow({
     );
   }
 
+  if (item.kind === 'input') {
+    // Pending follow-ups appear in order over the composer until delivered or marked unsent.
+    if (item.inputState === 'followUp') return null;
+    const text = item.text ?? '';
+    return (
+      <div className="group/input flex flex-col items-end gap-0.5 py-1.5" data-role="user" data-input-state={item.inputState ?? 'sent'}>
+        <p className="max-w-[88%] whitespace-pre-wrap break-words rounded-[12px] border border-[var(--border)] bg-[var(--chat-message-bg)] px-3 py-2 text-[14px] leading-[1.65] text-[var(--text)]">{text}</p>
+        <div className="flex items-center gap-1 text-[11.5px] text-[var(--text-faint)]">
+          <span className="opacity-0 group-hover/input:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+            <CopyButton text={text} input />
+          </span>
+          <span role="status">{t(`activityInput.${item.inputState ?? 'sent'}`)}</span>
+        </div>
+      </div>
+    );
+  }
+
   if (item.kind === 'text') {
     /* Agent text is markdown. As plain text, `**bold**`, `###` and `>` would show raw and paragraphs would
        need splitting by hand; block parsing also drops extra blank lines. */
     const text = item.text ?? '';
     if (!text.trim()) return null;
+    const messageId = turnAnchor ? `${turnAnchor.turnId}:${item.id ?? 'text'}` : undefined;
     return (
-      <div className="py-1.5">
-        <Markdown text={text} />
+      <div
+        className={item.phase === 'commentary' ? 'py-1.5 opacity-80' : 'py-1.5'}
+        data-phase={item.phase}
+        {...(messageId ? {
+          'data-role': 'assistant',
+          'data-message-id': messageId,
+          'data-turn-label': turnAnchor?.turnLabel ?? '',
+        } : {})}
+      >
+        <Markdown text={text} selectionAnchor={Boolean(messageId)} />
       </div>
     );
   }
@@ -168,10 +204,34 @@ const AgentActivityRow = React.memo(function AgentActivityRow({
   if (item.kind === 'plan') return <PlanRow item={item} />;
   /* A lone act that made something folds too: its player would otherwise vanish the moment a second act
      joins the run and the row turns into a closed group (a live row may change, never disappear). */
-  if (items.length > 1 || (item.kind === 'act' && item.asset)) return <ActGroup items={items} />;
+  if (items.length > 1 || (item.kind === 'act' && item.asset && !unfinished(item))) return <ActGroup items={items} />;
   if (item.kind === 'thought') return <ThoughtRow item={item} />;
   return <ActRow item={item} />;
 });
+
+/** Copy button: shows a tick once copied. */
+export function CopyButton({ text, input }: { text: string; input?: boolean }) {
+  const t = useT();
+  const [copied, setCopied] = React.useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
+  };
+  const label = t(copied ? 'turnFrame.copied' : input ? 'conversationMenu.copy' : 'turnFrame.copy');
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      aria-label={label}
+      title={label}
+      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
+    >
+      {copied ? <Check size={13} /> : <Copy size={13} />}
+    </button>
+  );
+}
 
 /** "3m 40s", "48s". Readable in every language and never widens a row. */
 export function formatWorkDuration(ms: number): string {
@@ -186,7 +246,7 @@ export function formatWorkDuration(ms: number): string {
  * The agent thought for a while (only a local Codex / Claude Code reports this).
  *
  * While thinking, one shimmering row; then "Thought for 6s", which opens to the agent's own reasoning in
- * muted gray. That text is written for itself, so it starts closed, as Codex and Claude Code show it.
+ * muted gray. That text is written for itself, so it starts closed.
  */
 function ThoughtRow({ item }: { item: AgentActivityItem }) {
   const t = useT();
@@ -289,6 +349,7 @@ const ACT_ICONS: Record<string, LucideIcon> = {
   'act.files.search': FileSearch,
   'act.files.edit': FilePen,
   'act.command.run': SquareTerminal,
+  'act.external': Layers,
   'act.chat.ask': MessageCircleQuestion,
 };
 
@@ -387,12 +448,9 @@ function ActGroup({ items }: { items: AgentActivityItem[] }) {
 /**
  * One thing the agent is doing or has done.
  *
- * Finished rows just sit there: no tick, no red. A failed step means nothing actionable to someone who
- * does not code; the agent usually fixes it next, and a red cross only suggests the film is broken. When
- * the turn really fails, a generic message shows above the composer.
+ * A failed step looks like any other (agent-activity-runs `unfinished`): the agent finds another way to finish.
  *
- * The same row stays in place from start to finish. Only its label and clock change; typography, icon,
- * spacing stay the same. The description follows the visible label, without invisible text reserving a gap.
+ * The same row stays in place from start to finish. A browser failure adds a localized reason below its action.
  *
  * The description (a narration line, a sound or picture description) is film content: it gets quotes and
  * reads apart from the act name. What the act made hangs under the row: images as thumbnails, sounds play
@@ -400,10 +458,18 @@ function ActGroup({ items }: { items: AgentActivityItem[] }) {
  */
 function ActRow({ item }: { item: AgentActivityItem }) {
   const t = useT();
+  const issue = unfinished(item);
+  const failure = item.browserFailure;
+  const label = failure ? `browserStep.action.${failure.action}` : actCopyKey(stepLabel(item), item.pending);
   return (
     <div className="min-w-0 py-1">
-      <ActivityLine Icon={ACT_ICONS[item.label]} label={t(actCopyKey(item.label, item.pending))} query={item.query}
-        detail={item.detail} since={item.pending ? item.startedAt : undefined} activity={item} />
+      <ActivityLine Icon={issue ? CircleAlert : ACT_ICONS[item.label]} label={t(label)} query={failure ? undefined : item.query}
+        detail={failure ? undefined : item.detail} since={item.pending ? item.startedAt : undefined} activity={item} />
+      {failure ? (
+        <div data-browser-reason="" className="ml-[21px] text-[13px] leading-5 text-[var(--text-muted)]">
+          {t(`browserStep.reason.${failure.reason}`)}
+        </div>
+      ) : null}
       {item.asset || item.ask?.status ? (
         <div className="ml-[21px]">
           {item.asset ? <AssetPreview asset={item.asset} /> : null}
@@ -424,10 +490,12 @@ function ActivityLine({ Icon, label, query, detail, since, activity, shimmer = f
   activity?: AgentActivityItem;
   shimmer?: boolean;
 }) {
+  const t = useT();
+  const progress = activity?.pending && activity.progress != null ? Math.round(activity.progress * 100) : null;
   return (
     <div role={activity ? undefined : 'status'} data-activity-header={activity ? '' : undefined}
-      data-activity-id={activity?.id} aria-busy={activity ? Boolean(activity.pending) : undefined}
-      className="flex h-6 min-w-0 items-center gap-2 text-[14px] leading-6 text-[var(--text-faint)]">
+      data-activity-id={activity?.id} data-outcome={activity?.outcome} aria-busy={activity ? Boolean(activity.pending) : undefined}
+      className={`flex h-6 min-w-0 items-center gap-2 text-[14px] leading-6 ${activity?.browserFailure && unfinished(activity) ? 'text-[var(--text)]' : 'text-[var(--text-faint)]'}`}>
       {Icon ? <Icon size={13} className="shrink-0" aria-hidden /> : null}
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
         <span data-activity-label="" className={`min-w-0 truncate ${query || detail ? 'max-w-[75%] shrink-0' : ''} ${shimmer ? 'text-sweep' : ''}`}>
@@ -436,14 +504,18 @@ function ActivityLine({ Icon, label, query, detail, since, activity, shimmer = f
         {query ? <span className="min-w-0 truncate opacity-80" title={query}>{activity ? `“${query}”` : query}</span> : null}
         {detail ? <span className="min-w-0 truncate font-mono text-[12.5px] opacity-80" title={detail}>{detail}</span> : null}
       </div>
-      <span className="flex w-12 shrink-0 justify-end">
-        {since != null ? <PendingElapsed startedAt={since} /> : null}
-      </span>
+      {progress != null ? (
+        <span role="progressbar" aria-label={label} aria-valuenow={progress}
+          className="shrink-0 text-[12px] tabular-nums">{progress}%</span>
+      ) : null}
+      {activity?.outcome === 'interrupted' ? (
+        <span className="shrink-0 text-[12px] font-medium text-[var(--text-muted)]">{t('activityStep.interrupted')}</span>
+      ) : <span className="flex w-12 shrink-0 justify-end">{since != null ? <PendingElapsed startedAt={since} /> : null}</span>}
     </div>
   );
 }
 
-/** After a question: the answer (verbatim), or skipped / timed out, in which case the agent went on with its own judgment. */
+/** After a question: the answer (verbatim), closed (the agent still waits), or skipped / timed out. */
 function AskOutcome({ ask }: { ask: NonNullable<AgentActivityItem['ask']> }) {
   const t = useT();
   if (ask.status === 'answered' && ask.answer) {
@@ -454,10 +526,11 @@ function AskOutcome({ ask }: { ask: NonNullable<AgentActivityItem['ask']> }) {
       </div>
     );
   }
+  const key = ask.status === 'timeout' ? 'turnAsk.timedOut' : ask.status === 'closed' ? 'turnAsk.closed' : 'turnAsk.skipped';
   return (
     <div className="mt-1 flex items-center gap-1.5 text-[var(--text-faint)]">
       <CornerDownRight size={13} aria-hidden className="shrink-0" />
-      <span>{t(ask.status === 'timeout' ? 'turnAsk.timedOut' : 'turnAsk.skipped')}</span>
+      <span>{t(key)}</span>
     </div>
   );
 }
@@ -622,6 +695,77 @@ function togglePlayer(url: string, owner: string): void {
   notifyPlayer();
 }
 
+/** A timed-out turn's one-line status, replacing StatusLine (not a card above the composer): details on demand. */
+export function StallLine({ stall, turnId, onRetry, onStop }: { stall: LocalStall; turnId: string; onRetry?: () => void; onStop?: (id: string) => void }) {
+  const t = useT();
+  const [open, setOpen] = React.useState(false);
+  const stopping = stall.phase === 'stopping';
+  const m = Math.max(1, Math.round((stall.timeoutMs || stall.waitedMs || 300_000) / 60_000));
+  const s = Math.max(1, Math.round((stall.waitedMs || stall.timeoutMs || 0) / 1000));
+  const ms = stall.timeoutMs || 300_000;
+  const clock = `${Math.floor(ms / 60_000)}m ${String(Math.round(ms / 1000) % 60).padStart(2, '0')}s`;
+  const agent = stall.agentLabel || 'Codex';
+  const waited = Math.max(1, Math.floor(stall.waitedMs / 60_000));
+  const fill = (key: string) => t(key).replace('{agent}', agent).replace('{m}', String(m)).replace('{waited}', String(waited));
+  if (stall.phase === 'waiting') {
+    const waitId = stall.waitId;
+    return (
+      <div data-model-wait className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-5 text-[var(--text-muted)]">
+        <span role="status" className="min-w-0 flex-[1_1_200px]">
+          {fill(stall.timeoutMs ? 'act.stall.waiting' : 'act.stall.ongoing')}
+        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          {waitId && stall.timeoutMs > 0 ? (
+            <button type="button" data-keep-waiting onClick={() => { void keepWaitingForModel(turnId, waitId); }}
+              className="rounded-md bg-[var(--primary)] px-2 py-0.5 font-medium text-[var(--on-primary)] hover:bg-[var(--primary-hover)]">
+              {t('act.stall.keepWaiting')}
+            </button>
+          ) : null}
+          {onStop ? <button type="button" data-stop-waiting onClick={() => onStop(turnId)}
+            className="rounded-md px-2 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">{t('act.stall.stopNow')}</button> : null}
+        </div>
+      </div>
+    );
+  }
+  const cause = fill(stopping ? 'act.stall.stopping' : stall.manualStopped ? 'act.stall.manual' : 'act.stall.stopped');
+  return (
+    <div data-stall-row className="min-w-0">
+      <div className="flex min-h-6 min-w-0 flex-nowrap items-center gap-1 text-[13px] leading-6" data-stall-line>
+        <CircleAlert size={12} className="shrink-0 text-[var(--err)]" aria-hidden />
+        <span className="shrink-0 text-[12px] font-medium text-[var(--err)]">{t('act.stall.label')}</span>
+        <span className="shrink-0 text-[12px] text-[var(--text-faint)]">·</span>
+        <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--text-muted)]" title={cause}>{cause}</span>
+        <span className="flex shrink-0 items-center gap-0.5">
+          <span className="text-[11.5px] tabular-nums text-[var(--text-faint)]">{clock}</span>
+          <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)}
+            className="flex h-6 shrink-0 items-center rounded-md px-1 text-[12px] text-[var(--text-muted)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text)]">
+            {t(open ? 'act.stall.hideDetails' : 'act.stall.details')}
+          </button>
+          {stopping && !stall.manualStopped ? (
+            <button type="button" onClick={() => { void disconnectStalledSession(turnId); }}
+              className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--err)] px-1.5 text-[12px] font-medium text-white transition hover:brightness-110">
+              {t('act.stall.stopNow')}
+            </button>
+          ) : !stopping && onRetry ? (
+            <button type="button" onClick={onRetry}
+              className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--primary)] px-1.5 text-[12px] font-medium text-[var(--on-primary)] transition hover:bg-[var(--primary-hover)]">
+              <RotateCw size={11} aria-hidden />{t('project.retry')}
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {open ? (
+        <div className="ml-[19px] border-l-[1.5px] border-[var(--border-strong)] py-1 pl-2.5 text-[12px] leading-relaxed text-[var(--text-muted)]" data-stall-detail>
+          <div className="flex gap-x-2"><span className="w-14 shrink-0 text-[var(--text-faint)]">{t('act.stall.stepK')}</span><span className="min-w-0 flex-1">{t('act.stall.stepV').replace('{agent}', agent).replace('{step}', stall.step)}</span></div>
+          <div className="flex gap-x-2"><span className="w-14 shrink-0 text-[var(--text-faint)]">{t('act.stall.waitK')}</span><span className="min-w-0 flex-1">{t('act.stall.waitV').replace('{s}', String(s)).replace('{m}', String(m))}</span></div>
+          {stall.log ? <div className="flex gap-x-2"><span className="w-14 shrink-0 text-[var(--text-faint)]">{t('act.stall.logK')}</span><span className="min-w-0 flex-1 break-words">{t('act.stall.logV').replace('{path}', stall.log)}</span></div> : null}
+          {!stopping ? <CopyDiagnostics /> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * While a turn runs, the single row underneath: what is happening now.
  *
@@ -631,9 +775,10 @@ function togglePlayer(url: string, owner: string): void {
  *   · thinking: "Thinking";
  *   · neither: the caller's text (reconnecting and the like), else "Thinking".
  *
- * `ownAgent`: the turn runs on the app's own agent (see IdleStatus).
+ * `ownAgent`: the turn runs on the app's own agent (see IdleStatus). `toolRunning`: one of its tools runs, also one
+ * with no row in the conversation (told plainly): however long that takes, it is work.
  */
-export function StatusLine({ items, fallback, ownAgent = false }: { items: AgentActivityItem[]; fallback?: string | null; ownAgent?: boolean }) {
+export function StatusLine({ items, fallback, ownAgent = false, toolRunning = false }: { items: AgentActivityItem[]; fallback?: string | null; ownAgent?: boolean; toolRunning?: boolean }) {
   const t = useT();
   const running = React.useMemo(() => pendingWork(items), [items]);
   /* The last time anything happened: each new item (text, an act starting or finishing) gives the list a new identity */
@@ -654,9 +799,14 @@ export function StatusLine({ items, fallback, ownAgent = false }: { items: Agent
      paragraph, say nothing for a while (the seconds spent wrapping up a turn, or an act about to start)
      and say "Working" only once it is quiet. */
   let last: AgentActivityItem | undefined;
-  for (let i = items.length - 1; i >= 0; i -= 1) if (items[i]!.kind !== 'notice') { last = items[i]; break; }
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]!;
+    if (item.kind === 'notice' || item.inputState) continue;
+    last = item;
+    break;
+  }
   if (last?.kind === 'text' && last.pending) return null;
-  return <IdleStatus since={changedAt} quietFirst={last?.kind === 'text'} ownAgent={ownAgent} />;
+  return <IdleStatus since={changedAt} quietFirst={last?.kind === 'text'} ownAgent={ownAgent && !toolRunning} />;
 }
 
 /** How long after a paragraph before saying "Working". */
@@ -670,9 +820,9 @@ const AFTER_TEXT_MS = 5_000;
  * the row stays: "Working" plus the seconds since the last activity, "Still working" after half a minute
  * of quiet. A moving clock shows it is alive.
  *
- * The app's own agent says "Waiting for the model" after two minutes, with why as the row's faint words: some
- * models think for minutes before the first word. Those words go in the row, not on a line of their own, so it
- * stays one row high.
+ * The app's own agent, none of its tools running, says "Waiting for the model" after two minutes, with why as the
+ * row's faint words: some models think for minutes before the first word. Those words go in the row, not on a line of
+ * their own, so it stays one row high.
  */
 function IdleStatus({ since, quietFirst = false, ownAgent = false }: { since: number; quietFirst?: boolean; ownAgent?: boolean }) {
   const t = useT();

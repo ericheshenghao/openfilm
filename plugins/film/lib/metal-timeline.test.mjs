@@ -53,6 +53,20 @@ test('long runs, dense cuts and moving overlays have bounded windows with no hol
   assert.equal(chunks.filter(c => c.mode === 'motion').length, 5);
 });
 
+test('moving pages drawn as they are composed are divided among the windows, with the still ones between them', () => {
+  const clips = [{ ...video, b: 900 }, { ...page, b: 100, moving: true }, { ...page, a: 150, b: 200 }, { ...page, a: 260, b: 900, moving: true }];
+  const kept = metalChunks(clips, 0, 900, 30), live = metalChunks(clips, 0, 900, 30, 0, 3, true);
+  assert.ok(kept.filter(c => c.mode === 'motion').every(c => c.b - c.a <= 32));
+  /* two seconds of what is drawn; what stands costs next to nothing and goes with it */
+  assert.deepEqual(spans(live), [[0, 60, 'motion'], [60, 260, 'motion'], ...Array.from({ length: 11 }, (_, i) => [260 + i * 60, Math.min(900, 320 + i * 60), 'motion'])]);
+  assert.ok(live.every(c => c.pages));
+  /* one that never moves is composed as ever, and what a browser draws whole stays apart */
+  const still = [{ ...video, b: 900 }, { ...page, b: 900 }];
+  assert.deepEqual(metalChunks(still, 0, 900, 30, 0, 3, true), metalChunks(still, 0, 900, 30));
+  assert.deepEqual(spans(metalChunks([...clips, { ...page, a: 300, b: 310, blocked: true }], 0, 900, 30, 0, 3, true)).filter(([a]) => a >= 250 && a < 320),
+    [[260, 300, 'motion'], [300, 310, 'browser'], [310, 370, 'motion']]);
+});
+
 test('Windows bounds both footage and CSS windows by the NV12 transfer budget', () => {
   const clips = [{ ...video, b: 500 }, { ...page, a: 100, b: 239, moving: true }];
   const chunks = metalChunks(clips, 0, 500, 60, 86);
@@ -69,6 +83,23 @@ test('Windows bounds both footage and CSS windows by the NV12 transfer budget', 
     }
     assert.equal(next, 500);
   }
+});
+
+test('long scripted runs share the regular render budget without joining across a native shot', () => {
+  const fps = 30, last = 33096;
+  const chunks = metalChunks([
+    { ...page, b: 32607, blocked: true },
+    { ...video, a: 32607, b: 32718 },
+    { ...page, a: 32718, b: last, moving: true },
+    { ...video, a: 33000, b: last, blocked: true, file: 'tail.mov' },
+  ], 0, last, fps);
+  assert.equal(chunks.length, 112);
+  assert.deepEqual(spans(chunks.slice(-4)), [[32400,32607,'browser'], [32607,32718,'metal'],
+    [32718,33018,'browser'], [33018,33096,'browser']]);
+  for (const c of chunks.slice(-2)) assert.deepEqual([...c.files], ['tail.mov']);
+  assert.equal(chunks.filter(c => c.mode === 'browser').reduce((n,c) => n + c.b - c.a, 0), 32985);
+  const mostlyVideo = metalChunks([{ ...video, b: last }, { ...page, blocked: true, b: 300 }], 0, last, fps);
+  assert.equal(mostlyVideo.filter(c => c.mode === 'browser').length, 5, 'keep a short effect parallel');
 });
 
 const mac = process.platform === 'darwin' && process.arch === 'arm64'
@@ -94,7 +125,7 @@ test('a long movie routes one unsupported effect through the browser and resumes
         return execFileSync('ffmpeg', ['-v', 'error', '-i', out, '-vf', 'scale=8:4', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']);
       };
       const tracks = [
-        { clips: [{ id: 'blue', src: 'blue.mp4', at: 30.125, time: [0, 0.75], style: 'filter:blur(2px)' }] },
+        { clips: [{ id: 'blue', src: 'blue.mp4', at: 30.125, time: [0, 0.75], style: 'clip-path: path("M0 0h320v180h-320z")' }] },
         { clips: [{ id: 'red', src: 'red.mp4', time: [0, 65] }] },
       ];
       assert.equal(pageFilm(filmHtml({ stage, tracks })), false);

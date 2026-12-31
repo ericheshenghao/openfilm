@@ -22,6 +22,56 @@ function fixture({ prepareRestart = async () => ({ ok: true }), install, mac = t
   return { controller, updater, nativeUpdater, calls, downloaded, finish: (result) => finish(result) };
 }
 
+test('the first check loads the updater once and subscribes before checking, even when two checks race', async () => {
+  let loads = 0, checks = 0;
+  const updater = new EventEmitter();
+  updater.checkForUpdates = async () => {
+    checks++;
+    updater.emit('checking-for-update');
+    updater.emit('update-not-available');
+  };
+  const controller = createUpdateController({
+    loadUpdater: async () => { loads++; return updater; },
+    version: '1.0.0', onChange: () => {}, failedVersion: '1.1.0',
+    prepareRestart: async () => ({ ok: true }), install: () => {},
+  });
+  assert.equal(controller.snapshot().status, 'idle');
+  assert.equal(loads, 0);
+  const first = controller.check();
+  controller.setChannel('beta');
+  const second = controller.check();
+  for (const state of await Promise.all([first, second])) {
+    assert.equal(state.status, 'current');
+    assert.equal(state.channel, 'beta');
+  }
+  assert.equal(checks, 1);
+  await controller.check();
+  assert.equal(checks, 2);
+  assert.equal(loads, 1);
+  assert.equal(updater.listenerCount('error'), 1);
+  assert.equal(updater.autoInstallOnAppQuit, true);
+  assert.equal(updater.allowDowngrade, false);
+  updater.emit('update-downloaded', { version: '1.1.0' });
+  assert.equal(controller.snapshot().error, 'install-failed');
+  assert.equal((await controller.restart()).ok, true);
+});
+
+test('a startup dependency error is reported at check time and can be retried', async () => {
+  let loads = 0;
+  const updater = new EventEmitter();
+  updater.checkForUpdates = async () => updater.emit('update-not-available');
+  const controller = createUpdateController({
+    loadUpdater: async () => {
+      if (++loads === 1) throw new Error('private installation path');
+      return updater;
+    },
+    version: '1.0.0', onChange: () => {}, prepareRestart: async () => ({ ok: true }), install: () => {},
+  });
+  assert.equal((await controller.check()).error, 'failed');
+  assert.equal((await controller.check()).status, 'current');
+  assert.equal(loads, 2);
+});
+
 test('a background update download rejecting after the check is handled without an unhandled rejection', async () => {
   const f = fixture({ mac: false });
   let rejectDownload;
@@ -165,4 +215,42 @@ test('versions compare by number, not as text', () => {
   assert.equal(isNewer('1.0.0', '1.0.0'), false);
   assert.equal(isNewer('0.9.10', '1.0.0'), false);
   assert.equal(isNewer('1.1.0-beta.1', '1.0.0'), false);
+});
+
+test('manual mode disables auto-download, clears stale availableVersion, and opens download via install without prepareRestart', async () => {
+  const updater = new EventEmitter();
+  let prepared = 0;
+  let installed = 0;
+  updater.checkForUpdates = async () => {};
+  const controller = createUpdateController({
+    updater,
+    version: '1.0.0',
+    manual: true,
+    onChange: () => {},
+    prepareRestart: async () => { prepared++; return { ok: true }; },
+    install: async () => { installed++; },
+  });
+
+  assert.equal(updater.autoDownload, false);
+  assert.equal(updater.autoInstallOnAppQuit, false);
+  assert.equal(updater.autoRunAppAfterInstall, false);
+  assert.equal(controller.snapshot().manual, true);
+  assert.deepEqual(await controller.restart(), { ok: false, error: 'not-ready' });
+
+  updater.emit('update-available', { version: '1.0.0' });
+  assert.equal(controller.snapshot().status, 'current');
+  assert.equal(controller.snapshot().availableVersion, null);
+
+  updater.emit('update-available', { version: '1.1.0' });
+  assert.equal(controller.snapshot().status, 'available');
+  assert.equal(controller.snapshot().availableVersion, '1.1.0');
+
+  assert.deepEqual(await controller.restart(), { ok: true });
+  assert.equal(installed, 1);
+  assert.equal(prepared, 0);
+  assert.equal(controller.snapshot().status, 'available');
+
+  updater.emit('update-not-available');
+  assert.equal(controller.snapshot().status, 'current');
+  assert.equal(controller.snapshot().availableVersion, null);
 });

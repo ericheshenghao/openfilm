@@ -17,23 +17,22 @@ import { rendererStopped, startRenderWorker } from './render-process.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { setPriority } from 'node:os';
-import { extname, join } from 'node:path';
-import { DEFAULT_STAGE, FILM_FILE, readFilmFile, filmHead } from '../lib/film-doc.mjs';
+import { extname, join, sep } from 'node:path';
+import { DEFAULT_STAGE, FILM_FILE, readFilmFile, filmHead, dissolveClocks } from '../lib/film-doc.mjs';
 import { kill, renameWithRetry } from '../lib/shared.mjs';
 import { HEADLESS_RASTER_VERSION } from 'openfilm/engine';
 import { mediaReferences, referenceSource } from 'openfilm/kernel/media-links';
 import { VISION_MODELS } from 'openfilm/kernel/vision-models';
 import { writeAtomic } from 'openfilm/kernel/server/atomic';
 import { TOOL_DIR } from 'openfilm/kernel/server/projects';
+import { previewPressure } from 'openfilm/plugin-server';
 
 /** Changing how renders are made names them anew (4: footage no longer lifted on a Mac, seekable.mjs asIsCopies; 5: nor
-    footage that says no colors between SD and HD, guessedColors). */
-const VERSION = ['5', ...Object.values(VISION_MODELS).map((model) => model.sha256), HEADLESS_RASTER_VERSION].filter(Boolean).join(':');
+    footage that says no colors between SD and HD, guessedColors; 6: the pictures just before a key frame, open-gop.mjs;
+    7: cutouts and retouching on stills, retouching sized by the face, faces far away found). */
+const VERSION = ['8', ...Object.values(VISION_MODELS).map((model) => model.sha256), HEADLESS_RASTER_VERSION].filter(Boolean).join(':');
 /** Files whose change cannot change the picture. */
 const SOUNDS = new Set(['.mp3', '.wav', '.m4a', '.qta', '.aac', '.ogg', '.oga', '.opus', '.flac', '.aif', '.aiff', '.aifc', '.caf', '.weba']);
-/** Most files of a project read for its fingerprint (a folder of thousands of frames is taken as a whole beyond that). */
-const MOST_FILES = 20_000;
-
 /** Where a project's preview renders are kept. @param {string} root */
 export const previewDir = (root) => join(root, TOOL_DIR, 'cache', 'preview');
 
@@ -47,21 +46,21 @@ export const isPreviewKey = (key) => /^[0-9a-f]{20}$/.test(key);
  */
 export function projectPrint(root) {
   const hash = createHash('sha1');
-  let seen = 0;
   /** @param {string} dir @param {string} rel */
   const walk = (dir, rel) => {
     let names;
     try { names = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    // Directory entries are single names. Avoid normalizing the same parent for every file.
+    const prefix = dir.endsWith(sep) ? dir : dir + sep;
     for (const d of names) {
-      if (d.name.startsWith('.') || seen > MOST_FILES) continue;
+      if (d.name.startsWith('.')) continue;
       const path = rel ? `${rel}/${d.name}` : d.name;
-      if (d.isDirectory()) { walk(join(dir, d.name), path); continue; }
+      if (d.isDirectory()) { walk(prefix + d.name, path); continue; }
       if (path === FILM_FILE || SOUNDS.has(extname(d.name).toLowerCase())) continue;
-      seen += 1;
       /* an atomic rename lands a whole new file under the same name: size and a rounded date can match, its
          nanosecond time, inode and change time do not (the history store keys its files the same way) */
-      try { const s = statSync(join(dir, d.name), { bigint: true }); hash.update(`${path}\0${s.size}\0${s.mtimeNs}\0${s.ino}\0${s.ctimeNs}\n`); } catch { /* gone meanwhile */ }
+      try { const s = statSync(prefix + d.name, { bigint: true }); hash.update(`${path}\0${s.size}\0${s.mtimeNs}\0${s.ino}\0${s.ctimeNs}\n`); } catch { /* gone meanwhile */ }
     }
   };
   walk(root, '');
@@ -83,7 +82,7 @@ const films = new Map();
 /**
  * A project's film.html as a render's name takes it: its text, its head (filmHead) and the film it says (null when it
  * says none). Read again only when the text changed.
- * @param {string} root @returns {{ text: string, head: string, doc: any }}
+ * @param {string} root @returns {{ text: string, head: string, doc: any, clocks?: ReturnType<typeof dissolveClocks> | null }}
  */
 function filmOf(root) {
   let text = '';
@@ -91,7 +90,7 @@ function filmOf(root) {
   const known = films.get(root);
   if (known?.text === text) return known;
   const doc = readFilmFile(text).doc ?? null;
-  const film = { text, head: doc ? filmHead(text) : text, doc };
+  const film = { text, head: doc ? filmHead(text) : text, doc, clocks: doc && dissolveClocks(doc.tracks, doc.keyframes) };
   films.set(root, film);
   return film;
 }
@@ -99,23 +98,30 @@ function filmOf(root) {
 /**
  * The name of a render of film seconds [a, b) at `fps` and `height` (its short side), for the project as it is now.
  * @param {string} root @param {number} a @param {number} b @param {number} fps @param {number} height @param {string} [print]
- * @param {{ text: string, head: string, doc: any }} [film] its film.html as filmOf reads it
+ * @param {{ text: string, head: string, doc: any, clocks?: ReturnType<typeof dissolveClocks> | null }} [film] its film.html as filmOf reads it
  */
 export function previewKey(root, a, b, fps, height, print = projectPrint(root), film = filmOf(root)) {
   let named = film.text;
   if (film.doc) {
     const tracks = [];
+    // The other half of a dissolve can change the motion even outside this interval.
+    const clocks = film.clocks ?? dissolveClocks(film.doc.tracks, film.doc.keyframes);
+    /** @type {[string, object][]} */
+    const motion = [];
     for (const track of /** @type {any[]} */ (film.doc.tracks)) {
       const clips = track.clips.filter((/** @type {any} */ clip) => {
         const start = clip.at ?? 0;
         const duration = clip.time?.length === 2 ? (clip.time[1] - clip.time[0]) / (clip.speed ?? 1) : Infinity;
-        return start < b && start + duration > a;
+        if (start >= b || start + duration <= a) return false;
+        const clock = clocks.get(clip.id);
+        if (clock) motion.push([clip.id, clock]);
+        return true;
       });
       /* an empty clip track does not paint anything in this stretch (and its place in the track order changes nothing);
          a caption track holds its own picture and stays */
       if (clips.length || track.captions) tracks.push({ ...track, clips });
     }
-    const relevant = { ...film.doc, tracks };
+    const relevant = { ...film.doc, tracks, ...(motion.length ? { motion } : {}) };
     named = film.head + JSON.stringify(relevant);
   }
   return createHash('sha1').update(`${VERSION}\0${named}\0${print}\0${a}\0${b}\0${fps}\0${height}`).digest('hex').slice(0, 20);
@@ -145,6 +151,24 @@ const jobs = new Map();
 let running = false;
 const paused = new Set();
 const wanted = new Map();
+
+/**
+ * Progress only, for the jobs still outstanding in one editor revision. Never announce a ready picture
+ * from a poll. When any job leaves the queue, recheck all inputs before handing back its file.
+ * @param {string} root @param {unknown} pending
+ */
+export function previewProgress(root, pending) {
+  if (!Array.isArray(pending) || !pending.length || pending.length > 1000 || paused.has(root)) return null;
+  const dir = previewDir(root);
+  const progress = [];
+  for (const key of pending) {
+    if (typeof key !== 'string' || !isPreviewKey(key)) return null;
+    const job = jobs.get(join(dir, `${key}.mp4`));
+    if (!job || job.state === 'failed') return null;
+    progress.push({ key, state: job.state, ratio: job.state === 'making' ? job.ratio ?? 0 : 0 });
+  }
+  return progress;
+}
 
 /**
  * Renders of `ranges` (film seconds, each put on the film's frame grid) for the project at `root`, at `fps` and
@@ -194,19 +218,24 @@ export function ensurePreviews(root, ranges, fps, height, make = renderApart, { 
 
 /** Make the renders waiting, one at a time. @param {Parameters<typeof ensurePreviews>[4] & {}} make */
 async function drain(make) {
-  if (running) return;
+  if (running || !jobs.size || previewPressure.low()) return;
   running = true;
+  // Only this queue renders disposable previews. Never cancel exports, or resume a hidden
+  // project's work on recovery: the foreground editor will ask again with the current files.
+  const stop = previewPressure.subscribe(low => {
+    if (low) for (const job of jobs.values()) job.abort?.abort();
+  });
   try {
-    for (;;) {
+    while (!previewPressure.low()) {
       const next = [...jobs.entries()].find(([, job]) => job.state === 'waiting' && !paused.has(job.root));
       if (!next) return;
       const [out, job] = next;
       job.state = 'making';
       job.ratio = 0;
       job.abort = new AbortController();
-      mkdirSync(previewDir(job.root), { recursive: true });
       const part = `${out}.part.mp4`;
       try {
+        mkdirSync(previewDir(job.root), { recursive: true });
         await make(job.root, job.a, job.b, job.fps, job.height, part, job.abort.signal, (ratio) => { job.ratio = ratio; });
         if (job.abort.signal.aborted) throw new Error('cancelled');
         await renameWithRetry(part, out, job.abort.signal);
@@ -219,7 +248,7 @@ async function drain(make) {
         if (jobs.get(out) === job) job.state = job.abort.signal.aborted ? 'waiting' : 'failed';
       }
     }
-  } finally { running = false; }
+  } finally { stop(); running = false; }
 }
 
 /** A number as render's range takes it: plain digits, no exponent. @param {number} n */
@@ -231,7 +260,7 @@ const num = (n) => String(Number(n.toFixed(6)));
  * @type {Parameters<typeof ensurePreviews>[4] & {}}
  */
 function renderApart(root, a, b, fps, height, out, signal, progress) {
-  return keepRendering((start) => new Promise((done, fail) => {
+  return keepRendering((start, onKept) => new Promise((done, fail) => {
     if (signal.aborted) { fail(new Error('cancelled')); return; }
     const child = startRenderWorker([], ['ignore', 'ignore', 'ignore', 'ipc']);
     try { if (child.pid) setPriority(child.pid, 10); } catch { /* left as it is */ }
@@ -245,6 +274,7 @@ function renderApart(root, a, b, fps, height, out, signal, progress) {
     const settle = (end) => { if (settled) return; settled = true; signal.removeEventListener('abort', cancel); end(); };
     child.on('message', (/** @type {any} */ m) => {
       if (m?.type === 'progress') progress(m.total > 0 ? Math.min(0.99, m.done / m.total) : 0);
+      else if (m?.type === 'kept') onKept(m.frames, m.folder);
       else if (m?.type === 'done') settle(() => done(undefined));
       else if (m?.type === 'failed') settle(() => fail(Object.assign(new Error(m.error), { failure: m.failure })));
     });
@@ -269,11 +299,14 @@ export function pausePreviews(root, on = true) {
 }
 /** @param {string} root */
 export function cancelPreviews(root) {
+  paused.delete(root);
+  wanted.delete(root);
+  films.delete(root);
   for (const [out, job] of jobs) if (job.root === root) { job.abort?.abort(); jobs.delete(out); }
 }
 /** @param {string} root */
 export function clearPreviews(root) {
-  cancelPreviews(root); wanted.delete(root);
+  cancelPreviews(root);
   const dir = previewDir(root);
   try { for (const name of readdirSync(dir)) if (/^[0-9a-f]{20}\.mp4$/.test(name) || name === LATE_FILE) rmSync(join(dir, name), { force: true }); } catch {}
 }

@@ -1,21 +1,22 @@
 /**
- * 作品管理: everything the person published to the Community, as a creator studio lists it (YouTube Studio's Content,
- * Bilibili's 稿件管理, the Unity publisher portal): one row a work (not a version), tabs by kind with how many each
- * has, how they stand as chips with their counts (none shown while empty), a table of its picture and name, how it
+ * 作品管理: everything the person published to the Community, as a creator studio lists it:
+ * one row a work (not a version), tabs by kind with how many each has, how they stand as chips with their counts (none
+ * shown while empty), a table of its picture and name, how it
  * stands, its version (a newer one's state under the live one), when it changed, how many got it, its likes and
  * comments; what one does with a row in its own column at its right as the pointer is over it (its details, its page
  * in the Community, more: a new version, its link, deleting it). Rows are ticked to be deleted together, the table's
- * head then saying how many and Delete. Deleting is for good, as YouTube's and Bilibili's is: said plainly, with a box
+ * head then saying how many and Delete. Deleting is for good: said plainly, with a box
  * to tick, before it is done (DeleteWorks). A row opened is the work's own page here: its numbers and facts, its
  * versions with how each review went, its comments, and what needs changing with why. Drafts kept on this computer are
  * rows too. Publishing starts from the Community's Publish (lib/community-share askPublishKind), its steps in a window
  * over this page (PublishFlows).
  */
+import { reviewNote } from '@/lib/community-review';
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, ArrowUpRight, Copy, Ellipsis, EllipsisVertical, FileText, Loader2, PenLine, PencilLine, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
 import { ReplyIcon } from '../ReplyIcon';
-import { ARTICLE_ICON, AssetsIcon, FILM_ICON, PLUGIN_ICON, SKILL_ICON } from '../feature-kinds';
+import { ARTICLE_ICON, AssetsIcon, CONNECTOR_ICON, FILM_ICON, PLUGIN_ICON, SKILL_ICON } from '../feature-kinds';
 import { LANGUAGES, useLanguage, useT } from '@/i18n';
 import { wordsApi, type EditedField, type WorkWords, type WordsBy } from '@/lib/community-words';
 import { askEditFilm, askPublishKind, askShare, askShareFilm, askShareTutorial, shareTutorialAgain, shareApi, worksApi, type PublishKind, type Work } from '@/lib/community-share';
@@ -32,11 +33,12 @@ import { useSocial } from '@/lib/community-social';
 import { dropCached, useCached } from '@/lib/community-cache';
 import { usePart } from '@/studio/parts';
 import { useMyName } from '@/lib/community-profiles';
+import { FilmReview } from './FilmReview';
 
 type State = 'all' | 'listed' | 'reviewing' | 'changes' | 'rejected' | 'drafts' | 'withdrawn';
 type Kind = 'all' | 'pack' | 'film' | 'tutorial' | 'workbench' | 'skill';
 /* as Publish and the Community's chips mark them (feature-kinds) */
-const KIND_ICON = { pack: AssetsIcon, media: AssetsIcon, film: FILM_ICON, tutorial: ARTICLE_ICON, skill: SKILL_ICON, workbench: PLUGIN_ICON, connector: PLUGIN_ICON } as const;
+const KIND_ICON = { pack: AssetsIcon, media: AssetsIcon, film: FILM_ICON, tutorial: ARTICLE_ICON, skill: SKILL_ICON, workbench: PLUGIN_ICON, connector: CONNECTOR_ICON } as const;
 export const kindOf = (w: Pick<Work, 'kind'>): Exclude<Kind, 'all'> => (w.kind === 'media' ? 'pack' : w.kind === 'connector' ? 'workbench' : w.kind);
 export const TONE: Record<string, string> = {
   listed: 'text-[#2fbf71] before:bg-[#2fbf71]',
@@ -159,7 +161,7 @@ export function MyWorksPage({ stamp, focus, look, ownSkills, onShareSkill, onFoc
   if (focus && read === null) return <p className="py-10"><Loader2 size={16} className="animate-spin text-[var(--text-faint)]" aria-hidden /></p>;
 
   const ofKind = (w: Work) => kind === 'all' || kindOf(w) === kind;
-  const inState = (w: Work, s: State) => s === 'all' || w.state === s || (s === 'reviewing' && w.state === 'uploading');
+  const inState = (w: Work, s: State) => s === 'all' || w.state === s || (s === 'reviewing' && awaitingReview(w));
   const matches = (title: string) => !query.trim() || title.toLowerCase().includes(query.trim().toLowerCase());
   const draftsOf = (k: Kind) => drafts.filter((d) => k === 'all' || d.kind === k);
   const kindCount = (k: Kind) => works.filter((w) => k === 'all' || kindOf(w) === k).length + draftsOf(k).length;
@@ -347,6 +349,7 @@ function useAgain(work: Work, ownSkills: Array<{ uid: string; name: string; titl
 
 /** Whether a work's upload stopped before the Community had all its files, and nothing sends it any more. */
 export const stoppedOf = (w: Pick<Work, 'state' | 'pending'>): boolean => w.state === 'interrupted' || w.pending === 'interrupted';
+export const awaitingReview = (w: Work) => w.state === 'reviewing' || w.state === 'uploading' || w.pending === 'reviewing' || w.pending === 'uploading';
 
 /**
  * A work whose upload stopped (the app quit, or its share failed, and it was not begun again; River, 2026-12-11: such a
@@ -384,10 +387,11 @@ export function useGets(): (work: Work, look: WorkLook) => number | null {
 }
 
 /* a work's likes and comments as its page in the Community counts them (a pack shared as its things: its pack's) */
-function useCounted(work: Work, look: WorkLook): Work {
+function useCounted(work: Work, look: WorkLook) {
   const social = useSocial();
-  const c = look.entry ? social.counts[look.entry] : undefined;
-  return c ? { ...work, likes: c.likes ?? work.likes, comments: c.comments ?? work.comments } : work;
+  const entry = (look.entry ?? work.entry)?.toLowerCase();
+  const c = entry ? social.counts[entry] : undefined;
+  return { ...work, likes: c?.likes ?? work.likes, comments: c?.comments ?? work.comments };
 }
 
 /** One work in the table: its tick, its picture and name, how it stands, its versions, when, how many got it, likes and comments; what to do in its own column. */
@@ -428,7 +432,7 @@ function WorkRow({ work: given, look, when, chosen, onChoose, onOpen, onDelete, 
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[14px] font-medium text-[var(--text)]">{look.title}</span>
             <span className={`block truncate text-[12.5px] ${work.state === 'changes' ? 'text-[var(--warn)]' : 'text-[var(--text-faint)]'}`}>
-              {work.state === 'changes' && work.note ? work.note : look.meta ?? t(`works.kind_${kindOf(work)}`)}
+              {work.state === 'changes' && work.note ? reviewNote(work.note, t).summary : look.meta ?? t(`works.kind_${kindOf(work)}`)}
             </span>
           </span>
         </span>
@@ -464,7 +468,7 @@ function IconButton({ label, onClick, expanded, children }: { label: string; onC
 }
 
 /**
- * Deleting works for good, said plainly before it is done, as YouTube Studio asks: which, that they go from the
+ * Deleting works for good, said plainly before it is done: which, that they go from the
  * Community, the person's page and their works, that their likes, comments and saves go with them, that what others
  * already got stays theirs; a box to tick that it cannot be undone; then each is deleted in turn (the Community's
  * `DELETE submissions/:id`, every version of it). What could not be is said, here when nothing went, else after.
@@ -540,8 +544,8 @@ function DeleteWorks({ works, look, onDone, onCancel }: {
 }
 
 /**
- * One work's own page in 作品管理, as YouTube Studio's page of one video is: the way back; a head card (its picture,
- * what sort it is, its name, how it stands, its version and when it changed; a new version, its page in the Community,
+ * One work's own page in 作品管理: the way back; a head card (its picture, what sort it is, its name, how it stands,
+ * its version and when it changed; a new version, its page in the Community,
  * more); what needs changing and why; then tabs: its overview (its numbers as a strip, its facts, the latest said on
  * it), its versions as a timeline with how each review went, its words in every language, and what was said on it, in
  * threads answered here.
@@ -551,6 +555,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
   onBack: () => void; onDeleted: (gone: Work[], problem?: string) => void;
 }) {
   const t = useT();
+  const review = reviewNote(work.note || work.versions[0]?.note, t);
   const counted = useCounted(work, look);
   const gets = useGets()(work, look);
   const again = useAgain(work, ownSkills, onShareSkill, look.entry ?? null);
@@ -617,11 +622,19 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
             <button type="button" disabled={busy} onClick={() => busyWith(stop.drop)} className={studio.ghost} data-work-drop="">{t('works.dropUpload')}</button>
           </div>
         </div>
+      ) : work.kind === 'film' && (work.state === 'reviewing' || work.pending === 'reviewing') ? (
+        <FilmReview key={work.latest} film={work.key} submission={work.latest} at={work.versions.find((v) => v.id === work.latest)?.at} title={work.title} />
       ) : work.state === 'changes' || work.pending === 'changes' ? (
         <div className={studio.changes} data-work-changes="">
           <b>{t('works.changesTitle')}</b>
-          <p>{work.note ?? work.versions[0]?.note ?? t('works.changesNone')}</p>
-          <p>{t('works.changesNext')}</p>
+          <p className="break-words">{review.summary}</p>
+          <p>{t(review.original && work.kind === 'film' ? 'works.checkSourceSteps' : 'works.changesNext')}</p>
+          {review.original ? (
+            <details className="mt-2 text-[13px] text-[var(--text-muted)]">
+              <summary className="cursor-pointer">{t('works.originalMessage')}</summary>
+              <p className="select-text break-words" dir="auto">{review.original}</p>
+            </details>
+          ) : null}
         </div>
       ) : work.state === 'rejected' || work.pending === 'rejected' ? (
         <div className={studio.changes} data-work-rejected="">
@@ -678,7 +691,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
                     {i === current ? <i>{t('works.current')}</i> : null}
                     <time>{when(v.at)}</time>
                   </p>
-                  {v.note ? <p className={studio.timelineNote}>{v.note}</p> : null}
+                  {v.note ? <p className={studio.timelineNote}>{reviewNote(v.note, t).summary}</p> : null}
                 </div>
               </li>
             ))}

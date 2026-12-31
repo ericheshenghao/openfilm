@@ -21,14 +21,16 @@ export function projectMediaSources(projectId: string, folder: string, tick: num
     videoCopy: (f) => `/api/projects/${id}/playback?path=${encodeURIComponent(f.path)}&v=${Math.round(f.mtimeMs)}`,
     poster: (f) => (usesStudioPoster(f) ? media('poster', f.path, Math.round(f.mtimeMs)) : undefined),
     still: (f) => (macHeic(f.path) ? `${onOrigin(f.path)}?v=${Math.round(f.mtimeMs)}` : undefined),
+    frame: (f, ms, width) => `${media('frame', f.path, Math.round(f.mtimeMs))}&ms=${Math.round(ms)}&w=${width}`,
+    probe: (f) => media('probe', f.path, Math.round(f.mtimeMs)),
     wave: (f) => media('wave', f.path, Math.round(f.mtimeMs)),
     pagePoster: (f) => media('poster', f.path, `${Math.round(f.mtimeMs)}.${tick}`),
     pageSurface: (f) => onOrigin(f.path),
   };
 }
 
-/** The person's projects but `except` (the one open) and those gone, the latest opened first; null until read (or with no `ask`). */
-export function useOtherProjects(except: string | null, ask = true): Project[] | null {
+/** The person's projects but `except` (the one open) and those gone, the latest opened first; null until read (or with no `ask`; asked again as it changes). */
+export function useOtherProjects(except: string | null, ask: string | boolean = true): Project[] | null {
   const [projects, setProjects] = React.useState<Project[] | null>(null);
   React.useEffect(() => {
     if (!ask) return;

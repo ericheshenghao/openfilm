@@ -31,17 +31,23 @@ export function usePluginsOn(id: string | null): readonly string[] {
 
 /**
  * What the workbench `name` takes from others (`provide`), while the component is there; its functions as the latest
- * render gave them, and the files it shows (`opens`) as the render gave them.
+ * render gave them, and the files it shows (`opens`) as the render gave them. Pass null for a page kept behind another.
  */
-export function useProvide(name: string, workbench: Workbench): void {
+export function useProvide(name: string | null, workbench: Workbench): void {
   const latest = React.useRef(workbench);
   latest.current = workbench;
   const opens = workbench.opens?.join('\n');
-  React.useEffect(() => provide(name, {
+  React.useEffect(() => name == null ? undefined : provide(name, {
     add: (paths, options) => latest.current.add?.(paths, options),
     command: (command) => latest.current.command?.(command),
     settle: () => latest.current.settle?.(),
     restored: () => latest.current.restored?.(),
+    describe: (link) => latest.current.describe?.(link) ?? null,
+    reveal: (reference) => latest.current.reveal?.(reference),
+    hover: (reference) => latest.current.hover?.(reference),
+    draft: (references, numbers) => latest.current.draft?.(references, numbers),
+    frame: (reference) => latest.current.frame?.(reference) ?? null,
+    complete: (reference) => latest.current.complete?.(reference) ?? reference,
     ...(opens != null ? { opens: opens ? opens.split('\n') : [], show: (link: string) => latest.current.show?.(link) } : {}),
   }), [name, opens]);
 }
@@ -87,6 +93,8 @@ export { usePrivateVoices } from '@/lib/private-voices';
 /** The person's voices at a connected service (e.g. ElevenLabs clones), cached on this computer between opens. */
 export { useAccountVoices } from '@/lib/account-voices';
 export { useKeyHint } from '@/lib/keymap-store';
+/** Whether the preview plays small copies of heavy footage, and how tall: one setting for every project. */
+export { useProxyPrefs } from '@/lib/proxy-prefs';
 /**
  * A project's video played as the page can (`useVideoPlayback`: its playable copy made when the browser cannot decode
  * it, and how far that is); the theme changed (`useThemeChanges`, a count that grows each time, for what draws with
@@ -105,5 +113,8 @@ export { ConversationScope, usePageInFront } from '@/lib/page-front';
 export { usePartTabs } from '@/lib/part-tabs';
 /** The library's index and what the person added (`useLibraryIndex`, `useLibraryAdded`); a recording made (`useRecorder`); the sound of the library playing now (`useAssetPlaybackKey`). */
 export { useLibraryAdded, useLibraryIndex } from '@/lib/library';
+export { useLibraryWall } from '@/lib/library-wall';
+/** A filter of the person's own, by what a film calls it (its table of colors, read from their library): it is in no index. */
+export { useOwnFilter } from '@/lib/own-look';
 export { useRecorder } from '@/components/RecordPane';
 export { useAssetPlaybackKey } from '@/components/library/AudioList';

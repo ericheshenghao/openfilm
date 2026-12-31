@@ -1,0 +1,83 @@
+/* A service in the list. The action button stays above the row's selection target. */
+.services { display: grid; grid-template-columns: minmax(0, 1fr); }
+.service { position: relative; display: flex; align-items: center; gap: 12px; min-width: 0; height: 56px; padding: 0 10px; border-radius: 8px; }
+.service:hover { background: var(--row-hover); }
+.whole { position: absolute; inset: 0; border-radius: inherit; }
+.whole:focus-visible { box-shadow: inset 0 0 0 2px var(--text); }
+.words { flex: 1; min-width: 0; pointer-events: none; }
+.words b { display: block; overflow: hidden; font-size: 13px; font-weight: 500; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.words small { display: block; overflow: hidden; color: var(--text-muted); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.words small[data-wrong] { color: var(--warn); }
+.mark { display: flex; flex: none; pointer-events: none; }
+.globe { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--bg-field); color: var(--text-muted); }
+.act { position: relative; z-index: 1; display: flex; flex: none; align-items: center; gap: 2px; }
+.joined { display: grid; place-items: center; width: 28px; height: 28px; color: var(--text-muted); }
+.waits { display: flex; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12px; white-space: nowrap; }
+
+[data-tools-page] .whole { cursor: pointer; }
+.add { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 16px 10px; padding-top: 16px; border-top: 1px solid var(--frame-line); color: var(--text-muted); }
+.add p { flex: 1 1 160px; }
+@container library-page (max-width: 820px) {
+  .service { gap: 8px; padding-inline: 6px; }
+  .service .waits > span { display: none; }
+}
+
+/* beside a film a line each, no box round it */
+[data-film-library] .services { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 2px 16px; margin: 0 -6px; }
+[data-film-library] .service { gap: 10px; height: 48px; padding: 0 6px; background: none; }
+[data-film-library] .service:hover { background: var(--row-hover); }
+[data-film-library] .globe { width: 32px; height: 32px; }
+@container film-library (max-width: 390px) { [data-film-library] .service .waits span { display: none; } [data-film-library] .one header { flex-wrap: wrap; } [data-film-library] .one .words { flex: 1 1 110px; } }
+
+/* one of them, read down */
+.one { display: flex; flex-direction: column; gap: 8px; max-width: 640px; padding: 4px 0 32px; }
+.one header { display: flex; align-items: center; gap: 16px; margin-bottom: 12px; }
+.one header b { font-size: 15px; font-weight: 600; line-height: 22px; }
+.one > p { color: var(--text-muted); }
+.one > p b { color: var(--text); font-weight: 500; }
+.one > .wrong { margin-bottom: 8px; padding: 10px 12px; border-radius: 8px; background: var(--box); color: var(--warn); }
+.one a { color: var(--accent); }
+.one h3 { display: flex; align-items: baseline; gap: 8px; margin-top: 20px; font-size: 15px; font-weight: 600; line-height: 22px; }
+.one h3 small { color: var(--text-muted); font-size: 12px; font-weight: 400; }
+.says { display: flex; flex-direction: column; gap: 4px; }
+.says button { display: block; width: 100%; padding: 10px 12px; border-radius: 8px; background: var(--box); text-align: start; }
+.says button:hover:not(:disabled) { background: var(--box-hover); }
+.says button:disabled { cursor: default; opacity: 1; }
+.says b { display: block; font-weight: 500; }
+.says small { display: block; margin-top: 2px; color: var(--text-muted); font-size: 12px; line-height: 18px; }
+.does { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 24px; }
+.does dt { font-weight: 500; }
+.does dd { color: var(--text-muted); font-size: 12px; line-height: 18px; }
+.steps { display: flex; flex-direction: column; gap: 6px; padding-inline-start: 20px; color: var(--text-muted); list-style: decimal; }
+.one footer { display: flex; align-items: center; gap: 12px; margin-top: 24px; color: var(--text-muted); font-size: 12px; line-height: 18px; }
+.one footer button { flex: none; }
+
+[data-film-library] .one { gap: 6px; padding-bottom: 12px; }
+[data-film-library] .one header { gap: 12px; margin-bottom: 8px; }
+[data-film-library] .one header b, [data-film-library] .one h3 { font-size: 13px; line-height: 20px; }
+[data-film-library] .one h3 { margin-top: 12px; }
+[data-film-library] .one > p, [data-film-library] .steps { font-size: 12px; line-height: 18px; }
+[data-film-library] .does { grid-template-columns: 1fr; gap: 8px; }
+[data-film-library] .one footer { flex-wrap: wrap; margin-top: 14px; }
+
+/* Keep the details on the list's reading line, including when the navigation column is resized. */
+[data-tools-page=connector] .one { max-width: 880px; margin-inline: auto; padding: 20px var(--tool-inset) 36px; overflow-wrap: anywhere; }
+[data-tools-page=connector] .one header { gap: 14px; padding-bottom: 20px; border-bottom: 1px solid var(--frame-line); }
+[data-tools-page=connector] .one header b { font-size: 19px; font-weight: 600; line-height: 26px; }
+[data-tools-page=connector] .one header small { white-space: normal; }
+[data-tools-page=connector] .one header > button { min-width: 68px; }
+[data-tools-page=connector] .one :is(.does dd, .says small) { font-size: 12.5px; line-height: 20px; margin-top: 4px; }
+[data-tools-page=connector] .one :is(.steps, p) { line-height: 22px; }
+[data-tools-page=connector] .one h3 { flex-wrap: wrap; font-size: 15px; }
+[data-tools-page=connector] .says { gap: 0; border: 1px solid var(--frame-line); border-radius: 10px; overflow: hidden; }
+[data-tools-page=connector] .says button { padding: 13px 16px; background: var(--box); border-radius: 0; }
+[data-tools-page=connector] .says button:enabled:hover { background: var(--bg-hover); }
+[data-tools-page=connector] .says li + li { border-top: 1px solid var(--frame-line); }
+
+[data-tools-page=connector] .service { height: var(--tool-row); padding-inline: var(--tool-inset); gap: var(--tool-gap); border-radius: 10px; }
+[data-tools-page=connector] .service:hover { background: var(--tool-over); }
+[data-tools-page=connector] .words b { font-size: var(--tool-type); line-height: 21px; font-weight: 600; }
+[data-tools-page=connector] .words small { margin-top: 2px; line-height: 19px; font-size: var(--tool-secondary); }
+[data-tools-page=connector] .globe { height: var(--tool-icon); width: var(--tool-icon); }
+[data-tools-page=connector] .act > button { min-width: 58px; height: 30px; border-radius: 8px; padding: 0 13px; font-size: 13px; font-weight: 500; }
+[data-tools-page=connector] .act > button:not(:hover) { background: var(--tool-action); }

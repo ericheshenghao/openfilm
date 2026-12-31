@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addComment, countedBody, put, reportEntry, communityProfile, communityService, entryComments, follow, mySubmissions, notifications, readNotifications, unreadNotifications, people, publicProfile, readPublicProfile, readPublicProfiles, removeComment, saveCommunityProfile, sendViews, setLike, setSave, shareJob, shareable, slugOf, socialChanged, socialCounts, socialMine, startShare, shareables, keepTutorialPicture, keepTutorialMedia, startTutorialShare, tutorialMediaFile, tutorialPictureFile, myWorks, setAvatar, removeAvatar } from './community-share.mjs';
+import { shareKinds, addComment, countedBody, put, reportEntry, communityProfile, communityService, entryComments, follow, mySubmissions, notifications, readNotifications, unreadNotifications, people, publicProfile, readPublicProfile, readPublicProfiles, removeComment, saveCommunityProfile, sendViews, setLike, shareJob, shareable, slugOf, socialChanged, socialCounts, socialMine, startShare, shareables, keepTutorialPicture, keepTutorialMedia, startTutorialShare, tutorialMediaFile, tutorialPictureFile, pictureOf, startCodeShare, myWorks, setAvatar, removeAvatar } from './community-share.mjs';
 import { personsSay } from './server.mjs';
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -196,15 +196,14 @@ test('likes, saves and comments: counts for anyone, the rest with the person\'s 
   const comment = { id: '0b3f4c3e-2a4b-4c55-9a0e-0123456789ab', body: 'Lovely.', createdAt: '2026-11-23T12:00:00.000Z', editedAt: null, removed: false, author: { name: 'mika', displayName: 'Mika', avatar: null } };
   const cloud = service({
     'GET /v1/community/social': { items: { [id]: { likes: 2, comments: 1 } } },
-    'GET /v1/community/social/mine': { liked: [id], saved: [id] },
+    'GET /v1/community/social/mine': { liked: [id] },
     [`PUT /v1/community/likes?id=${encodeURIComponent(id)}`]: { liked: true, likes: 3 },
-    [`PUT /v1/community/saves?id=${encodeURIComponent(id)}`]: { saved: true },
     [`GET /v1/community/comments?id=${encodeURIComponent(id)}`]: { comments: [comment], count: 1 },
     'POST /v1/community/comments': { comment },
     [`DELETE /v1/community/comments/${comment.id}`]: { removed: true },
   });
   assert.deepEqual(await socialCounts({ fetch: cloud.get, now: 1e12 }), { [id]: { likes: 2, comments: 1 } });
-  assert.deepEqual(await socialMine({ fetch: cloud.get }), { signedIn: true, liked: [id], saved: [id] });
+  assert.deepEqual(await socialMine({ fetch: cloud.get }), { signedIn: true, liked: [id] });
   assert.deepEqual(await setLike(id, true, { fetch: cloud.get }), { liked: true, likes: 3 });
   assert.deepEqual((await socialCounts({ fetch: cloud.get, now: 1e12 + 1000 }))[id], { likes: 3, comments: 1 }, 'the kept count says what was just said');
   /* the Community told the counts now: put in what is kept, nothing asked; one nought, gone as the service lists them */
@@ -225,7 +224,6 @@ test('likes, saves and comments: counts for anyone, the rest with the person\'s 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(cloud.calls.length, before + 1);
   assert.deepEqual((await socialCounts({ fetch: cloud.get, now: 1e12 + 3000 + 32_000 }))[id], { likes: 2, comments: 1 }, 'what was read behind, the next time');
-  assert.deepEqual(await setSave(id, true, { fetch: cloud.get }), { saved: true });
   assert.deepEqual(await entryComments(id, { fetch: cloud.get }), { comments: [comment], count: 1 });
   assert.deepEqual(await addComment({ id, body: 'Lovely.', extra: 1 }, { fetch: cloud.get }), { comment });
   assert.deepEqual(cloud.calls.find((c) => c.what === 'POST /v1/community/comments')?.body, { id, body: 'Lovely.' });
@@ -261,14 +259,14 @@ test('notifications: read with the person\'s key, how many unread, read one or a
   fixture(t);
   const note = { id: 'n1', kind: 'follow', createdAt: '2026-11-23T12:00:00.000Z', read: false, actor: { name: 'noor', displayName: 'Noor', avatar: null } };
   const cloud = service({
-    'GET /v1/community/notifications': { notifications: [note], unread: 1 },
-    'GET /v1/community/notifications/unread': { unread: 1 },
-    'POST /v1/community/notifications/read': (call) => ({ unread: call.body.ids ? 0 : 0 }),
+    'GET /v1/community/notifications?with=award,contest': { notifications: [note], unread: 1 },
+    'GET /v1/community/notifications/unread?with=award,contest': { unread: 1 },
+    'POST /v1/community/notifications/read?with=award,contest': (call) => ({ unread: call.body.ids ? 0 : 0 }),
   });
   assert.deepEqual(await notifications({ fetch: cloud.get }), { signedIn: true, notifications: [note], unread: 1 });
   assert.deepEqual(await unreadNotifications({ fetch: cloud.get }), { signedIn: true, unread: 1 });
   assert.deepEqual(await readNotifications({ ids: ['n1', 7] }, { fetch: cloud.get }), { unread: 0 });
-  assert.deepEqual(cloud.calls.at(-1), { what: 'POST /v1/community/notifications/read', authorization: 'Bearer ofk_test_key', body: { ids: ['n1'] } });
+  assert.deepEqual(cloud.calls.at(-1), { what: 'POST /v1/community/notifications/read?with=award,contest', authorization: 'Bearer ofk_test_key', body: { ids: ['n1'] } });
   /* the service not reached: none unread, not an error (asked every few minutes) */
   assert.deepEqual(await unreadNotifications({ fetch: async () => { throw new Error('offline'); } }), { signedIn: true, unread: 0 });
 });
@@ -352,6 +350,33 @@ test('a share is refused before anything is read when it is not well formed or n
   assert.equal(shareJob('no-such-job'), null);
 });
 
+test('signing up for an activity: with the account, once, and taken back; not signed in, one learns only that one has not', async (t) => {
+  const { accountKey, activityJoin } = await import('./community-share.mjs');
+  const before = [process.env.OPENFILM_API_KEY, process.env.OPENFILM_API_URL], put = (key, url) => { for (const [name, value] of [['OPENFILM_API_KEY', key], ['OPENFILM_API_URL', url]]) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } };
+  t.after(() => put(...before));
+  put('ofk_test_key', 'https://service.test');
+  const cloud = service({
+    'GET /v1/community/activities/walk/join': { joined: false, count: 4 }, 'POST /v1/community/activities/walk/join': { joined: true, count: 5 }, 'DELETE /v1/community/activities/walk/join': { joined: false, count: 4 },
+    'POST /v1/community/activities/tell/join': (call) => ({ joined: true, count: 1, ...call.body }),
+  });
+  assert.deepEqual(await activityJoin('walk', 'GET', undefined, { fetch: cloud.get }), { joined: false, count: 4, film: null, link: null });
+  assert.deepEqual(await activityJoin('walk', 'POST', {}, { fetch: cloud.get }), { joined: true, count: 5, film: null, link: null });
+  assert.deepEqual(await activityJoin('walk', 'DELETE', undefined, { fetch: cloud.get }), { joined: false, count: 4, film: null, link: null });
+  /* a film shared in the Community is handed in with its post elsewhere */
+  const both = { film: 'example:mika/rain', link: 'https://v.test/1' };
+  assert.deepEqual(await activityJoin('tell', 'POST', { ...both, more: 1 }, { fetch: cloud.get }), { joined: true, count: 1, ...both });
+  assert.deepEqual(cloud.calls.at(-1).body, both);
+  assert.ok(cloud.calls.every(({ authorization }) => authorization?.startsWith('Bearer ofk_')));
+  for (const bad of ['../x', '', null]) await assert.rejects(activityJoin(bad, 'POST', undefined, { fetch: cloud.get }), (e) => e.status === 404);
+  const asked = cloud.calls.length;
+  put(undefined, 'https://service.test');
+  if (await accountKey() === null) {
+    assert.deepEqual(await activityJoin('walk', 'GET', undefined, { fetch: cloud.get }), { joined: false, count: null, film: null, link: null });
+    await assert.rejects(activityJoin('walk', 'POST', undefined, { fetch: cloud.get }), (e) => e.status === 409 && e.extra.code === 'sign-in');
+    assert.equal(cloud.calls.length, asked);
+  }
+});
+
 test('what the person shared is read with their key; signed out, there is none', async (t) => {
   fixture(t);
   const rows = [{ id: 'sub-1', state: 'declined', title: 'Rain', items: [], note: 'Please crop the sign.', createdAt: 'x', updatedAt: 'x' }];
@@ -375,7 +400,7 @@ test('the Community is open to agents beside the person: an agent shares, posts,
 
 test('a skill shared from its folder: every file but dotfiles listed, those the service lacks uploaded, then in review; from GitHub, named', async (t) => {
   fixture(t);
-  const { codeFiles, startCodeShare } = await import('./community-share.mjs');
+  const { codeFiles } = await import('./community-share.mjs');
   const folder = mkdtempSync(join(tmpdir(), 'of-code-share-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const brief = '---\nname: beat\ndescription: Cuts on the beat\n---\n\nFind the beats.\n';
@@ -557,6 +582,57 @@ test('an article from the editor: a clip kept as it came, shared with its blocks
   assert.ok(cloud.puts.get(`https://storage.test/staging/${clip.id}`).bytes.equals(mp4));
 });
 
+test('where a clip or a photo was taken goes with none of what is shared: a clip of the library, one in an article, a skill\'s picture; the person\'s own files keep it', async (t) => {
+  const { lib } = fixture(t);
+  const place = '+12.3456-140.6543+010.000/';
+  const file = join(lib, 'Rain', 'Rain Window.mp4'), plain = join(lib, 'Rain', 'plain.mp4');
+  copyFileSync(file, plain);
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', plain, '-c', 'copy', '-f', 'mov', '-metadata', `location=${place}`, file]);
+  rmSync(plain);
+  const clip = readFileSync(file);
+  assert.ok(clip.includes('12.3456'));
+  const picture = await pictureOf(join(lib, 'Rain', '水洼.png'), 'image', 0);
+  /* a photo as a phone writes it: EXIF of one note, the place, naming a latitude */
+  const exif = Buffer.from(`Exif\0\0MM\0*\0\0\0\x08\0\x01\x88\x25\0\x04\0\0\0\x01\0\0\0\x1a\0\0\0\0\0\x02\0\x01\0\x02\0\0\0\x02N\0\0\0\0\x02\0\x05\0\0\0\x03\0\0\0\x38\0\0\0\0\0\0\0\x0c\0\0\0\x01\0\0\0\x14\0\0\0\x01\0\0\0\x2c\0\0\0\x01`, 'latin1');
+  const photo = Buffer.concat([picture.subarray(0, 2), Buffer.from([0xff, 0xe1, 0, exif.length + 2]), exif, picture.subarray(2)]);
+  const folder = mkdtempSync(join(tmpdir(), 'of-code-place-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeFileSync(join(folder, 'SKILL.md'), '---\nname: rain\ndescription: Rain\n---\n\nRain.\n');
+  writeFileSync(join(folder, 'example.jpg'), photo);
+  const pictured = await pictureOf(join(folder, 'example.jpg'), 'image', 0);
+  assert.ok(!pictured.includes('Exif'), 'a picture drawn anew says nothing of it');
+
+  const sent = [];
+  const begin = (id, files) => (call) => {
+    const all = files(call.body);
+    sent.push(...all);
+    return { submission: { id, state: 'uploading' }, uploads: all.map((f) => ({ sha256: f.sha256, url: `https://storage.test/staging/${f.sha256}`, headers: { 'content-length': String(f.bytes) } })) };
+  };
+  const cloud = service({
+    'POST /v1/community/submissions': begin('m', (body) => [body.items[0].file, body.items[0].poster]),
+    'POST /v1/community/tutorials': begin('a', (body) => body.pictures),
+    'POST /v1/community/code': begin('c', (body) => body.from.files),
+    ...Object.fromEntries(['m', 'a', 'c'].map((id) => [`POST /v1/community/submissions/${id}/commit`, { submission: { id, state: 'reviewing' } }])),
+  });
+  const kept = await keepTutorialMedia([clip], { name: 'Rain Window.mp4', type: 'video/mp4' });
+  const jobs = [
+    await startShare(lib, { language: 'en', agreed: true, items: [{ path: 'saved/Rain/Rain Window.mp4', name: 'rain-window', title: 'Rain', about: 'Rain on a window at night.', source: { kind: 'own' } }] }, { fetch: cloud.get }),
+    await startTutorialShare({ language: 'en', agreed: true, name: 'rain', title: 'Rain', body: 'Rain.', pictures: [{ id: kept.id, as: `pictures/${kept.id}.mp4` }] }, { fetch: cloud.get }),
+    await startCodeShare({ language: 'en', agreed: true, kind: 'skill', name: 'rain', title: 'Rain', about: 'Rain on a window at night.', from: { kind: 'folder', folder } }, { fetch: cloud.get }),
+  ];
+  for (const { job } of jobs) { const ended = await done(job); assert.deepEqual([ended.state, ended.error], ['done', undefined]); }
+  assert.deepEqual(sent.map((f) => f.path ?? '').sort(), ['', '', 'SKILL.md', 'example.jpg', `pictures/${kept.id}.mp4`]);
+  for (const { sha256, bytes } of sent) {
+    const went = cloud.puts.get(`https://storage.test/staging/${sha256}`).bytes;
+    assert.deepEqual([went.length, sha(went)], [bytes, sha256]);
+    assert.ok(!went.includes('12.3456') && !went.includes('\x88\x25', 0, 'latin1'));
+  }
+  const inArticle = sent.find((f) => f.path?.startsWith('pictures/'));
+  assert.ok(sent.some((f) => !f.path && f.bytes === clip.length && f.sha256 === inArticle.sha256), 'the same clip comes out the same');
+  assert.ok(readFileSync(file).equals(clip) && readFileSync(join(folder, 'example.jpg')).equals(photo));
+  assert.ok(readFileSync(tutorialMediaFile(`${kept.id}.mp4`)).equals(clip));
+});
+
 test('my works: submissions grouped by what they share; listed with a newer one in review, one to change with its reason, one taken back', async (t) => {
   fixture(t);
   const at = (d) => `2026-11-2${d}T12:00:00.000Z`;
@@ -673,4 +749,38 @@ test('a file whose upload is cut off half way, then answered at once with an err
   /* what fetch still read of the tries it gave up on, after: not counted either */
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(sent, size);
+});
+
+test('a look for words goes as its variables, from its file or kept with none; what the Community takes is asked of it', async (t) => {
+  const { lib } = fixture(t);
+  const asked = [];
+  const sub = { id: 'sub-9', state: 'approved', title: 'Neon', items: [], createdAt: '2026-12-25T12:00:00.000Z', updatedAt: '2026-12-25T12:00:00.000Z' };
+  const cloud = service({
+    'POST /v1/community/submissions': (call) => { asked.push(call.body); return { submission: { ...sub, state: 'uploading' }, uploads: call.body.items.map((it) => ({ sha256: it.file.sha256, url: `https://storage.test/${it.file.sha256}`, headers: {} })) }; },
+    'POST /v1/community/submissions/sub-9/commit': { submission: sub },
+    'GET /v1/community/share-kinds': { categories: ['media', 'text', 'something-new'] },
+  });
+  mkdirSync(join(lib, 'OpenFilm Packs', 'Looks'), { recursive: true });
+  const vars = { '--color': '#fff', '--shadow': '0 0 .3em #f0f' };
+  const path = 'saved/OpenFilm Packs/Looks/Neon.json';
+  writeFileSync(join(lib, 'OpenFilm Packs', 'Looks', 'Neon.json'), JSON.stringify({ vars }));
+  writeFileSync(join(lib, 'OpenFilm Packs', 'Looks', 'Ink.html'), '<p>no film</p>');
+  assert.deepEqual((await shareables(lib, [path], 'text')).items.map((it) => [it.media, it.problem]), [['style', undefined]]);
+  assert.deepEqual((await shareables(lib, ['saved/OpenFilm Packs/Looks/Ink.html'], 'effect')).items.map((it) => it.problem), ['no-film']);
+  const share = async (item, category = 'text') => done((await startShare(lib, { language: 'en', agreed: true, category, items: [{ name: 'neon', title: 'Neon', about: 'A look for words with a pink glow.', source: { kind: 'own' }, ...item }] }, { fetch: cloud.get })).job);
+  const sent = await share({ path });
+  assert.equal(sent.state, 'done', sent.error);
+  const [{ category, items: [look] }] = asked;
+  assert.deepEqual([category, look.media, look.ext, look.durationMs, look.vars, 'path' in look, 'abs' in look], ['text', 'style', 'json', 0, vars, false, false]);
+  assert.deepEqual(JSON.parse(cloud.puts.get(`https://storage.test/${look.file.sha256}`).bytes.toString('utf8')), { vars });
+  assert.equal((await shareables(lib, [path], 'text')).items[0].shared, 'neon');
+  /* kept on this computer, with no file of its own */
+  assert.equal((await share({ path: '', vars, name: 'look-a1' })).state, 'done');
+  assert.deepEqual([asked[1].items[0].vars, asked[1].items[0].name, asked[1].items[0].file], [vars, 'look-a1', look.file]);
+  assert.deepEqual([(await share({ path: 'saved/OpenFilm Packs/Looks/Ink.html' }, 'effect')).code, asked.length], ['format', 2]);
+  await assert.rejects(startShare(lib, { language: 'en', agreed: true, category: 'filter', items: [{ path: '', vars, name: 'a', title: 'A', about: 'Nothing with no file.', source: { kind: 'own' } }] }, { fetch: cloud.get }), { status: 400 });
+
+  assert.deepEqual(await shareKinds({ fetch: cloud.get }), { takes: ['media', 'text'] });
+  const before = service({ 'GET /v1/community/share-kinds': Response.json({ message: 'Cannot GET /v1/community/share-kinds' }, { status: 404 }) });
+  assert.deepEqual(await shareKinds({ fetch: before.get }), { takes: ['media', 'sticker', 'music', 'sound'] });
 });

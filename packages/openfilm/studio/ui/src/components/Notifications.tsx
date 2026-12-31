@@ -5,19 +5,26 @@
  * what they shared) and Updates (OpenFilm's news, a new version waiting). Each opens what it is about and is read; a
  * new version is restarted into from where it is told.
  *
- * Drawn as Manus's notifications are: one size whatever a tab holds (its head and tabs stay put, the list under them
+ * One size whatever a tab holds (its head and tabs stay put, the list under them
  * scrolls), the title large, the tabs words with the one shown on a raised pill (← and → go between them), each thing
  * told under a hair line, and a tab with nothing a bell and 暂无通知 in its middle.
  */
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, CheckCheck, CircleAlert, CircleCheck, Download } from 'lucide-react';
+import { Bell, CheckCheck, CircleAlert, CircleCheck, Download, Trophy } from 'lucide-react';
+import { socialWords } from '@/i18n/social';
+import { extended, useOwner } from './library/social/store';
+import type { Draft } from './library/social/model';
 import { useLanguage, useT } from '@/i18n';
+import { inLanguage, openActivity } from '@/lib/activities';
 import { studioHost } from '@/lib/host';
 import { isActivity, loadNotifications, markNotificationsRead, noticesOf, useNotifications, type CommunityNotification, type Notice } from '@/lib/community-notifications';
+import { ago } from '@/lib/relative-time';
 import { openExample, openPlugins, showPluginsLine, type PluginsLine } from '@/lib/plugins-window';
+import { reviewNote } from '@/lib/community-review';
 import { useCommunityService } from '@/lib/community-service';
 import { BrandLogo } from './BrandLogo';
+import { eventDestination } from '../../../../src/community-event.mjs';
 import styles from './Notifications.module.css';
 
 type Tab = 'all' | 'activity' | 'updates';
@@ -42,34 +49,27 @@ function rowsOf(list: Notice[]): Row[] {
   return rows;
 }
 
-/* "3 minutes ago", in the person's language */
-function ago(iso: string, language: string): string {
-  const s = (Date.parse(iso) - Date.now()) / 1000;
-  if (!Number.isFinite(s)) return '';
-  const f = new Intl.RelativeTimeFormat(language, { numeric: 'auto' });
-  for (const [unit, size] of [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]] as const) {
-    if (Math.abs(s) >= size) return f.format(Math.round(s / size), unit);
-  }
-  return f.format(Math.round(s), 'second');
-}
-
 /* what a notification is about, opened: the maker's page, the thing (a skill's or plugin's page, a pack's, a film), the
    work a review is of in the creator studio's 作品管理 (its note, its versions, what to do next), the news's link */
 function openWhat(n: Notice) {
   if (n.kind === 'review') { showPluginsLine('publish', n.work ?? null); return; }
   if (n.kind === 'featured' && !n.entry) { showPluginsLine('me'); return; }
   if (n.kind === 'update') return;
+  if (n.kind === 'award' || n.kind === 'contest') { const at = n.award ?? n.contest; if (at) openActivity(at.activity); return; }
   if (n.kind === 'news') {
+    if (n.news.activity) { openActivity(n.news.id); return; }
     const link = n.news.link;
     if (!link) return;
-    if (link.startsWith('openfilm://community/')) showPluginsLine(link.slice('openfilm://community/'.length) as PluginsLine);
+    if (n.news.popup && (!eventDestination(link) || !n.news.until || n.news.until < new Date().toISOString().slice(0, 10))) return;
+    if (link.startsWith('openfilm://community/')) openPlugins({ line: link.slice('openfilm://community/'.length) as PluginsLine });
     else if (/^https:\/\//.test(link)) window.open(link, '_blank', 'noopener');
     return;
   }
   if (n.kind === 'follow' || !n.entry) { showPluginsLine(`author:${n.actor.name}`); return; }
   const [kind, rest] = [n.entry.id.slice(0, n.entry.id.indexOf(':')), n.entry.id.slice(n.entry.id.indexOf(':') + 1)];
-  if (kind === 'skill') openPlugins({ line: 'skills', page: rest });
-  else if (kind === 'pack') openPlugins({ line: 'assets', page: `pack:${rest}` });
+  // Community entries use the same prefix for skills, plugins and connectors. Their detail page resolves the uid.
+  if (kind === 'skill') openPlugins({ page: rest });
+  else if (kind === 'pack') openPlugins({ page: `pack:${rest}` });
   else if (kind === 'example') { const [owner, name] = rest.split('/'); openExample(n.entry.hosted ? `${owner}.${name}` : name ?? rest); }
 }
 
@@ -80,6 +80,24 @@ function Face({ actor }: { actor: CommunityNotification['actor'] }) {
   return <span className={styles.letter} style={{ background: `oklch(0.62 0.13 ${hue})` }}>{(actor.displayName || actor.name).slice(0, 1).toUpperCase()}</span>;
 }
 
+// Pending handoffs live only on this computer. Check when the panel opens, without adding an unread badge.
+function usePendingPosts(open: boolean) {
+  const owner = useOwner();
+  const [pending, setPending] = React.useState<{ owner: string; rows: Draft[] }>();
+  React.useEffect(() => {
+    if (!open || owner === 'local' || !studioHost?.social || !extended(owner)) return;
+    let active = true;
+    void studioHost.social.load(owner).then(records => {
+      if (!active) return;
+      const rows = Object.entries(records).filter(([key]) => key !== 'accounts')
+        .map(([, data]) => JSON.parse(data) as Draft).filter(d => d.targets.some(x => x.status === 'checking'));
+      setPending({ owner, rows });
+    }).catch(() => {});
+    return () => { active = false; setPending(undefined); };
+  }, [open, owner]);
+  return pending?.owner === owner ? pending.rows : [];
+}
+
 export function NotificationsButton() {
   const t = useT();
   const language = useLanguage();
@@ -87,6 +105,8 @@ export function NotificationsButton() {
   const service = useCommunityService();
   const { all, unread } = noticesOf(told);
   const [open, setOpen] = React.useState(false);
+  const pending = usePendingPosts(open);
+  const s = socialWords(language);
   const [tab, setTab] = React.useState<Tab>('all');
   const [place, setPlace] = React.useState<{ left: number; bottom: number; height: number } | null>(null);
   const button = React.useRef<HTMLButtonElement>(null);
@@ -147,21 +167,24 @@ export function NotificationsButton() {
           <button type="button" className={styles.news} data-notification="news" data-unread={row.read ? undefined : ''} onClick={() => pick(row)}>
             <span className={styles.newsHead}><b>{wordsOf(n.news.title)}</b>{unreadDot}</span>
             {wordsOf(n.news.text) ? <span className={styles.newsText}>{wordsOf(n.news.text)}</span> : null}
-            {n.news.image ? <img className={styles.newsImage} src={n.news.image} alt="" referrerPolicy="no-referrer" /> : null}
-            <span className={styles.when}>{new Date(n.news.from).toLocaleDateString(language, { month: 'short', day: 'numeric' })}</span>
+            {!n.news.popup && n.news.image ? <img className={styles.newsImage} src={n.news.image} alt="" referrerPolicy="no-referrer" /> : null}
+            <span className={styles.when}>{new Date(n.news.from).toLocaleDateString(language, { month: 'short', day: 'numeric', timeZone: 'UTC' })}</span>
           </button>
         </li>
       );
     }
-    const mark = n.kind === 'update' || n.kind === 'featured' ? <span className={styles.mark}><BrandLogo size={16} /></span>
+    const mark = n.kind === 'contest' && n.contest?.outcome === 'returned' ? <span className={styles.mark} data-tone="bad"><CircleAlert size={17} aria-hidden /></span>
+      : n.kind === 'award' || n.kind === 'contest' ? <span className={styles.mark}><Trophy size={17} strokeWidth={1.8} aria-hidden /></span> : n.kind === 'update' || n.kind === 'featured' ? <span className={styles.mark}><BrandLogo size={16} /></span>
       : n.kind === 'review' ? <span className={styles.mark} data-tone={n.state === 'approved' ? 'good' : 'bad'}>{n.state === 'approved' ? <CircleCheck size={17} aria-hidden /> : <CircleAlert size={17} aria-hidden />}</span>
         : <span className={styles.face}><Face actor={n.actor} /></span>;
-    const line = n.kind === 'update' ? sentence('notifications.updateReady', { '{version}': n.update.version })
+    const line = n.kind === 'update' ? sentence(n.update.manual ? 'update.cardTitle' : 'notifications.updateReady', { '{version}': n.update.version })
       : n.kind === 'review' ? sentence(`notifications.review_${n.state}`, { '{title}': n.title })
+        : n.kind === 'award' ? sentence('notifications.award', { '{title}': inLanguage(n.award?.title ?? {}, language), '{n}': new Intl.NumberFormat(language).format(n.award?.credits ?? 0) })
+        : n.kind === 'contest' ? sentence(`notifications.contest_${n.contest?.outcome === 'returned' ? 'returned' : 'selected'}`, { '{title}': inLanguage(n.contest?.title ?? {}, language) })
         : n.kind === 'featured' ? sentence(n.entry ? 'notifications.featured' : 'notifications.featuredMaker', { '{title}': n.entry?.title ?? '' })
           : sentence(n.kind === 'like' && row.others ? 'notifications.likeMore' : `notifications.${n.kind}`,
             { '{name}': n.actor.displayName || n.actor.name, '{title}': n.entry?.title ?? '', '{n}': new Intl.NumberFormat(language).format(row.others) });
-    const excerpt = n.kind === 'review' ? (n.state !== 'approved' ? n.note : undefined) : n.kind === 'update' ? undefined : n.comment?.excerpt;
+    const excerpt = n.kind === 'review' ? (n.state !== 'approved' && n.note ? reviewNote(n.note, t).summary : undefined) : n.kind === 'contest' ? n.contest?.note : n.kind === 'update' ? undefined : n.comment?.excerpt;
     /* a new version: told, with the way to restart into it (read once the panel showed it) */
     if (n.kind === 'update') {
       return (
@@ -171,7 +194,7 @@ export function NotificationsButton() {
             <span className={styles.words}>
               <span className={styles.line}>{line}</span>
               <button type="button" className={styles.restart} disabled={n.update.status === 'installing'} onClick={() => { if (!n.read) void markNotificationsRead([n.id]); restart(); }}>
-                <Download size={13} aria-hidden />{t('notifications.restart')}
+                <Download size={13} aria-hidden />{t(n.update.manual ? 'update.download' : 'notifications.restart')}
               </button>
             </span>
             {unreadDot}
@@ -185,7 +208,7 @@ export function NotificationsButton() {
           {mark}
           <span className={styles.words}>
             <span className={styles.line}>{line}</span>
-            {excerpt ? <span className={styles.excerpt}>{n.kind === 'review' ? excerpt : `“${excerpt}”`}</span> : null}
+            {excerpt ? <span className={styles.excerpt}>{n.kind === 'review' || n.kind === 'contest' ? excerpt : `“${excerpt}”`}</span> : null}
             <span className={styles.when}>{ago(n.createdAt, language)}</span>
           </span>
           {unreadDot}
@@ -193,6 +216,16 @@ export function NotificationsButton() {
       </li>
     );
   };
+  const posts = tab === 'updates' ? [] : pending.flatMap(d => d.targets.filter(x => x.status === 'checking').map(x =>
+    <li key={d.id + x.account.id}>
+      <button type="button" className={styles.news} data-notification="social" onClick={() => {
+        setOpen(false);
+        openPlugins({ line: 'studio', sub: ['social', 'review', d.id, x.account.id].join(':') });
+      }}>
+        <span className={styles.newsHead}><b>{[s(x.account.platform), x.account.label, s('checking')].filter(Boolean).join(' · ')}</b></span>
+        <span className={styles.newsText}>{x.overrides.title || d.source.name}</span>
+      </button>
+    </li>));
   const empty = tab === 'updates' ? t('notifications.none') : service === 'unavailable' && tab === 'activity' ? t('notifications.noCommunity')
     : !told.signedIn && tab === 'activity' ? t('notifications.signIn') : t('notifications.none');
   const label = unread ? t('notifications.titleUnread').replace('{n}', String(unread)) : t('notifications.title');
@@ -224,10 +257,10 @@ export function NotificationsButton() {
             ))}
           </div>
           <div ref={list} id={`${ids}-list`} role="tabpanel" aria-labelledby={`${ids}-tab-${tab}`} className={styles.list}>
-            {told.list === null && tab !== 'updates' && told.signedIn ? (
+            {!posts.length && told.list === null && tab !== 'updates' && told.signedIn ? (
               /* read for the first time on this computer: the rows' shape while they come */
               <div className={styles.ghosts} aria-busy="true">{[0, 1, 2, 3].map((n) => <div key={n} className={styles.ghost}><i /><span><b /><b /></span></div>)}</div>
-            ) : shown.length ? <ol>{shown.map((row) => item(row))}</ol> : (
+            ) : posts.length || shown.length ? <ol>{posts}{shown.map((row) => item(row))}</ol> : (
               <div className={styles.empty}>
                 <Bell size={28} strokeWidth={1.6} aria-hidden />
                 <p>{empty}</p>

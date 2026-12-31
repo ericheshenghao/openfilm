@@ -8,7 +8,7 @@
  * (cover/CoverInspector), and at its foot Cancel (asked first once something changed; Esc too) and Set as cover.
  *
  * A cover is a film of one frame (plugins/film/server/covers.mjs), edited here with the edit's own parts: its film
- * (editor/use-film) on the cover's own project, drawn by the edit's Preview and picked by its FilmStageSelect.
+ * (the film library's use-film) on the cover's own project, drawn by the edit's Preview and picked by its FilmStageSelect.
  *
  * Quick because nothing is drawn again that the edit has: the picture the edit was showing is there at once
  * (`film.instant`); the strip's pictures are the timeline's (the clips' own where it has none); a moment being picked is
@@ -20,13 +20,13 @@
  * shows it while it is written.
  */
 import React from 'react';
+import { keepsakeScope, watchKeepsakeScope } from 'openfilm/studio';
 import { Loader2 } from 'lucide-react';
 import { useLanguage, useLibraryAdded, useLibraryIndex, useT } from 'openfilm/studio/react';
-import { useFilm } from '../../editor/use-film';
 import {
   compactScale, coversApi, coverThumb, filmApi, filmDocLoc, frameMoment, isCoverLook, isCoverPicture, isLibrarySticker, isQuickFrame,
-  isTextClip, libraryLookPage, parseFilmDocLoc, Preview, restagedBoxes, shapeOf, withLook, withRootVars, withWords, coverSizeText, filmCoverSize,
-  type CoverInfo, type CoverList, type CoverLook, type FilmDoc, type FilmInfo, type FilmOverride, type PreviewHandle, type StageElement,
+  isTextClip, libraryLookPage, parseFilmDocLoc, Preview, restagedBoxes, useFilm, shapeOf, inLook, withVars, withWords, coverSizeText, filmCoverSize,
+  type CoverFilm, type CoverInfo, type CoverList, type CoverLook, type FilmDoc, type FilmInfo, type FilmOverride, type PreviewHandle, type StageElement,
 } from '@openfilm/film/page';
 import { type Clip, type Film, type Op, type ProjectFilm } from '@openfilm/film/page';
 import { FilmStageSelect, type FilmStageControl, type LayerGeometry, type StageClipEdit } from '../FilmStageSelect';
@@ -41,8 +41,11 @@ import { CoverLarge } from './CoverLarge';
 import { boxOfCrop, CoverCropView, cropOfBox, fillBox, keptCrop, type CropRect } from './CoverCrop';
 import { CoverPlatform, PLATFORMS, type CoverDevice, type CoverPlatformId } from './CoverPlatform';
 import { TextInspector } from '../TextInspector';
+import workspace from '../InspectorWorkspace.module.css';
 import type { PropsHost } from '../PropertiesSection';
-import { hugText } from '../../lib/text-box';
+import { filmProgress, hugText } from '@openfilm/film/page';
+import { textPageDrawsArcs } from '../../lib/text-page';
+import { latestOnly } from '../../lib/latest-only';
 import { propsOf, propValue, withPropValue } from '../../lib/component-props';
 import { layerTarget, pageClipOf } from '../../lib/stage-layers';
 import { drawnAsCover, fittedCover, LIFT_PAST, liftedPast } from '../../lib/cover-lift';
@@ -61,50 +64,14 @@ type Rect = { left: number; top: number; width: number; height: number };
 /** How the design says what happened: its own toast, in its window (the edit's is under the windows over it). */
 export type CoverSay = { show: (message: string) => void; showError: (message: string) => void };
 
-/** Where the edit's player is shown over the cover while a moment is picked: its box on screen, and what of it is seen. */
-export type CoverLivePlace = Rect & { clip: string };
-
-/** The edit's own player, as the design uses it (components/ProjectView). */
-export interface CoverPlayer {
-  /** the film at a moment, quickly (a drag) */
-  show: (seconds: number) => void;
-  /** the film at a moment, drawn exactly */
-  exact: (seconds: number) => Promise<void>;
-  /** back at the edit's playhead */
-  back: () => void;
-  /** lifted over the cover at that place (null: back in the edit) */
-  place: (place: CoverLivePlace | null) => void;
-  /** the largest it may be lifted to while the design is open (null: none): loaded for that, so a lift loads nothing again */
-  serve: (box: { w: number; h: number } | null) => void;
-  /** a part of the window as it is on screen (the app's), as a data URL at the screen's pixels, lossless (it is the
-      cover's picture until the design is set), with the part of the page it is of (`rect` at the window's whole
-      pixels); null where it cannot be taken */
-  capture: ((rect: { x: number; y: number; width: number; height: number }) => Promise<{ still: string; rect: { x: number; y: number; width: number; height: number } } | null>) | null;
-}
-
-/** What the edit gives the design of its film. */
-export interface CoverFilm {
-  /** how long it is (ms) */
-  ms: number;
-  /** the playhead: a new cover's picture is the film there */
-  atMs: number;
-  stage: Stage;
-  /** the film's picture at a moment (ms), `w` px wide, standing for `stepMs` of it: the timeline's, else its clip's own */
-  frameAt: (ms: number, w: number, stepMs?: number) => string | null;
-  /** where the main track's shots start (ms) */
-  shots: readonly number[];
-  /** what the cover shows at once, while it is made or read: the picture the edit's viewer was showing, or the cover's own */
-  instant: string | null;
-  player: CoverPlayer;
-}
-
 export function CoverDesigner({ projectId, filmTitle, film, onClose }: {
   /** the film the covers are of */
   projectId: string;
   filmTitle: string;
   film: CoverFilm;
-  /** closed; once set, the covers whose quick pictures are to be drawn again sharp */
-  onClose: (done?: { sharpen: string[] }) => void;
+  /** closed; once set, the covers whose quick pictures are to be drawn again sharp; `error`: it could not open, to be
+      said where it was opened (what is said in its window goes with it) */
+  onClose: (done?: { sharpen?: string[]; error?: unknown }) => void;
 }) {
   const t = useT();
   const [list, setList] = React.useState<CoverList | null>(null);
@@ -191,7 +158,7 @@ export function CoverDesigner({ projectId, filmTitle, film, onClose }: {
       await reload();
       await openFolder(folder);
       setMaking(null);
-    })().catch((e) => { failed(e); onClose(); });
+    })().catch((error: unknown) => { if (live) onClose({ error }); });
     return () => { live = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -422,10 +389,14 @@ const withStyleShown = (value: Film, id: string, style: string): Film => ({
   ...value, tracks: value.tracks.map((tr) => ({ ...tr, clips: tr.clips.map((c) => (c.id === id ? { ...c, style } : c)) })),
 });
 
+/** A style without some of what it says, the rest as it is written. */
+const styleWithout = (style: string | undefined, gone: (name: string, value: string) => boolean): string =>
+  (style ?? '').split(';').filter((said) => { const at = said.indexOf(':'); return at < 0 || !gone(said.slice(0, at).trim(), said.slice(at + 1).trim()); }).join(';').trim();
 /** A quick picture's style without the stretch that laid it over its cover (covers.mjs stillClip), null when nothing is left. */
-const withoutQuickFit = (style: string | undefined): string | null => (style ?? '').replace(/\s*object-fit:\s*fill\s*;?/g, '').trim() || null;
+const withoutQuickFit = (style: string | undefined): string | null => styleWithout(style, (name, value) => name === 'object-fit' && value === 'fill') || null;
+/** Without how a picture fills its box, and what is behind it. */
+const withoutFit = (style: string | undefined): string => styleWithout(style, (name) => name === 'object-fit' || name === 'background' || name === 'background-color');
 
-const FILTER = /\s*filter:\s*[^;]*;?/;
 /** A picture's brightness, contrast, saturation (−100…100) and blur (px), as its CSS has them. */
 function pictureLook(style: string | undefined): PictureLook {
   const f = /filter:\s*([^;]*)/.exec(style ?? '')?.[1] ?? '';
@@ -434,7 +405,7 @@ function pictureLook(style: string | undefined): PictureLook {
   return { brightness: of('brightness'), contrast: of('contrast'), saturation: of('saturate'), blur: blur != null ? Math.round(Number(blur)) : 0 };
 }
 function withPictureLook(style: string | undefined, look: PictureLook): string | null {
-  const rest = (style ?? '').replace(FILTER, '').trim();
+  const rest = styleWithout(style, (name) => name === 'filter');
   const k = (n: number) => Math.round((1 + n / 100) * 100) / 100;
   const parts = [look.brightness ? `brightness(${k(look.brightness)})` : '', look.contrast ? `contrast(${k(look.contrast)})` : '',
     look.saturation ? `saturate(${k(look.saturation)})` : '', look.blur ? `blur(${look.blur}px)` : ''].filter(Boolean);
@@ -489,6 +460,10 @@ function CoverEditor({ projectId, filmTitle, film: outer, open, list, cover, wor
   const t = useT();
   const language = useLanguage();
   const here = open.folder;
+  const personal = React.useSyncExternalStore(watchKeepsakeScope, keepsakeScope, () => null);
+  React.useEffect(() => {
+    if (personal) filmProgress(open.id, (session) => session.designedFor(projectId, here));
+  }, [open.id, projectId, here, personal]);
   const name = open.folder.split('/').pop()!;
   const [loaded, setLoaded] = React.useState<ProjectFilm | null>(null);
   React.useEffect(() => {
@@ -862,7 +837,7 @@ function CoverEditor({ projectId, filmTitle, film: outer, open, list, cover, wor
     if (!had || /^color-/.test(had.src)) return;
     const at = isQuickFrame(had.src) ? frameMoment(had.src) : null;
     const whole = at != null ? (await coversApi.frame(projectId, here, at)).clip : null;
-    const rest = (had.style ?? '').replace(/\s*object-fit:[^;]*;?/g, '').replace(/\s*background(-color)?:[^;]*;?/g, '').trim();
+    const rest = withoutFit(had.style);
     const color = how === 'fit' ? backdrop ?? backdropOf(had.style) : null;
     const style = `object-fit: ${how === 'fit' ? 'contain' : 'cover'};${color ? ` background-color: ${color};` : ''}${rest ? ` ${rest}` : ''}`;
     await edit([
@@ -929,7 +904,7 @@ function CoverEditor({ projectId, filmTitle, film: outer, open, list, cover, wor
     const c = crop;
     if (!c) return;
     setCrop(null);
-    const style = (c.style ?? '').replace(/\s*object-fit:[^;]*;?/g, '').replace(/\s*background(-color)?:[^;]*;?/g, '').trim() || null;
+    const style = withoutFit(c.style) || null;
     const placed = boxOfCrop(c.rect, stage, c.img);
     const box = { x: Math.round(placed.x), y: Math.round(placed.y), w: Math.round(placed.w), h: Math.round(placed.h) };
     void edit([{ op: 'fields', clip: c.id, fields: { box, style } } as never], 'plugin.cut.covers.stepCrop');
@@ -954,7 +929,7 @@ function CoverEditor({ projectId, filmTitle, film: outer, open, list, cover, wor
     /* a style of words with a line of words picked: that line in it, as the text inspector's word art puts one, not a
        second line over it (River, 2026-12-09: "templates, words and stickers are all bugs") */
     if (item?.kind === 'textstyle' && pickedKind === 'words' && wordsHost) {
-      void commitWords(withLook(wordsHost.overrides() as readonly unknown[] | undefined, item.vars ?? {}));
+      void commitWords(inLook(wordsHost.overrides(), item.vars ?? {}));
       return;
     }
     job('add', async () => {
@@ -967,10 +942,11 @@ function CoverEditor({ projectId, filmTitle, film: outer, open, list, cover, wor
       const shaped = libraryBox(style?.w ? style : own && kind ? { ...own, fit: (kind.fit * Math.min(stage.w, stage.h)) / stage.h } : own, stage);
       const said = own?.id === TEXT_COMPONENT ? t(`plugin.cut.covers.words_${words ?? 'title'}`) : undefined;
       const vars = kind ? { ...(style?.vars ?? {}), '--weight': kind.weight } : style?.vars;
-      let box = shaped && own && said != null ? await hugText(pageUrl(own), shaped, stage.w, vars, said) : shaped;
+      const hugged = shaped && own && said != null ? await hugText(pageUrl(own), shaped, stage, vars, said) : null;
+      let box = hugged?.box ?? shaped;
       if (box && kind) box = { ...box, y: Math.round(stage.h * kind.y - box.h / 2) };
       const had = (taken.clip as { overrides?: unknown[] }).overrides;
-      const overrides = said != null ? withWords(vars ? withRootVars(had, vars) : had, said) : undefined;
+      const overrides = said != null ? withWords(withVars(had, hugged?.vars ?? vars ?? {}), said) : undefined;
       /* a page of the library (a sticker, a text template) shown at its middle: its entrance played, its exit not begun;
          at its start one that pops in is not there yet, and the cover is that one moment (a red heart added drew nothing) */
       const settle = item && !style && (item.durationMs ?? 0) > 0 ? Math.round(item.durationMs! / 2) / 1000 : 0;
@@ -1057,33 +1033,22 @@ function CoverEditor({ projectId, filmTitle, film: outer, open, list, cover, wor
       const at = parseFilmDocLoc(loc);
       return (at ? filmRef.current?.tracks[at.track]?.clips[at.clip]?.overrides : undefined) as readonly FilmOverride[] | undefined;
     };
-    let pending: readonly unknown[] | null | undefined;
-    let fitting = false;
-    const fitPreview = (next: readonly unknown[] | null) => {
-      pending = next;
-      if (fitting) return;
-      fitting = true;
-      void (async () => {
-        while (pending !== undefined) {
-          const now = pending;
-          pending = undefined;
-          await stageControl.current?.fitText(loc, now); // eslint-disable-line no-await-in-loop
-        }
-        fitting = false;
-      })();
-    };
+    const fitted = latestOnly((next: readonly unknown[] | null) => stageControl.current?.fitText(loc, next));
     const ask = <T,>(op: string, args: object) => preview.current?.stage?.<T>(op, args) ?? Promise.resolve(null);
     return {
+      id,
       read: () => ask('controls', { clip: id }) as ReturnType<PropsHost['read']>,
       props: () => [],
       setProps: () => {},
       overrides: overridesNow,
       preview: (target, patch) => {
-        if (target.at === ':root' && !target.n) { fitPreview(patch?.style ? withRootVars(overridesNow() as unknown[] | undefined, patch.style) : null); return; }
+        if (target.at === ':root' && !target.n) { fitted.ask(patch?.style ? withVars(overridesNow(), patch.style) : null); return; }
         void (patch ? ask('tweak', { clip: id, at: target.at, ...(target.n ? { n: target.n } : {}), patch }) : ask('release', { clip: id }));
       },
       fits: true,
-      settle: () => { pending = undefined; },
+      settle: fitted.drop,
+      previewOverrides: fitted.ask,
+      arcs: () => textPageDrawsArcs(open.id, pickedClip!.clip.src!),
       page: pickedClip?.clip.src ?? '',
       pictures: () => [],
     };
@@ -1173,7 +1138,7 @@ function CoverEditor({ projectId, filmTitle, film: outer, open, list, cover, wor
       : pickedKind === 'sticker' ? t('plugin.cut.covers.tab_sticker')
         : pickedClip && libraryItemOf(pickedClip.clip.src)?.cat === 'text' ? t('plugin.cut.covers.text_templates') : t('plugin.cut.covers.layer');
   const editPanel = pickedKind === 'words' && wordsHost ? (
-    <div data-cover-text-panel="" className="-mx-5"><TextInspector key={pickedLoc} host={wordsHost} boxH={pickedClip?.clip.box?.h} motion={false} commit={commitWords} /></div>
+    <div data-cover-text-panel="" className={`${workspace.skin} -mx-4`}><TextInspector key={pickedLoc} texts={[{ host: wordsHost, boxH: pickedClip?.clip.box?.h }]} motion={false} commit={([next]) => commitWords(next!)} /></div>
   ) : pickedKind === 'picture' ? <>{pictureSection}{adjustSection}</>
     : pickedKind === 'look' ? lookSection
       : pickedKind && pickedName ? (

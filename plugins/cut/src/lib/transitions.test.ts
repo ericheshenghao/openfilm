@@ -5,10 +5,11 @@ import { clipFade, parseFilm } from '@openfilm/film';
 import type { Op } from '@openfilm/film/page';
 import type { EditClip, EditModel, EditTrack } from '@openfilm/film/page';
 import {
-  cutForClick, cutNear, findTransitions, foldHeads, headsOf, pictureCuts, planRemoveTransition, planResizeTransition, planTransition,
+  readMotion, clipFactsOf, cutForClick, cutMovesOn, cutNear, findTransitions, foldHeads, headsOf, mainTrackOf, pictureCuts, planRemoveTransition, planResizeTransition, planTransition,
   type ClipFacts, type FactsOf, type TransitionOpts,
 } from '@openfilm/film/page';
 import { fadeEdits, fadeFromPointer, fadeHandleX } from './clip-fade.ts';
+import { transitionEverywhere, transitionOps, type TransitionState } from './transition-ops.ts';
 
 /*
  * Each plan is applied the way it will be written (ops.mjs on film.html's value), the film read back strictly
@@ -16,8 +17,8 @@ import { fadeEdits, fadeFromPointer, fadeHandleX } from './clip-fade.ts';
  */
 
 type Spec = [id: string, startS: number, endS: number, more?: Partial<EditClip> & { sound?: boolean; fade?: [number, number]; src?: string }];
-type FilmClip = { id: string; src: string; at?: number; time?: number[]; attrs?: Record<string, string>; overrides?: unknown[]; sound?: true };
-type FilmValue = { stage?: { w: number; h: number }; tracks: { clips: FilmClip[]; locked?: boolean }[] };
+type FilmClip = { id: string; src: string; style?: string; at?: number; time?: number[]; attrs?: Record<string, string>; overrides?: unknown[]; sound?: true };
+type FilmValue = { keyframes?: Record<string, string>; stage?: { w: number; h: number }; tracks: { clips: FilmClip[]; locked?: boolean }[] };
 
 test('picture transition targets are adjacent on one unlocked track', () => {
   const clip = (id: string, startMs: number, endMs: number): EditClip => ({
@@ -61,7 +62,7 @@ function read(value: FilmValue): { model: EditModel; facts: FactsOf } {
   const model: EditTrack[] = value.tracks.map((t, index) => {
     const sounds = t.clips.every((c) => c.src.endsWith('.wav'));
     return {
-      index, role: sounds ? 'audio' : 'video', ...(t.locked ? { locked: true } : {}),
+      index, role: sounds ? 'audio' : 'video', ...(t.locked ? { locked: true } : {}), ...(t.clips.length && t.clips.every((c) => c.src === WHITE) ? { under: true } : {}),
       clips: t.clips.map((c) => {
         const at = c.at ?? 0;
         const [from = 0, to = 0] = c.time ?? [];
@@ -187,6 +188,19 @@ test('transitions one after another stay on one track, their heads on one track 
   assert.deepEqual(findTransitions(left.model, moving(left.facts, 0, 600)).map((x) => [x.kind, x.a, x.b, x.rest, x.startMs, x.endMs]), [['move', 'b', 'c', 'c-2', 7400, 8000]]);
 });
 
+test('a dissolve put on an earlier cut, made longer or taken away leaves a later one together, clips between them or not', () => {
+  const four = film([['a', 0, 4], ['b', 4, 8], ['c', 8, 12], ['d', 12, 16]]);
+  const first = read(four);
+  const late = apply(four, planTransition(first.model, first.facts, 'dissolve', { a: 'c', b: 'd' }, 500, opts()));
+  const then = read(late);
+  const both = apply(late, planTransition(then.model, then.facts, 'dissolve', { a: 'a', b: 'b' }, 500, opts()));
+  assert.deepEqual(layout(both), [[['b', 3.5, 4], ['d', 11, 11.5]], [['a', 0, 4], ['b-2', 4, 7.5], ['c', 7.5, 11.5], ['d-2', 11.5, 15]]]);
+  const now = read(both);
+  const early = findTransitions(now.model, now.facts).find((tr) => tr.b === 'b')!;
+  assert.deepEqual(layout(apply(both, planResizeTransition(now.model, now.facts, early, 1000, opts())))[0], [['b', 3, 4], ['d', 10.5, 11]]);
+  assert.deepEqual(layout(apply(both, planRemoveTransition(now.model, now.facts, early, opts()))), layout(late));
+});
+
 test('a transition put on a cut that has one replaces it: an overlap in its place, a dip once it is taken off', () => {
   const value = film([['a', 0, 4], ['b', 4, 8], ['c', 8, 10]]);
   const first = read(value);
@@ -207,6 +221,24 @@ test('a transition put on a cut that has one replaces it: an overlap in its plac
   const dipped = apply(pushed, plan);
   assert.deepEqual(layout(dipped), layout(value));
   assert.deepEqual(fades(dipped), { a: [0, 0.25], b: [0.25, 0] });
+});
+
+test('a dip gives way to another transition: its fades and its white page go in the same edit; the same one again is only made as long', () => {
+  const value = film([['a', 0, 4], ['b', 4, 8], ['c', 8, 10]]);
+  const first = read(value);
+  const cut = { a: 'a', b: 'b' };
+  const white = apply(value, planTransition(first.model, first.facts, 'dip-white', cut, 1000, opts()));
+  const { model, facts } = read(white);
+  const black = apply(white, planTransition(model, facts, 'dip-black', cut, 1000, opts()));
+  assert.deepEqual(layout(black), layout(value), 'the white page gone');
+  assert.deepEqual(fades(black), { a: [0, 0.5], b: [0.5, 0] });
+  const dissolved = apply(white, planTransition(model, facts, 'dissolve', cut, 500, opts()));
+  assert.deepEqual(layout(dissolved), [[['b', 3.5, 4]], [['a', 0, 4], ['b-2', 4, 7.5], ['c', 7.5, 9.5]]]);
+  assert.deepEqual(fades(dissolved), { b: [0.5, 0] });
+  const pushed = apply(white, planTransition(model, facts, 'move', cut, 500, opts()));
+  assert.deepEqual(fades(pushed), {}, 'a move fades no picture');
+  const longer = apply(white, planTransition(model, facts, 'dip-white', cut, 2000, opts()));
+  assert.deepEqual(layout(longer)[1], [['white', 3, 5]], 'one white page, longer');
 });
 
 test('the timeline folds the heads away: a row of nothing but heads drawn as none, the rows numbered without it', () => {
@@ -349,4 +381,119 @@ test('a tile clicked: the cut between two selected clips, else the nearest edge 
   assert.deepEqual(cutForClick(model, 'dissolve', [], 7000, 0), { a: 'b', b: 'c' });
   assert.deepEqual(cutForClick(model, 'fade-in', [], 9500, 1), { a: null, b: 'm' });
   assert.equal(cutForClick(model, 'dissolve', [], 5000, 1), null, 'no cut on that track');
+});
+
+/* the same transition on every cut of a track (lib/transition-ops), as the editor writes it: one list of operations */
+const cutState = (value: FilmValue): TransitionState => {
+  const styles = new Map(value.tracks.flatMap((t) => t.clips.map((c) => [c.id, c.style ?? ''] as const)));
+  const { model } = read(value);
+  return { model, facts: clipFactsOf(value as never, new Map()), styleOf: (id) => styles.get(id) ?? '' };
+};
+const PUSH = {
+  in: { name: 'motion-cut-in-push', secs: 0.5, ease: 'ease', body: 'from { --motion-x: 100% } to { --motion-x: 0% }' },
+  out: { name: 'motion-cut-out-push', secs: 0.5, ease: 'ease', body: 'from { --motion-x: 0% } to { --motion-x: -100% }' },
+};
+
+const motionOf = (f: FilmValue, id: string) => readMotion(f.tracks.flatMap(t => t.clips).find(c => c.id === id)!, f.keyframes);
+
+test('a dissolve continues a moving HTML shot through its join and retains its presets across a resize and removal', () => {
+  const film0 = film([['a', 0, 4], ['b', 4, 8, { src: 'b.html' }]]);
+  film0.stage = { w: 7424, h: 1280 };
+  film0.tracks[0]!.clips[1]!.style = 'animation: motion-in-up 0.2s linear backwards, motion-out-down 0.4s linear calc(var(--clip-length) - 0.4s) forwards';
+  const scale = [{ t: 0, v: 1 }, { t: 4, v: 2 }];
+  const source = apply(film0, { ops: [{ op: 'props', edits: [{ clip: 'b', prop: 'motion', value: { scale } }] }] });
+  const put = apply(source, transitionOps(cutState(source), { kind: 'add', type: 'dissolve', cut: { a: 'a', b: 'b' } }, 500, opts()));
+  assert.deepEqual(motionOf(put, 'b').scale, scale);
+  assert.deepEqual(motionOf(put, 'b-2').scale, [{ t: 0, v: 1.125 }, { t: 3.5, v: 2 }]);
+  assert.doesNotMatch(cutState(put).styleOf('b-2'), /motion-in-/);
+  assert.doesNotMatch(cutState(put).styleOf('b'), /motion-out-/);
+  const longer = apply(put, transitionOps(cutState(put), { kind: 'resize', key: 'a|b', durationMs: 1000 }, 0, opts()));
+  assert.deepEqual(motionOf(longer, 'b-2').scale, [{ t: 0, v: 1.25 }, { t: 3, v: 2 }]);
+  const shorter = apply(longer, transitionOps(cutState(longer), { kind: 'resize', key: 'a|b', durationMs: 250 }, 0, opts()));
+  assert.deepEqual(motionOf(shorter, 'b-2').scale, [{ t: 0, v: 1.0625 }, { t: 3.75, v: 2 }]);
+  const whole = apply(shorter, transitionOps(cutState(shorter), { kind: 'remove', key: 'a|b' }, 0, opts()));
+  assert.deepEqual(motionOf(whole, 'b').scale, scale);
+  assert.equal(cutState(whole).styleOf('b'), cutState(source).styleOf('b'));
+  assert.deepEqual(whole.keyframes, source.keyframes);
+});
+
+test('resizing an older overlap corrects a restarted motion but preserves a separately edited property', () => {
+  const first = { scale: [{ t: 0, v: 1 }, { t: 4, v: 2 }], rotate: [{ t: 0, v: 0 }, { t: 4, v: 90 }] };
+  const source = apply(film([['a', 0, 4], ['b', 4, 8]]), { ops: [{ op: 'props', edits: [{ clip: 'b', prop: 'motion', value: first }] }] });
+  const put = apply(source, transitionOps(cutState(source), { kind: 'add', type: 'dissolve', cut: { a: 'a', b: 'b' } }, 500, opts()));
+  const rotate = [{ t: 0, v: 75 }, { t: 2, v: 120 }];
+  const edited = apply(put, { ops: [{ op: 'props', edits: [{ clip: 'b-2', prop: 'motion', value: { scale: first.scale, rotate } }] }] });
+  const longer = apply(edited, transitionOps(cutState(edited), { kind: 'resize', key: 'a|b', durationMs: 1000 }, 0, opts()));
+  assert.deepEqual(motionOf(longer, 'b-2'), { scale: [{ t: 0, v: 1.25 }, { t: 3, v: 2 }], rotate });
+});
+
+test('one transition on every cut of its track: the lengths alike, a shot with no room left alone, one list of operations', () => {
+  const value = film([['a', 0, 4], ['b', 4, 8], ['c', 8, 12], ['tiny', 12, 12.04], ['d', 12.04, 16]]);
+  const first = transitionOps(cutState(value), { kind: 'add', type: 'dissolve', cut: { a: 'a', b: 'b' } }, 500, opts());
+  const one = apply(value, first);
+  const [tr] = findTransitions(cutState(one).model, cutState(one).facts);
+  const all = transitionEverywhere(one, cutState, tr!, { kind: 'add', type: 'dissolve', cut: { a: 'a', b: 'b' } }, 500, () => opts());
+  const next = apply(one, all);
+  const found = findTransitions(cutState(next).model, cutState(next).facts);
+  assert.deepEqual(found.map((x) => [x.kind, x.a, x.b, x.endMs - x.startMs]).slice(0, 2), [['dissolve', 'a', 'b', 500], ['dissolve', 'b-2', 'c', 500]]);
+  /* the cut before the shot of a frame: too short to be cut again; the one after it as long as it has room for */
+  assert.deepEqual([all.put, all.refused], [3, 1]);
+  assert.equal(found.length, 3);
+  assert.equal(found[2]!.a, 'tiny');
+  assert.equal(found[2]!.endMs - found[2]!.startMs, 40);
+  /* asked again there is nothing more to write but the ones that differ */
+  const again = transitionEverywhere(next, cutState, found[0]!, { kind: 'add', type: 'dissolve', cut: { a: 'a', b: 'b' } }, 500, () => opts());
+  assert.deepEqual(layout(apply(next, again)), layout(next));
+});
+
+test('a move on every cut, in the place of what is there: a dip, a dissolve and a bare cut', () => {
+  const bare = film([['a', 0, 4], ['b', 4, 8], ['c', 8, 12], ['d', 12, 16], ['e', 16, 20]]);
+  const put = (value: FilmValue, type: 'dissolve' | 'dip-white' | 'move', a: string, b: string) => apply(value, transitionOps(cutState(value), { kind: 'add', type, cut: { a, b }, ...(type === 'move' ? { move: PUSH } : {}) }, 500, opts()));
+  let value = put(bare, 'dip-white', 'b', 'c');
+  value = put(value, 'dissolve', 'c', 'd');
+  value = put(value, 'move', 'a', 'b');
+  const before = cutState(value);
+  const tr = findTransitions(before.model, before.facts).find((x) => x.kind === 'move')!;
+  const all = transitionEverywhere(value, cutState, tr, { kind: 'add', type: 'move', cut: { a: tr.a, b: tr.b }, move: PUSH }, 500, () => opts());
+  const next = apply(value, all);
+  const state = cutState(next);
+  const found = findTransitions(state.model, state.facts);
+  assert.deepEqual([all.put, all.refused], [4, 0]);
+  assert.deepEqual(found.map((x) => [x.kind, x.move, x.endMs - x.startMs]), Array.from({ length: 4 }, () => ['move', 'push', 500]));
+  /* the white page of the dip is gone, and each shot has both halves once: its way in on its head, its way out on its rest */
+  assert.equal(next.tracks.flatMap((t) => t.clips).some((c) => c.src === WHITE), false);
+  for (const x of found) {
+    assert.equal(cutMovesOn(state.styleOf(x.b)).in?.slug, 'push', `${x.b} comes in`);
+    assert.equal(cutMovesOn(state.styleOf(x.a)).out?.slug, 'push', `${x.a} goes out`);
+    assert.equal((state.styleOf(x.a).match(/motion-cut-out-push/g) ?? []).length, 1);
+  }
+  /* what follows closed up by each overlap, no gap left on the track */
+  const row = layout(next).find((l) => l.some(([id]) => id === 'a'))!;
+  for (let i = 1; i < row.length; i++) assert.equal(row[i]![1], row[i - 1]![2], `${row[i]![0]} against ${row[i - 1]![0]}`);
+  assert.equal(row.at(-1)![2], 18);
+});
+
+test('a transition on the main track: the dips after it keep their white pages, and what rides on the shots stays on them', () => {
+  const bare = film([['title', 9, 10], ['late', 13, 14]], [['a', 0, 4], ['b', 4, 8], ['c', 8, 12], ['d', 12, 16]], [['hit', 6, 6.5, { sound: true }]], [['bed', 0, 16, { sound: true }]]);
+  let value = apply(bare, planTransition(cutState(bare).model, cutState(bare).facts, 'dip-white', { a: 'b', b: 'c' }, 500, opts()));
+  const lead = (v: FilmValue) => Object.fromEntries(layout(v).flat().map(([id, s]) => [id, s]));
+  const white = Object.keys(lead(value)).find((id) => id.startsWith('white'))!;
+  assert.equal(mainTrackOf(cutState(value).model), 1, 'the white page has a track of its own below, and the shots\' is still the main one');
+  const kinds = (v: FilmValue) => findTransitions(cutState(v).model, cutState(v).facts).map((x) => [x.kind, x.a, x.b]);
+  /* without linkage the dip's page goes with it all the same, a title stays at its time */
+  const loose = apply(value, planTransition(cutState(value).model, cutState(value).facts, 'dissolve', { a: 'a', b: 'b' }, 500, opts()));
+  assert.deepEqual(kinds(loose), [['dissolve', 'a', 'b'], ['dip-white', 'b-2', 'c']]);
+  assert.equal(lead(loose)[white], 7.25);
+  assert.equal(lead(loose).title, 9);
+  /* with it each stays on its footage; the music under it all stays where it is */
+  value = apply(value, planTransition(cutState(value).model, cutState(value).facts, 'dissolve', { a: 'a', b: 'b' }, 500, opts({ linkage: true })));
+  assert.deepEqual(kinds(value), [['dissolve', 'a', 'b'], ['dip-white', 'b-2', 'c']]);
+  assert.deepEqual([lead(value)[white], lead(value).title, lead(value).late, lead(value).hit, lead(value).bed], [7.25, 8.5, 12.5, 5.5, 0]);
+  /* longer, and taken off again: there and back */
+  const tr = () => findTransitions(cutState(value).model, cutState(value).facts)[0]!;
+  value = apply(value, planResizeTransition(cutState(value).model, cutState(value).facts, tr(), 1000, opts({ linkage: true })));
+  assert.deepEqual([lead(value)[white], lead(value).title, lead(value).late, lead(value).hit], [6.75, 8, 12, 5]);
+  value = apply(value, planRemoveTransition(cutState(value).model, cutState(value).facts, tr(), opts({ linkage: true })));
+  assert.deepEqual(kinds(value), [['dip-white', 'b', 'c']]);
+  assert.deepEqual([lead(value)[white], lead(value).title, lead(value).late, lead(value).hit], [7.75, 9, 13, 6]);
 });

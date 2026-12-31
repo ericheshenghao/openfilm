@@ -8,15 +8,18 @@
  * menu beside it. Choosing leaves both open (a model and an effort are often changed together); a click elsewhere
  * closes them.
  *
- * The chat is a view of its own and nothing can be drawn outside it, and the two never cover each other: the side menu
- * takes the room beside the card (a long name wraps to fit), the card slides left to make that room, and in a narrow
- * chat the card narrows to half of it.
+ * Nothing can be drawn outside the window, and the two never cover each other: the side menu stands at the card's right,
+ * or at its left where the right has no room, and the card stays under its button. Only where neither side has room
+ * enough does the card slide left to make it. The card grows to fit its values on one line, up to half the window.
  */
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronRight, KeyRound, Settings } from 'lucide-react';
 import { keepFocus, Popover } from './Popover';
-import { useT } from '@/i18n';
+import { useT, useUiLocale } from '@/i18n';
+import { useFestival } from 'openfilm/studio-ui/components/festival/campaign.ts';
+import { deepSeekOffer } from '@/i18n/deepseek-offer';
+import { deepSeekModelOffer } from '../../../src/deepseek-offer.mjs';
 import { Tooltip } from '@/components/Tooltip';
 import { AgentIcon } from '@/components/AgentIcons';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -26,9 +29,10 @@ import { chatLayer } from '@/lib/chat-layer';
 import { isSpeed, menuOptions, type MenuOption } from '@/lib/agent-menu-rows';
 import { writingModel } from '@/lib/writing-menu';
 
-/** the card, wider when it lists the agents; the side menu's least width; the gap between them; the window's margin */
+/** Preferred minimum widths, with room to grow for a model name even in the narrowest desktop chat. */
 const CARD_W = 236;
 const CARD_W_ONE_AGENT = 204;
+const CARD_MAX_W = 300;
 const SIDE_MIN_W = 156;
 /** the narrowest the card gets in a narrow chat */
 const CARD_MIN_W = 150;
@@ -110,9 +114,11 @@ function IsolatedModelPicker({ triggerClassName, onSelection, initial }: {
  * The composer's agent menu. In a conversation, `agent` and `prefs` are the ones it goes on with (lib/conversation-agent),
  * and `onPick` and `onPref` keep a change on it too; without them, the agent and options picked last.
  */
-export function ModelPopover({ placement = 'bottom', align = 'start', agent: conversationAgent, prefs: conversationPrefs, onPick, onPref, triggerClassName, isolated }: {
-  placement?: 'top' | 'bottom';
+export function ModelPopover({ placement = 'bottom', align = 'start', agent: conversationAgent, prefs: conversationPrefs, onPick, onPref, triggerClassName, isolated, compact }: {
+  placement?: 'top' | 'bottom' | 'auto';
   align?: 'start' | 'end';
+  /** Chat's home: the model alone, in the page's own button */
+  compact?: boolean;
   triggerClassName?: string;
   agent?: LocalAgentId;
   prefs?: Partial<Record<LocalAgentId, Record<string, unknown>>>;
@@ -124,7 +130,7 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
   const [open, setOpen] = React.useState(false);
   /** the option whose side menu is open */
   const [side, setSide] = React.useState<string | null>(null);
-  /** how far the card has slid left to make room for a side menu; kept within the window on resize */
+  /** how far the card has slid left to make room for a side menu, where neither side of it had enough; kept within the window on resize */
   const [cardShift, setCardShift] = React.useState(0);
   const [sideStyle, setSideStyle] = React.useState<React.CSSProperties | null>(null);
   const cardRef = React.useRef<HTMLDivElement | null>(null);
@@ -146,6 +152,7 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
     return () => window.removeEventListener('resize', read);
   }, [open]);
   const room = windowW - 2 * EDGE - SIDE_GAP;
+  const cardLimit = Math.min(CARD_MAX_W, Math.max(CARD_MIN_W, Math.floor(room / 2)));
 
   const la = useLocalAgents();
   const { hydrate, refresh, ensureOptions } = la;
@@ -200,6 +207,13 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
   };
   const openSettings = () => { setOpen(false); desktopBridge()?.openSettings?.('agents'); };
   const current = shown.find((a) => a.id === agent);
+  const festival = useFestival();
+  const copy = deepSeekOffer[useUiLocale() === 'zh-CN' ? 'zh-CN' : 'en'];
+  // Isolated service pickers can be embedded in media-generation and publishing forms.
+  // Keep the chat offer separate from the price of those actions.
+  const offerFor = (id: unknown) => isolated ? null : deepSeekModelOffer(festival, current, id);
+  const offer = offerFor(optionValue(options, prefs, 'model'));
+  const label = <span className="of-chat-offer">{copy.free}</span>;
   const choosing = side ? rows.find((o) => o.id === side) : undefined;
   const chosenValue = (o: Option) => (o.fixed ? o.options![0]!.value : optionValue(options, prefs, o.id));
   /* a fixed row's one value is already the one in use */
@@ -223,13 +237,14 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
       const w = Math.min(sideMax, Math.max(minWidth, el.offsetWidth));
       const h = Math.min(el.offsetHeight, maxHeight);
       const baseLeft = c.left + cardShift;
-      let shift = Math.min(cardShift, Math.max(0, baseLeft - EDGE));
-      let left = c.right + cardShift - shift + SIDE_GAP;
-      const need = left + w - (width - EDGE);
-      if (need > 0) {
-        const slide = Math.min(need, Math.max(0, baseLeft - shift - EDGE));
-        shift += slide;
-        left -= slide;
+      const baseRight = c.right + cardShift + SIDE_GAP;
+      let shift = 0;
+      let left = baseRight;
+      const need = baseRight + w - (width - EDGE);
+      if (need > 0 && baseLeft - SIDE_GAP - w >= EDGE) left = baseLeft - SIDE_GAP - w;
+      else if (need > 0) {
+        shift = Math.min(need, Math.max(0, baseLeft - EDGE));
+        left -= shift;
       }
       if (shift !== cardShift) setCardShift(shift);
       left = Math.max(EDGE, Math.min(left, width - EDGE - w));
@@ -267,6 +282,7 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
       {/* The model's maker for OpenFilm, then its name; the choices follow Settings' order and visibility. */}
       {rowChoices(agent, choosing, chosenValue(choosing)).map((choice) => {
         const selected = chosenValue(choosing) === choice.value;
+        const promoted = !choice.disabled && choosing.category === 'model' && offerFor(choice.value);
         return (
           <button key={String(choice.value)} type="button" onMouseDown={keepFocus}
             disabled={choice.disabled} title={choice.disabled ? t('composer.modelUnavailableInfo') : undefined}
@@ -276,7 +292,8 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
                 {MODEL_PROVIDER_ICONS.get(String(choice.value).split('/', 1)[0])}
               </span>
             ) : null}
-            <span className="min-w-0 flex-1 truncate">{choice.name}</span>
+            <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">{choice.name}</span>
+            {promoted ? label : null}
             {choice.disabled ? <span className="of-menu-hint">{t('composer.modelUnavailable')}</span> : null}
             {/* the tick on the one in use; its room kept on the others, so the menu keeps its width as it changes */}
             <Check aria-hidden className={selected ? undefined : 'invisible'} />
@@ -295,25 +312,40 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
       placement={placement}
       align={align}
       bare
+      shrinks={!compact}
       insideRefs={[sideRef]}
       trigger={
         <Tooltip label={t('composer.model')}>
-          <button type="button" onMouseDown={keepFocus}
-            className={triggerClassName ? `group max-w-full ${triggerClassName}` : 'group inline-flex h-8 max-w-full items-center rounded-full px-2 text-[12.5px] font-medium transition hover:bg-[var(--bg-hover)]'}>
-            <span className="inline-flex min-w-0 max-w-[190px] items-center gap-1.5 truncate whitespace-nowrap">
-              <span className={triggerClassName ? 'shrink-0' : 'shrink-0 text-[var(--text-muted)]'}><ChatAgentIcon id={agent} size={triggerClassName ? 14 : 13} /></span>
-              <span className={triggerClassName ? 'truncate' : 'truncate text-[var(--text-muted)] transition group-hover:text-[var(--text)]'}>
-                {(ready(agent) && triggerModel) || (current ? nameOf(current) : t('composer.agentNone'))}
+          <button type="button" onMouseDown={keepFocus} data-home-agent={compact ? '' : undefined}
+            aria-expanded={open}
+            className={triggerClassName ? `group max-w-full ${triggerClassName}` : 'group inline-flex min-h-8 max-w-full items-center rounded-xl px-2 py-1 text-left text-[12.5px] leading-4 font-medium transition hover:bg-[var(--bg-hover)]'}>
+            {compact ? <>
+              <ChatAgentIcon id={agent} size={15} />
+              <span className={offer ? 'of-chat-offer-model whitespace-nowrap' : undefined}>{(ready(agent) && triggerModel) || (current ? nameOf(current) : t('composer.agentNone'))}</span>
+              {offer ? label : null}
+              <ChevronDown size={14} className={offer ? 'shrink-0' : undefined} aria-hidden />
+            </> : /* always one line: what finds no room beside the name goes to a second line, which is not shown (the effort
+                first, then the offer); a name longer than the whole line ends in … */
+            <span data-model-line="" className={`flex h-[18px] min-w-0 flex-wrap content-start gap-x-1.5 overflow-hidden leading-[18px] ${triggerClassName ? '' : 'justify-end'}`}>
+              <span className="flex h-[18px] min-w-0 max-w-full items-center gap-1.5">
+                <span className={triggerClassName ? 'shrink-0' : 'shrink-0 text-[var(--text-muted)]'}><ChatAgentIcon id={agent} size={triggerClassName ? 14 : 13} /></span>
+                <span className={triggerClassName ? 'truncate' : 'truncate text-[var(--text-muted)] transition group-hover:text-[var(--text)]'}>
+                  {(ready(agent) && triggerModel) || (current ? nameOf(current) : t('composer.agentNone'))}
+                </span>
               </span>
-              {ready(agent) && triggerEffort ? <span className="text-[var(--text-muted)] transition group-hover:text-[var(--text-muted)]">{triggerEffort}</span> : null}
-            </span>
-            {triggerClassName ? <ChevronDown size={13} className="shrink-0" /> : null}
+              {offer ? label : null}
+              {ready(agent) && triggerEffort ? <span className="shrink-0 whitespace-nowrap text-[var(--text-muted)]">{triggerEffort}</span> : null}
+            </span>}
+            {!compact && triggerClassName ? <ChevronDown size={13} className="shrink-0" /> : null}
           </button>
         </Tooltip>
       }
     >
       {/* the popup menu (Studio's globals.css .of-menu) */}
-      <div ref={cardRef} className="of-menu" style={{ width: Math.min(shown.length > 1 ? CARD_W : CARD_W_ONE_AGENT, Math.max(CARD_MIN_W, Math.floor(room / 2))), transform: cardShift ? `translateX(-${cardShift}px)` : undefined }}>
+      <div ref={cardRef} className="of-menu max-h-[var(--popover-max-h)] overflow-y-auto" style={{
+        width: 'max-content', minWidth: Math.min(shown.length > 1 ? CARD_W : CARD_W_ONE_AGENT, cardLimit), maxWidth: cardLimit,
+        transform: cardShift ? `translateX(-${cardShift}px)` : undefined,
+      }}>
         {shown.length === 0 && la.roster ? (
           <div className={NOTE}>
             {t('composer.agentNoneShown')}{' '}
@@ -365,8 +397,9 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
                   </>
                   : t('composer.agentLoading')}
               </p>
-            ) : rows.map((o, i) => (
-              <React.Fragment key={o.id}>
+            ) : rows.map((o, i) => {
+              const value = valueOf(o);
+              return <React.Fragment key={o.id}>
                 {i > 0 ? <div className="of-menu-sep" /> : null}
                 {/* its name, its value as the line's hint, the arrow to its choices */}
                 <button type="button" data-agent-option={o.id} ref={(el) => { rowRefs.current[o.id] = el; }} aria-haspopup="menu" aria-expanded={side === o.id}
@@ -374,11 +407,12 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
                   onClick={() => showSide(o.id)}
                   data-active={side === o.id ? '' : undefined} className="of-menu-item">
                   <span className="shrink-0">{rowLabel(o)}</span>
-                  <span className="of-menu-hint min-w-0 flex-1 truncate text-right">{valueOf(o)}</span>
+                  <span className="of-menu-hint min-w-0 flex-1 truncate text-right" title={value}>{value}</span>
+                  {offer && o.category === 'model' ? label : null}
                   <ChevronRight aria-hidden />
                 </button>
-              </React.Fragment>
-            ))}
+              </React.Fragment>;
+            })}
           </>
         )}
       </div>

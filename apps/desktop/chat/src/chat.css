@@ -16,6 +16,44 @@ body {
   height: 100%;
 }
 
+/* What the model costs now, beside its name: a small capsule in the gold of the festival's band at the home's top
+   (Studio's FestivalPerks.module.css). */
+.of-chat-offer {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 9px;
+  color: light-dark(#8c501d, #ffdfac);
+  background: linear-gradient(100deg, light-dark(#dea45166, #fabc6752), light-dark(#dea4512e, #fabc671f));
+  box-shadow: inset 0 0 0 .5px light-dark(#b9782c80, #ffdfac6b);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+@container composer (min-width: 551px) {
+  [data-home-agent]:has(.of-chat-offer) { max-width: 275px; }
+}
+@container composer (max-width: 550px) {
+  /* Preserve the model name and chevron. The full label stays in the menu and tooltip. */
+  [data-home-agent] .of-chat-offer {
+    width: 6px;
+    height: 6px;
+    padding: 0;
+    border-radius: 50%;
+    background: light-dark(#cf8f33, #ffdfac);
+    box-shadow: none;
+    font-size: 0;
+  }
+}
+@container composer (max-width: 510px) {
+  [data-home-agent] > .of-chat-offer-model { font-size: 0; }
+  [data-home-agent] > .of-chat-offer-model::before { content: 'DeepSeek'; font-size: 13px; }
+}
+@container composer (max-width: 390px) {
+  [data-home-agent]:has(.of-chat-offer) { gap: 4px; }
+  [data-home-agent]:has(.of-chat-offer) > :first-child { display: none; }
+}
+
 /* the project's assets open over the chat's column (Studio draws them): above its composer the page is see-through */
 html[data-assets-open],
 html[data-assets-open] body {
@@ -120,8 +158,9 @@ body {
   overscroll-behavior: none;
 }
 
+/* selected words: a quiet grey, the same as a quoted passage whose box is open (shell.css) */
 ::selection {
-  background: var(--accent-soft);
+  background: var(--text-marked);
 }
 
 /* Thin scrollbars */
@@ -348,7 +387,7 @@ html[data-focus-nav='tab'] :where(a, button, [role='button'], select, summary):f
 
 /* ── Utility classes ──────────────────────────────────────────── */
 
-/* ── Home cards (YouTube's hover) ───────────────────────────────
+/* ── Home cards (on hover) ───────────────────────────────
    A card is a halo (.card-halo) under the thumbnail (.tpl-thumb) and its text. On hover the halo fades in
    and grows a little, holding the card together. Its color is the poster's (--card-tone) mixed into the
    page background: a deep tone in dark, a pastel in light. */
@@ -636,6 +675,109 @@ html[data-focus-nav='tab'] :where(a, button, [role='button'], select, summary):f
   transition: background 150ms ease, color 150ms ease;
 }
 
+/*
+ * What one writes in a conversation. One line: the words between Add and the microphone and Send. `tall` (more than a
+ * line, or something over the words): the words have the whole width, the buttons a line of their own under them.
+ */
+.openfilm-composer-line {
+  display: grid;
+  grid-template: 'start words end' auto / auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+  padding: 8px;
+}
+.openfilm-composer-line[data-composer-line='tall'] {
+  grid-template: 'words words words' auto 'start . end' auto / auto minmax(0, 1fr) auto;
+}
+.openfilm-composer-line > [data-composer-start] { grid-area: start; display: flex; }
+/* on one line nothing at its sides: use-one-line.ts reckons its room from the buttons and the gaps alone */
+.openfilm-composer-line > [data-composer-words] { grid-area: words; min-width: 0; padding: 3px 0; }
+.openfilm-composer-line[data-composer-line='tall'] > [data-composer-words] { padding: 4px 6px 0; }
+.openfilm-composer-line > [data-composer-end] { grid-area: end; display: flex; align-items: center; gap: 4px; }
+.openfilm-composer-line > [data-voice-row] { grid-column: 1 / -1; }
+
+/* the files a message brings, over its words */
+.openfilm-held {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-height: 156px;
+  overflow-y: auto;
+  padding: 12px 14px 2px 12px;
+}
+.openfilm-held-file { position: relative; display: inline-flex; max-width: 100%; }
+.openfilm-held-file > button:first-child {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 60px;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--border);
+  background: var(--bg-field);
+  color: var(--text);
+  text-align: left;
+}
+.openfilm-held-picture { width: 100px; }
+.openfilm-held-picture > img { width: 100%; height: 100%; object-fit: cover; }
+/* its edge, over the picture */
+.openfilm-held-picture::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent); }
+.openfilm-held-card { max-width: 200px; gap: 10px; padding: 0 14px 0 12px; }
+.openfilm-held-card > i { display: grid; flex-shrink: 0; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--bg-pressed); color: var(--text-muted); }
+.openfilm-held-card > span { display: grid; min-width: 0; font-size: 12.5px; line-height: 17px; }
+.openfilm-held-card b { overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.openfilm-held-card small { color: var(--text-muted); font-size: 11.5px; }
+.openfilm-held-file em { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--bg-field) 62%, transparent); color: var(--text); }
+.openfilm-held-file[data-state='failed'] > button:first-child { box-shadow: inset 0 0 0 1.5px var(--err); }
+.openfilm-held-file > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.openfilm-held-x {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-raised);
+  color: var(--text-muted);
+}
+.openfilm-held-x:hover { background: var(--bg-pressed); color: var(--text); }
+
+/* under what one writes: what the film is made with at the left, who makes it at the right */
+.openfilm-composer-foot {
+  container: composer-foot / inline-size;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  padding: 0 4px;
+}
+.openfilm-composer-foot > [data-composer-model] { display: flex; justify-content: flex-end; min-width: 0; margin-inline-start: auto; }
+
+/* The composer's buttons while one speaks (components/VoiceRow). The sound comes in at the right and goes out at the left. */
+.openfilm-voice-row {
+  animation: openfilm-voice-row 180ms ease-out;
+}
+@keyframes openfilm-voice-row {
+  from { opacity: 0; }
+}
+.openfilm-voice-wave {
+  mask-image: linear-gradient(90deg, transparent, #000 32px, #000 calc(100% - 16px), transparent);
+}
+
+[data-studio-start] {
+  --chat-column: 656px;
+}
+
+[data-project-starters] .openfilm-composer-tool {
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
 .openfilm-composer-tool:hover:not(:disabled) {
   background: var(--bg-field);
   color: var(--text);
@@ -651,32 +793,45 @@ html[data-focus-nav='tab'] :where(a, button, [role='button'], select, summary):f
   opacity: 0.45;
 }
 
-/* Composer pill buttons: outlined, a light gray fill on hover. */
+/* a tag alone in what one writes: what is still to be said of it stands where one would write it (lib/tag-asks) */
+[data-asks] [data-prompt-editor] > p {
+  position: relative;
+  overflow-x: clip;
+  /* where the column is too narrow for it, it fades out: never half a character */
+  mask-image: linear-gradient(90deg, #000 calc(100% - 20px), #0000);
+}
+[data-asks] [data-prompt-editor] > p::after {
+  content: var(--asks);
+  position: absolute;
+  margin-inline-start: 4px;
+  color: var(--text-faint);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.openfilm-library-tool[aria-pressed='true'] > svg {
+  color: var(--accent);
+}
+
+/* the way back to the conversation, over the assets that lie on it: it stands on their ground, and stays readable over what goes by */
 .openfilm-chat-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
+  gap: 5px;
+  height: 30px;
+  padding: 0 13px 0 9px;
+  border: 1px solid var(--border);
   border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .16);
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--text-muted);
-  background: transparent;
-  border: 1px solid var(--border);
   cursor: pointer;
-  transition: background 150ms ease, color 150ms ease, border-color 150ms ease, transform 120ms ease;
 }
 .openfilm-chat-pill:hover {
-  background: var(--bg-field);
   border-color: var(--border-strong);
   color: var(--text);
-}
-.openfilm-chat-pill:active {
-  transform: scale(0.96);
-}
-.openfilm-chat-pill:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 
 /* Entrance for chips: a small pop. */
@@ -1217,7 +1372,7 @@ body.tl-scrubbing * {
 }
 
 /* The range bar under the timeline: a 10px hit area (H_SCROLL_H) with a 4px bar centered in it, 8px on
-   hover or drag, as macOS scrollbars do. */
+   hover or drag. */
 .tl-range-thumb {
   top: 50% !important;
   bottom: auto !important;
@@ -1410,3 +1565,201 @@ body.tl-pinning, body.tl-pinning * { cursor: crosshair !important; }
 
 /* the desktop chat page: the column fills the view */
 #root { height: 100%; }
+
+/* ── Quoting what the agent said, with a comment (ChatSelectionQuote), and as sent (SentQuoteCards) ── */
+
+/* over selected words: Quote, Copy, as words alone; Quote pressed, the box comes in its place */
+.sel-bar,
+.quote-box {
+  position: fixed;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-menu);
+  transition: opacity 120ms;
+}
+.sel-bar[data-away],
+.quote-box[data-away] {
+  opacity: 0;
+  pointer-events: none;
+}
+.sel-bar {
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  user-select: none;
+}
+.sel-bar button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.sel-bar button:hover {
+  background: var(--bg-hover);
+}
+.sel-bar i {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--border-strong);
+}
+
+/* the words beside a thin line, then a line to write on */
+.quote-box {
+  z-index: 80;
+  padding: 12px 8px 8px 14px;
+  border-radius: 14px;
+}
+.quote-box p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin: 0 6px 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.quote-box div {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+.quote-box textarea {
+  flex: 1;
+  min-width: 0;
+  field-sizing: content;
+  max-height: 128px;
+  padding: 4px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 20px;
+}
+.quote-box textarea::placeholder {
+  color: var(--text-faint);
+}
+.quote-box button {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.quote-box button:hover {
+  background: var(--primary-hover);
+}
+
+/* underlined words open their comment */
+[data-over-comment] * {
+  cursor: pointer;
+}
+
+/* on the composer until sent: a capsule each, the words and what is said of them */
+.quote-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 104px;
+  overflow-y: auto;
+  padding: 10px 10px 0;
+}
+.quote-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--bg-field);
+  font-size: 12.5px;
+  transition: background-color 120ms;
+}
+.quote-chip:hover,
+.quote-chip[data-open] {
+  background: color-mix(in srgb, var(--text) 12%, transparent);
+}
+.quote-chip-open {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 2px 0 10px;
+}
+.quote-chip-words {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.quote-chip-words:last-child {
+  color: var(--text);
+}
+.quote-chip-said {
+  overflow: hidden;
+  max-width: 180px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quote-chip-x {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  border-radius: 5px;
+  color: var(--text-faint);
+}
+.quote-chip-x:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* in the sent message: the words beside a thin line, what was said under them as any message */
+.sent-quote {
+  cursor: pointer;
+}
+.sent-quote-words {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding-left: 9px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sent-quote:hover .sent-quote-words {
+  color: var(--text);
+}
+.sent-quote[data-whole] .sent-quote-words {
+  -webkit-line-clamp: unset;
+}
+.sent-quote-said {
+  margin-top: 3px;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

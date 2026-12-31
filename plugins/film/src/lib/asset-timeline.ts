@@ -319,19 +319,16 @@ export function assetRunInsert(
 ): { inserts: AssetRunInsert[] } | { error: 'not-clip' | 'locked' } {
   const usable = files.filter((f) => assetClipElement(f));
   if (!usable.length) return { error: 'not-clip' };
-  const lengths = usable.map(dropDurMsOf);
-  const whole = { path: usable[0]!.path, kind: usable[0]!.kind, durationMs: lengths.reduce((a, b) => a + b, 0) + lengths.length * frameMs(1) };
-  const first = assetDropInsert(usable[0]!, tracks, target ?? assetDropTargetOf(assetDropSpot(whole, tracks, hit, atMs, edit)), atMs, stage);
+  const { spans, durationMs } = runTiming(usable, atMs);
+  const whole = { path: usable[0]!.path, kind: usable[0]!.kind, durationMs };
+  const first = assetDropInsert(usable[0]!, tracks, target ?? assetDropTargetOf(assetDropSpot(whole, tracks, hit, spans[0]!.startMs, edit)), atMs, stage);
   if ('error' in first) return first;
   /* after the first: the track it went onto (a new one is at the index it was opened at) */
   const then = typeof first.track === 'object' ? first.track.insert : first.track;
-  const inserts: AssetRunInsert[] = [];
-  let startMs = Math.max(0, Math.round(atMs));
-  usable.forEach((file, i) => {
+  const inserts = usable.map((file, i) => {
     const track = i === 0 ? first.track : then;
-    inserts.push({ element: assetClipElement(file, stage)!, at: Math.round(startMs) / 1000, durMs: lengths[i]!, ...(track != null ? { track } : {}) });
-    /* the next one on the first whole frame past this one's end: rounded to the nearest, it could start inside it */
-    startMs = frameMs(Math.ceil(((startMs + lengths[i]!) * exactRate(timecodeFps())) / 1000 - 1e-6));
+    const { startMs, durMs } = spans[i]!;
+    return { element: assetClipElement(file, stage)!, at: startMs / 1000, durMs, ...(track != null ? { track } : {}) };
   });
   return { inserts };
 }
@@ -347,9 +344,35 @@ export function soundLaneHit(tracks: readonly TimelineTrack[], atMs: number, dur
   return { lane: free >= 0 ? free : tracks.length, band: 'body' };
 }
 
-/** The length a run of dropped files is drawn and written with, end to end. */
-export function assetRunMs(files: readonly Pick<ResourceDragItem, 'path' | 'kind' | 'range' | 'durationMs' | 'endless'>[]): number {
-  return files.reduce((sum, f) => sum + (assetClipElement(f) ? dropDurMsOf(f) : 0), 0);
+type RunItem = Pick<ResourceDragItem, 'path' | 'kind' | 'range' | 'durationMs' | 'endless'>;
+
+/** The preview, collision check and actual writes must all use the same millisecond positions. */
+function runTiming(files: readonly RunItem[], atMs?: number) {
+  const spans: { startMs: number; durMs: number }[] = [];
+  const start = Math.max(0, Math.round(atMs ?? 0));
+  let end = start;
+  let picture = false;
+  for (const file of files) {
+    const kind = assetClipKindOf(file);
+    if (!kind) continue;
+    let at = end;
+    if (atMs != null && spans.length) {
+      at = frameMs(Math.ceil((end * exactRate(timecodeFps())) / 1000 - 1e-6));
+      /* The first frame after a shot can be at 1066.667 ms. Writing 1067 leaves that frame blank.
+         Start the next picture on the near side of that sample, never inside the preceding shot. */
+      if (picture && kind === 'video') at = Math.max(Math.ceil(end), Math.floor(at + 1e-6));
+    }
+    const durMs = dropDurMsOf(file);
+    spans.push({ startMs: Math.round(at), durMs });
+    end = at + durMs;
+    picture = kind === 'video';
+  }
+  return { spans, durationMs: atMs == null ? end : Math.round(end) - start };
+}
+
+/** Combined length. At a known landing, include the frame alignment between clips used by assetRunInsert. */
+export function assetRunMs(files: readonly RunItem[], atMs?: number): number {
+  return runTiming(files, atMs).durationMs;
 }
 
 /**
@@ -389,8 +412,8 @@ export function assetDropPreview(
   const durMs = dropDurMsOf(file);
   const startMs = Math.max(0, atMs);
   /* drawn as it will be: a line of words its words, a sticker as a sticker (the timeline's own looks for them) */
-  const look = file.words ? 'text' as const : file.saved?.startsWith('openfilm/stickers/') ? 'sticker' as const : undefined;
-  const base = { kind, blockKind, title: file.words ?? clipTitleOf(file), startMs, endMs: startMs + durMs, ...(look ? { look } : {}) };
+  const look = file.words != null ? 'text' as const : file.saved?.startsWith('openfilm/stickers/') ? 'sticker' as const : undefined;
+  const base = { kind, blockKind, title: file.words || clipTitleOf(file), startMs, endMs: startMs + durMs, ...(look ? { look } : {}) };
   if (spot.action === 'new-track') {
     return { ...base, laneIndex: spot.laneIndex, newTrack: true, docAt: spot.docAt, lane: null, error: null };
   }

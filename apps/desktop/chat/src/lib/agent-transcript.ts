@@ -24,15 +24,14 @@ import {
   type PublicTimelineStep,
 } from '@openfilm/shared';
 import type { AgentActivityItem } from '@/components/AgentActivityRow';
+import type { ActivityRunItem } from '@/lib/agent-activity-runs';
+import { validBrowserFailure } from '@/lib/browser-step';
 
-export interface TranscriptItem {
+export interface TranscriptItem extends ActivityRunItem {
   /** Merge key: text by partId, acts by callId. */
   id: string;
-  /**
-   * `thought` / `plan` only come from an agent on the user's machine (Codex / Claude Code, see
-   * local-agent-run): the built-in agent's reasoning is not sent, and it has no plan tool.
-   */
-  kind: 'text' | 'act' | 'notice' | 'thought' | 'plan';
+  /** An external tool has no public name or arguments. */
+  external?: boolean;
   /** What it is doing (a closed set); absent for text / notice. */
   act?: AgentAct;
   /** The short visible text after the act (search query / picture description), picked by the server. */
@@ -261,6 +260,9 @@ export function toTraceLogItems(items: TranscriptItem[]): AgentActivityItem[] {
 }
 
 function traceLogItem(item: TranscriptItem): AgentActivityItem {
+  if (item.kind === 'input') {
+    return { kind: 'input', id: item.id, label: 'input', text: item.text, inputState: item.inputState };
+  }
   if (item.kind === 'notice') {
     return { kind: 'notice' as const, id: item.id, label: item.noticeKey ?? '', ...(item.text ? { text: item.text } : {}), ...(item.detail ? { detail: item.detail } : {}) };
   }
@@ -284,7 +286,10 @@ function traceLogItem(item: TranscriptItem): AgentActivityItem {
       id: item.id,
       // The copy key is the act itself. An unknown key renders an empty row, and acts are a closed set,
       // so a missing line of copy is a slip tests can catch, not a leak in production.
-      label: `act.${item.act ?? 'working'}`,
+      label: item.external ? 'act.external' : `act.${item.act ?? 'working'}`,
+      ...(item.outcome ? { outcome: item.outcome } : {}),
+      ...(!item.external && item.outcome === 'failed' && validBrowserFailure(item.browserFailure) ? { browserFailure: item.browserFailure } : {}),
+      ...(item.progress != null ? { progress: item.progress } : {}),
       ...(item.query ? { query: item.query } : {}),
       ...(item.detail ? { detail: item.detail } : {}),
       ...(item.ask ? { ask: item.ask } : {}),
@@ -298,6 +303,7 @@ function traceLogItem(item: TranscriptItem): AgentActivityItem {
     kind: 'text' as const,
     id: item.id,
     label: 'text',
+    ...(item.phase ? { phase: item.phase } : {}),
     text: item.text ?? '',
     ...(item.turnNo != null ? { turnNo: item.turnNo } : {}),
     pending: item.pending,

@@ -1,0 +1,49 @@
+.deck {
+  position: relative; isolation: isolate; width: 100%; height: 100%; min-width: 0;
+  container: activity / inline-size; border-radius: calc(var(--round, 24px) * 2 / 3); color: white;
+}
+/* A narrow neutral edge keeps the next picture from showing through the stack. */
+.deck:has(.controls)::before {
+  content: ''; position: absolute; inset: 5% -1.8% 5% 30%; border-radius: inherit;
+  background: color-mix(in srgb, var(--on) 8%, transparent); pointer-events: none;
+}
+.deck button { color: inherit; }
+.deck button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.poster {
+  position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; text-align: left;
+  overflow: clip; background: #12242c; isolation: isolate;
+  box-shadow: 0 2px 5px rgb(4 10 18 / .12), 0 12px 26px -14px rgb(4 10 18 / .32);
+}
+[data-tone="dark"] .poster {
+  box-shadow: 0 2px 6px rgb(0 0 0 / .24), 0 14px 28px -15px rgb(0 0 0 / .58);
+}
+.slide {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+  background: radial-gradient(ellipse at 85% 14%, #ad6841, transparent 50%),
+              linear-gradient(120deg, #17354a 10%, #235564 63%, #394259);
+}
+.slide img { width: 100%; height: 100%; object-fit: cover; }
+/* the picture goes softly out of focus and a little darker behind the words only, and stays as it is elsewhere */
+.slide::before, .slide::after { content: ''; position: absolute; inset: 0; }
+.slide::before { backdrop-filter: blur(10px); mask: radial-gradient(78% 74% at 0 100%, #000 34%, transparent); }
+.slide::after {
+  background: radial-gradient(72% 52% at 0 0, rgb(3 8 12 / .46), transparent),
+              radial-gradient(92% 96% at 0 100%, rgb(3 8 12 / .62), rgb(3 8 12 / .36) 44%, transparent),
+              linear-gradient(0deg, rgb(3 8 12 / .3), transparent 30%);
+}
+.tag { position: absolute; left: 5.6%; z-index: 1; display: flex; align-items: center; gap: .46em; top: 8%; font-size: 3.5cqw; font-weight: 500; color: white; }
+.tag svg { width: 1.06em; height: 1.06em; }
+/* its name, and what is won under it, quieter by far */
+.copy { position: absolute; z-index: 1; left: 5.4%; bottom: 6.8%; display: grid; gap: 4px; right: 5.4%; font-size: clamp(11px, 3.4cqw, 13px); line-height: 1.45; }
+.copy > strong { max-width: 86%; margin-inline-start: -.05em; font-size: clamp(18px, 6.1cqw, 25px); font-weight: 400; line-height: 1.27; }
+.copy > strong:has([data-long]) { font-size: clamp(15px, 4.9cqw, 20px); }
+/* clear of the arrows, which stand on its line */
+.copy > span { padding-inline-end: 56px; color: rgb(255 255 255 / .64); text-wrap: balance; }
+.controls { position: absolute; right: 12px; bottom: 12px; display: flex; gap: 4px; }
+.controls button { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: rgb(0 0 0 / .12); }
+.controls button:hover { background: rgb(0 0 0 / .3); }
+.controls button:active { background: rgb(0 0 0 / .42); }
+@media (prefers-reduced-motion: no-preference) {
+  .controls button { transition: background-color .16s; }
+  .slide { transition: transform .48s cubic-bezier(.25,.78,.2,1); }
+}

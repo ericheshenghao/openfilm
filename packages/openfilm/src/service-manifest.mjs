@@ -10,13 +10,17 @@
  *   verbs     what it makes: the kinds of `openfilm media get` (studio/server/providers/contract.mjs Verb)
  *   models    what it makes each with, its default first: `{ "tts": [{ "id": "…", "name": "…" }] }` (a picture's or a
  *             clip's may say what it makes, `spec`, as contract.mjs ModelSpec; a voice-over model `dialogue`, or
- *             `clones`: it also speaks, or only speaks, in the voice of a recording sent with the run)
+ *             `clones`: it also speaks, or only speaks, in the voice of a recording sent with the run; `legacy`: a
+ *             newer one took its place, so no menu lists it, and it still runs where it is named)
  *   key       how its key is used, as the door holds it to (studio/server/providers/door.mjs KeySpec): `env`, the
  *             variable it may be read from; `hosts`, where it goes, and nowhere else; `urls`, the OPENFILM_<NAME>_URL
  *             variables that may point it elsewhere; `shape` (with `flags`), how what is pasted is read (its group
  *             `key` the secret, the others not secret); `valid`, `invalid` and `strict`, the secret's pattern; `sign`,
  *             a signature the door makes with it (signers.mjs: aws4, volc4, tc3, basic)
- *   keyless   it also works with no key (a free tier): connected with one click, a key lifts its limits
+ *   takes     the opt-in options of a verb it takes, by verb (`{ "web-search": ["objective"] }`; OPT_IN lists them): the
+ *             agent is shown such an option only while the service that serves the verb takes it
+ *   keyless   it also works with no key (a free tier): connected with one click, a key lifts its limits; one with no
+ *             `key.hosts` takes no key at all (a public collection)
  *   links     its own pages: where a key is made (`keys`), where its balance is topped up (`billing`), its prices
  *             (`pricing`)
  *   site      its website as people know it (`elevenlabs.io`, `brave.com/search/api`), shown on its page
@@ -28,13 +32,15 @@
  *   clones    it makes a voice of a recording sent with a run (`--voice-sample`), and so changes a voice into one
  *   checksAccount  what is pasted beside its key (a region, a host: `key.shape`) is held to its code's rules where
  *             it is pasted (its Provider's `checkAccount`, asked in the plugin host)
+ *   looks     what it finds can be looked at before it is downloaded (its Provider's `look`): the Library's free footage
+ *             is what such a service has, when it asks for no key or the person gave it theirs
  *   libraryVoices  voices of its own the resource library lists beside the stock ones (Doubao's podcast pairs), each
  *             as library/voices.json writes a voice
  *   samples   the folders (https) its official recordings are in: the library plays a voice's recording from one of
  *             them, a file right in it, and from nowhere else
  *
- * That is all Studio knows of it until it runs, as VS Code knows an extension by its package.json's `contributes`. Its
- * code, OpenFilm's own and anyone's alike, is its plugin's server.mjs's `service` export (a Provider made with
+ * That is all Studio knows of it until it runs. Its code, OpenFilm's own and anyone's alike, is its plugin's
+ * server.mjs's `service` export (a Provider made with
  * `service()` of `openfilm/service`), which runs in the plugin host and reaches the service through Studio's door, which
  * alone has the key (studio/server/service-programs.mjs). OpenFilm's own services' plugins declare what their code says
  * (the repository's scripts/service-plugins.mjs writes them, e2e's service-plugins test holds them to it).
@@ -44,17 +50,23 @@
 
 /** What a service may make: `openfilm media get`'s kinds (contract.mjs Verb). */
 export const SERVICE_VERBS = Object.freeze(['voice', 'tts', 'sts', 'sfx', 'music', 'asr', 'cutout', 'image-search', 'video-search', 'image', 'video', 'translate', 'web-search', 'web-fetch']);
+/**
+ * The options of a verb a service may opt into (`takes`): `openfilm media get` offers them only while the service that
+ * serves the verb takes them (studio/server/get.mjs `optIn`).
+ */
+export const OPT_IN = Object.freeze({ 'web-search': Object.freeze(['objective']) });
 /** The signatures the door makes (signers.mjs). */
 export const SIGNATURES = Object.freeze(['aws4', 'volc4', 'tc3', 'basic']);
 
 /**
- * @typedef {{ id: string, name: string, spec?: Record<string, unknown>, linkedSpec?: Record<string, unknown>, dialogue?: true, clones?: 'also' | 'only' }} ServiceModel
+ * @typedef {{ id: string, name: string, spec?: Record<string, unknown>, linkedSpec?: Record<string, unknown>, dialogue?: true, clones?: 'also' | 'only', legacy?: true }} ServiceModel
  * @typedef {{
  *   name: string,
  *   verbs: string[],
  *   models: Record<string, ServiceModel[]>,
  *   key: import('../studio/server/providers/door.mjs').KeySpec & { env?: string },
  *   keyless?: true,
+ *   takes?: Record<string, string[]>,
  *   links: { keys?: string, billing?: string, pricing?: string },
  *   site?: string,
  *   group?: string,
@@ -62,6 +74,7 @@ export const SIGNATURES = Object.freeze(['aws4', 'volc4', 'tc3', 'basic']);
  *   speechFormat?: 'mp3',
  *   clones?: true,
  *   checksAccount?: true,
+ *   looks?: true,
  *   libraryVoices?: Record<string, unknown>[],
  *   samples?: string[],
  * }} ServiceDecl
@@ -90,7 +103,8 @@ function modelOf(raw) {
   return { id, name, ...(object(m.spec) ? { spec: /** @type {Record<string, unknown>} */ (m.spec) } : {}),
     ...(object(m.linkedSpec) ? { linkedSpec: /** @type {Record<string, unknown>} */ (m.linkedSpec) } : {}),
     ...(m.dialogue === true ? { dialogue: /** @type {const} */ (true) } : {}),
-    ...(m.clones === 'also' || m.clones === 'only' ? { clones: m.clones } : {}) };
+    ...(m.clones === 'also' || m.clones === 'only' ? { clones: m.clones } : {}),
+    ...(m.legacy === true ? { legacy: /** @type {const} */ (true) } : {}) };
 }
 
 /** A voice of its own for the resource library, as library/voices.json writes one (an id, a name), or null. @param {unknown} raw */
@@ -159,6 +173,20 @@ export function serviceOf(raw) {
       if (kept.length) models[verb] = kept;
     }
   }
+  /** @type {Record<string, string[]>} */
+  const takes = {};
+  if (s.takes !== undefined) {
+    const bad = { problem: `its service.takes names, for a verb it serves, options it may opt into (${Object.entries(OPT_IN).map(([v, n]) => `${v}: ${n.join(', ')}`).join('; ')})` };
+    if (!s.takes || typeof s.takes !== 'object' || Array.isArray(s.takes)) return bad;
+    const t = /** @type {Record<string, unknown>} */ (s.takes);
+    for (const [verb, names] of Object.entries(t)) {
+      const allowed = /** @type {Record<string, readonly string[]>} */ (OPT_IN)[verb] ?? [];
+      if (!verbs.includes(verb) || !Array.isArray(names) || !names.length || names.some((n) => typeof n !== 'string' || !allowed.includes(n))) {
+        return bad;
+      }
+      takes[verb] = [...new Set(/** @type {string[]} */ (names))];
+    }
+  }
   const keyless = s.keyless === true;
   const key = keyOf(s.key, keyless);
   if (typeof key === 'string') return { problem: key };
@@ -173,10 +201,11 @@ export function serviceOf(raw) {
   if (Array.isArray(s.libraryVoices) && libraryVoices.length !== s.libraryVoices.length) return { problem: 'its service.libraryVoices are voices, each with an id and a name' };
   const samples = Array.isArray(s.samples) ? s.samples.map((u) => https(u)).filter((u) => u !== undefined && u.endsWith('/')).slice(0, 10) : [];
   if (Array.isArray(s.samples) && samples.length !== s.samples.length) return { problem: 'its service.samples are https folders, each ending in /' };
-  return { service: { name, verbs, models, key, ...(keyless ? { keyless: /** @type {const} */ (true) } : {}), links,
+  return { service: { name, verbs, models, key, ...(keyless ? { keyless: /** @type {const} */ (true) } : {}), ...(Object.keys(takes).length ? { takes } : {}), links,
     ...(site ? { site } : {}), ...(group ? { group } : {}), ...(s.comesWith === true ? { comesWith: /** @type {const} */ (true) } : {}),
     ...(s.speechFormat === 'mp3' ? { speechFormat: /** @type {const} */ ('mp3') } : {}),
     ...(s.clones === true ? { clones: /** @type {const} */ (true) } : {}),
     ...(s.checksAccount === true ? { checksAccount: /** @type {const} */ (true) } : {}),
+    ...(s.looks === true ? { looks: /** @type {const} */ (true) } : {}),
     ...(libraryVoices.length ? { libraryVoices } : {}), ...(samples.length ? { samples: /** @type {string[]} */ (samples) } : {}) } };
 }

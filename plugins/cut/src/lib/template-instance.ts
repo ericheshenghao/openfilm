@@ -7,16 +7,13 @@
  *
  * Pure: no React, no DOM, so `node --test` runs it.
  */
-import { framingOf, isLibraryText, textWords, WORDS_AT, type FilmOverride } from '@openfilm/film/page';
+import { filmLength, framingOf, isLibraryText, textWords, WORDS_AT, type FilmOverride } from '@openfilm/film/page';
 import { type Clip } from '@openfilm/film/page';
 import { replaceClip, type ReplaceFile } from './clip-replace.ts';
 import { propsOf, propValue, type ComponentProp } from './component-props.ts';
 
 /** The attribute that says which template a clip came from. */
 export const TEMPLATE_ATTR = 'data-template';
-
-/** A preset of the person's own put in as one compound clip (lib/presets): its name, on that clip. */
-export const PRESET_ATTR = 'data-preset';
 
 /** A template's place for a picture, as the library has it, until one is put in its place. */
 export const isSlotSrc = (src: string | undefined): boolean => /^saved\/openfilm\/templates-[^/]+\/slot\.html$/.test(src?.split('#')[0] ?? '');
@@ -237,11 +234,6 @@ export function withPlaceFrame(style: string | undefined, f: PlaceFrame): string
 
 const endOf = (c: FilmClip) => (c.at ?? 0) + ((c.time?.[1] ?? 0) - (c.time?.[0] ?? 0));
 
-/** How long a template's film runs: to its last clip's end. */
-export function filmLength(tracks: readonly { clips: readonly FilmClip[] }[]): number {
-  return r3(Math.max(0, ...tracks.flatMap((tr) => tr.clips.map(endOf))));
-}
-
 /** Within this many seconds of a place's start, a clip keeps its time there (an opening title), else it moves with the place. */
 const HELD = 1;
 
@@ -298,14 +290,18 @@ const hexOf = (h: number, s: number, l: number): string => {
 export function hslOf(color: string): { h: number; s: number; l: number; a: string } | null {
   let r: number, g: number, b: number, a = '';
   const hex = /^#([0-9a-f]{3,8})$/i.exec(color.trim());
-  const rgb = /^rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)(?:[ ,/]+([\d.]+))?/i.exec(color.trim());
+  const rgb = /^rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)(?:[ ,/]+([\d.]+)(%?))?/i.exec(color.trim());
   if (hex) {
     const x = hex[1]!.length <= 4 ? hex[1]!.split('').map((c) => c + c).join('') : hex[1]!;
     [r, g, b] = [0, 2, 4].map((i) => parseInt(x.slice(i, i + 2), 16) / 255) as [number, number, number];
     a = x.length === 8 ? x.slice(6) : '';
   } else if (rgb) {
-    [r, g, b] = [rgb[1], rgb[2], rgb[3]].map((v) => Number(v) / 255) as [number, number, number];
-    if (rgb[4] !== undefined) a = Math.round(Math.min(1, Math.max(0, Number(rgb[4]))) * 255).toString(16).padStart(2, '0');
+    // CSS clamps channels to 0..255, and an alpha may be a percentage ("50%" is 0.5, not 50)
+    [r, g, b] = [rgb[1], rgb[2], rgb[3]].map((v) => Math.min(255, Number(v)) / 255) as [number, number, number];
+    if (rgb[4] !== undefined) {
+      const alpha = Number(rgb[4]) / (rgb[5] ? 100 : 1);
+      a = Math.round(Math.min(1, Math.max(0, alpha)) * 255).toString(16).padStart(2, '0');
+    }
   } else return null;
   const max = Math.max(r, g, b), min = Math.min(r, g, b), l = (max + min) / 2;
   const d = max - min;

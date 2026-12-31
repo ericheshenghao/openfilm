@@ -15,7 +15,7 @@ export type DesktopAgentId = 'claude' | 'codex' | 'cursor' | 'copilot' | 'openco
 
 /** The chat's agents: the person's own (Codex, Claude Code, Qwen Code, …), and the app's own on their own key. */
 export type LocalAgentId = 'openfilm' | 'claude' | 'codex' | 'copilot' | 'cursor' | 'opencode' | 'codebuddy' | 'qwen' | 'kimi' | 'minimax' | 'deepseek' | 'antigravity'
-  | 'qoder' | 'grok' | 'kiro' | 'mimo' | 'devin' | 'muse' | 'hermes' | 'doubao' | 'byok';
+  | 'qoder' | 'grok' | 'kiro' | 'mimo' | 'devin' | 'muse' | 'hermes' | 'doubao' | 'zcode' | 'byok';
 
 /** One agent as the app's roster has it (apps/desktop/src/agent-roster.mjs; Studio's lib/host.ts HostAgent). */
 export interface RosterAgent {
@@ -25,6 +25,8 @@ export interface RosterAgent {
   /** 'offline', 'unavailable': the app's own (apps/desktop src/openfilm-agent.mjs), while OpenFilm's service cannot be
    *  reached or turns it away; it is asked again */
   status: 'ready' | 'off' | 'sign-in' | 'waiting' | 'missing' | 'key' | 'checking' | 'offline' | 'unavailable';
+  /** A detected CLI can be signed in but unable to read its configuration. */
+  problem?: string;
   install?: string | null;
   setupRequired?: string | null;
   configurationRevision?: number;
@@ -61,6 +63,7 @@ export interface LocalAgentSessionInfo {
   resumed?: boolean;
   /** a message sent while it works can join the running turn (`steer`) */
   steering?: boolean;
+  followUp?: boolean;
   agentInfo: { name: string; title?: string; version?: string } | null;
   authMethods: Array<{ id: string; name: string; description?: string }>;
   /** Whether our MCP tools were handed over (not when the agent does not take HTTP). */
@@ -77,17 +80,55 @@ export interface ModelConnectionFailure {
   requestId?: string;
   code?: string;
   elapsedMs?: number;
+  /** what the request weighed on its way */
+  bytes?: number;
   retries: number;
   partial: boolean;
 }
 
-export type LocalAgentFailure = { ok: false; error: string; balance?: Balance; modelConnection?: ModelConnectionFailure };
+export interface LocalStall {
+  phase: 'waiting' | 'stopping' | 'stopped';
+  waitId?: string;
+  /** ACP step that did not answer (session/prompt), for the on-demand detail. */
+  step: string;
+  waitedMs: number;
+  timeoutMs: number;
+  agentLabel?: string;
+  /** Project-relative path from the shell, after it records the timeout. */
+  log?: string;
+  /** The person forced the session closed during the grace period. */
+  manualStopped?: boolean;
+}
+
+export type LocalAgentFailure = { ok: false; error: string; code?: string; balance?: Balance; modelConnection?: ModelConnectionFailure; stall?: LocalStall; sessionClosed?: boolean };
+
+export type LiveInput = {
+  offer?: LocalAgentTurnMeta['offer'];
+  turnId: string;
+  messageId: string;
+  behavior: 'steer' | 'followUp';
+  label: string;
+  /** Composer state for a pending follow-up. Never passed to the agent. */
+  draft?: unknown;
+  text: string;
+  images?: PromptImage[];
+  sources?: LocalAgentTurnMeta['sources'];
+};
+
+export type AppTarget = {
+  id: string; handle: string; conversation?: string; target: string; identity: string; path: string;
+  active: boolean; paused: boolean; session: boolean;
+};
 
 /** session/update as is (ACP's SessionUpdate); the UI picks what to draw by `sessionUpdate`. */
 export type LocalAgentEvent =
+  | { key: string; kind: 'input'; id: string; text: string; state?: LiveInput['behavior'] | 'unsent' | 'unknown'; draft?: unknown }
+  | { key: string; kind: 'input-recalled'; id: string }
   | { key: string; kind: 'update'; update: { sessionUpdate: string } & Record<string, unknown> }
-  | { key: string; kind: 'permission'; requestId: string; params: { toolCall?: { title?: string }; options: Array<{ optionId: string; name: string; kind: string }> } }
+  | { key: string; kind: 'question-answer'; requestId: string; answers: Record<string, LocalAgentAnswer> | null }
   | { key: string; kind: 'question'; requestId: string; message: string; toolCallId: string | null; questions: LocalAgentQuestion[] }
+  | { key: string; kind: 'model-wait'; wait: (Omit<LocalStall, 'phase'> & { waitId: string }) | null }
+  | { key: string; kind: 'stalled'; step: string; waitedMs: number; timeoutMs: number; agentLabel?: string }
   | { key: string; kind: 'exit'; code: number | null; stderr: string }
   /* the turn settled — also said on the channel, for a page that was reloaded while it ran */
   | ({ key: string; kind: 'done'; turnId: string; sessionClosed?: boolean }
@@ -98,6 +139,10 @@ export interface PromptImage { data: string; mimeType: string }
 
 /** What the page hands the shell with a prompt, so a reloaded page can put the running turn back. */
 export interface LocalAgentTurnMeta {
+  /** Time of the original send, before waiting for attachments, another turn or an agent connection. */
+  offer?: { submittedAt: number; freeOnly?: true; paidResume?: true };
+  /** Explicit attachments only, outside the prompt text. Read access lasts for this turn. */
+  sources?: Array<{ kind: 'file' | 'folder'; path: string }>;
   turnId: string;
   projectId: string;
   projectTitle: string;
@@ -143,7 +188,7 @@ export interface LocalAgentQuestion {
 }
 
 /** An answer: the option picked, or the text written. */
-export type LocalAgentAnswer = { label: string } | { text: string };
+export type LocalAgentAnswer = { label: string; index?: number } | { text: string };
 
 export interface DesktopBridge {
   /** The shell's version, to spot an old shell when debugging. */
@@ -218,7 +263,7 @@ export interface DesktopBridge {
     copyReport?(): Promise<{ ok: boolean }>;
   };
   /** Studio's Settings, on Agents (or Providers). */
-  openSettings?(section?: 'agents' | 'providers'): void;
+  openSettings?(section?: 'agents' | 'providers' | 'account'): void;
   /** Studio's language, whenever it changes (its <html lang>). */
   onLanguage?(listener: (language: string) => void): () => void;
   localAgents?: {
@@ -240,20 +285,22 @@ export interface DesktopBridge {
     /** `images`: pictures sent after the text, to an agent that takes them (the shell asks the session) */
     /** `balance`: the service the app's own agent runs on had no balance left for it */
     /** `model`: the model that answered, for an agent whose session names none (GitHub Copilot's, from its record) */
-    prompt(key: string, text: string, meta?: LocalAgentTurnMeta, images?: PromptImage[]): Promise<{ ok: true; stopReason: string; model?: string; sessionClosed?: boolean } | LocalAgentFailure>;
+    prompt(key: string, text: string, meta?: LocalAgentTurnMeta, images?: PromptImage[]): Promise<{ ok: true; stopReason: string; model?: string; sessionClosed?: boolean; unsent?: boolean } | LocalAgentFailure>;
     /** Turns still held by the shell (a reload mid-turn). Older shells lack it. */
     running?(): Promise<LocalAgentRunningTurn[]>;
     /** The page has put this finished turn back: the shell forgets it. */
     ack?(key: string, turnId: string): Promise<{ ok: true }>;
-    /** A message sent while a turn runs, into that turn; ok: false when it did not join it. Older shells lack it. */
-    /** `turnId`: the message's own turn, which what the agent does from then on belongs to (Studio's journal of who wrote what). */
-    steer?(key: string, text: string, images?: PromptImage[], turnId?: string): Promise<{ ok: boolean; outcome: string }>;
+    steer?(key: string, input: LiveInput): Promise<{ outcome: string }>;
+    recall?(key: string, turnId: string, messageId: string): Promise<{ ok: boolean }>;
     /** What the agent does with nobody having written is the turn `turnId` (null: no longer), in its log. */
     adopt?(key: string, turnId: string | null, meta?: LocalAgentTurnMeta): Promise<{ ok: boolean }>;
+    keepWaiting?(key: string, waitId: string): Promise<{ ok: boolean }>;
     cancel(key: string, turnId?: string): Promise<{ ok: true }>;
     setOption(key: string, configId: string, value: unknown): Promise<{ ok: boolean; error?: string; result?: { configOptions?: LocalAgentSessionInfo['configOptions'] } }>;
-    answerPermission(key: string, requestId: string, optionId: string | null): Promise<{ ok: boolean }>;
     /** Answers its question; null = skip. Older shells lack it (and never ask). */
+    targets?(): Promise<AppTarget[]>;
+    controlTarget?(handle: string, action: 'pause' | 'resume' | 'revoke'): Promise<boolean>;
+    onTargetsChanged?(cb: () => void): () => void;
     answerQuestion?(key: string, requestId: string, answers: Record<string, LocalAgentAnswer> | null): Promise<{ ok: boolean }>;
     close(key: string): Promise<{ ok: true }>;
     onEvent(cb: (event: LocalAgentEvent) => void): () => void;

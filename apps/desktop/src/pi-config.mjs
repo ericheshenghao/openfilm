@@ -8,6 +8,7 @@
  * Reads no Electron module, so `node --test` can use it.
  */
 import { createHash } from 'node:crypto';
+import { EFFORT_NAMES } from './effort-levels.mjs';
 
 /** The person's own key's API, as Pi names it. */
 export const PI_APIS = Object.freeze({ chat: 'openai-completions', responses: 'openai-responses', anthropic: 'anthropic-messages' });
@@ -45,8 +46,8 @@ const MAX_OUTPUT = 32_000;
 /**
  * Each picture as a model is sent it, by Pi's own setting for a model (`inputLimits.images.resize`), at the values
  * Pi's documentation gives a model that sees pictures: at most 1568 px on a side (as Claude sees one) and 512 KB as
- * sent (base64), a JPEG at quality 75 when it has to be one; Claude Code's are close (2000 px, 500 KB). Pi encodes a
- * picture once, as it enters the conversation (attached to a message, read, or given by a tool), notes beside one it
+ * sent (base64), a JPEG at quality 75 when it has to be one. Pi encodes a picture once, as it enters the conversation
+ * (attached to a message, read, or given by a tool), notes beside one it
  * made smaller the size of the original, and never encodes it again: what was sent stays as it was, so a service's
  * cache of the conversation holds.
  */
@@ -62,8 +63,8 @@ const REQUEST_HEADROOM = 1024 * 1024;
 export const TOO_LARGE = /^\s*413\b|request entity too large|payload too large|request_too_large|request too large/i;
 
 /**
- * Claude Code's published strategy: leave history intact until a request exceeds a size/count limit, then remove
- * a batch of the oldest pictures with room for more. https://code.claude.com/docs/en/prompt-caching#accumulating-many-images
+ * History is left intact until a request exceeds a size/count limit, then a batch of the oldest pictures is removed
+ * with room for more: in between, a service's cache of the conversation holds.
  * `omitted` identifies occurrences, not files: rereading the same file adds a new picture. Persist these keys in Pi's
  * custom session entries so an omitted picture stays omitted across requests, compaction and session restoration.
  * The original conversation and files remain intact. Pi owns token-based compaction.
@@ -185,21 +186,35 @@ export function modelOption(/** @type {Array<{ id: string, name: string }>} */ m
   return { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: current, options: models.map((m) => ({ value: m.id, name: m.name })) };
 }
 
-const EFFORT_NAMES = { auto: 'Auto', off: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
-
 /** The reasoning effort as a config option (ACP), for a model offering more than one; null otherwise. */
 export function effortOption(/** @type {string[]} */ levels, /** @type {string} */ current) {
   if (levels.length < 2) return null;
   return { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: current,
-    options: levels.map((l) => ({ value: l, name: EFFORT_NAMES[/** @type {keyof typeof EFFORT_NAMES} */ (l)] ?? l })) };
+    options: levels.map((l) => ({ value: l, name: EFFORT_NAMES[l] ?? l })) };
+}
+
+/** Only reuse a person's own Astra connection. Third-party endpoints must speak Responses.
+ * On the official OpenAI host the same key can use Responses even for a Chat Completions model.
+ * @param {OwnModel | undefined} own
+ */
+export function canReadVideo(own) {
+  if (!own?.keyEnv?.startsWith('OPENFILM_BYOK_KEY_') || !/^(?:openai\/)?gpt-6\.3-astra$/.test(own.model)) return false;
+  try {
+    const url = new URL(own.baseUrl);
+    if (url.username || url.password || url.search || url.hash) return false;
+    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) return false;
+    return own.api === PI_APIS.responses ||
+      (own.api === PI_APIS.chat && url.href.replace(/\/$/, '') === 'https://api.openai.com/v1');
+  } catch { return false; }
 }
 
 /**
  * Pi's tools for the app's own agent. Its commands run in PowerShell on Windows: Pi's `bash` there needs Git Bash,
  * which most people do not have, and failed every command without it. PowerShell comes with Windows.
+ * @param {NodeJS.Platform} [platform] @param {OwnModel} [model]
  */
-export function agentTools(platform = process.platform) {
-  return ['read', platform === 'win32' ? 'powershell' : 'bash', 'edit', 'write', 'ask'];
+export function agentTools(platform = process.platform, model = undefined) {
+  return ['read', platform === 'win32' ? 'powershell' : 'bash', 'edit', 'write', 'ask', ...(canReadVideo(model) ? ['inspect_video'] : [])];
 }
 
 /** A tool call as the chat reads it (ACP): its kind, its title, and what it was run with. */
@@ -208,6 +223,7 @@ export function toolCall(name, args) {
   const path = typeof a.path === 'string' ? a.path : typeof a.file_path === 'string' ? a.file_path : '';
   switch (name) {
     case 'bash': case 'powershell': return { kind: 'execute', title: String(a.command ?? name), rawInput: { command: String(a.command ?? '') } };
+    case 'inspect_video': return { kind: 'read', title: `Inspect video ${path}`, rawInput: { path, from: a.from, to: a.to } };
     case 'read': return { kind: 'read', title: `Read ${path}`, rawInput: { path } };
     case 'edit': return { kind: 'edit', title: `Edit ${path}`, rawInput: { path } };
     case 'write': return { kind: 'edit', title: `Write ${path}`, rawInput: { path } };
@@ -254,10 +270,59 @@ const CONNECTION_LOST_HINT = 'The connection to the model service was interrupte
 export function isModelConnectionError(said) {
   return CONNECTION_LOST.test(String(said ?? '').trim());
 }
+
+/** Whether the line itself may be at fault, a dropped connection or nothing in time, not an answer the service gave. */
+export function isLineFailure(said) {
+  return isModelConnectionError(said) || TIMED_OUT.test(String(said ?? ''));
+}
+
+/**
+ * How Pi tries again after the connection was lost, as its retry settings, or null when `said` is anything else: after
+ * 1, 2, 4, 8, 16 and then 20 s, about two minutes of waiting in all. A line that changes its node, a computer that changes
+ * its network or wakes up needs longer than the two tries within 6 s other failures get, and a long turn ended there.
+ */
+export function connectionRetry(said) {
+  return isModelConnectionError(said) ? { maxRetries: 9, baseDelayMs: 1000, maxAgentDelayMs: 20_000 } : null;
+}
+/** From this try on the chat says that the line is poor: the first ones pass unnoticed. */
+const SAID_FROM_TRY = 3;
+
+/* asked too often for now (HTTP 429), as Pi's clients say it */
+const RATE_LIMITED = /^(?:API Error:\s*)?429(?:[\s:]|$)|^\S+ API error \(429\):/i;
+/* OpenFilm's own limit, which says it in its framework's words */
+const OWN_RATE_LIMIT = /ThrottlerException/;
+const RATE_LIMIT_HINT = 'Too many requests to the model service just now. Wait a minute, then continue.';
+/* a refusal that lasts longer ends the turn at once: a day's allowance, not a busy minute */
+const RATE_LIMIT_MAX_WAIT_MS = 120_000;
+
+/**
+ * How Pi tries again after a service refused a request as one too many (429), as its retry settings, or null when `said`
+ * is anything else: after what the service asked for (`Retry-After`), else after 10, 20 and 40 s, and not at all when it
+ * asks for longer than is worth waiting. Such a refusal lasts up to a minute, so the one retry after 2 s that other
+ * failures get met it again, and a long turn ended there.
+ */
+export function rateLimitRetry(said, retryAfterMs) {
+  if (!RATE_LIMITED.test(String(said ?? '').trim())) return null;
+  if (retryAfterMs > RATE_LIMIT_MAX_WAIT_MS) return { maxRetries: 0 };
+  return retryAfterMs > 0 ? { maxRetries: 3, baseDelayMs: retryAfterMs, maxAgentDelayMs: retryAfterMs } : { maxRetries: 3, baseDelayMs: 10_000 };
+}
 /* a conversation longer than the model takes: as Pi says it, then as services commonly do */
 const PI_OVERFLOW = /^context overflow recovery failed/i;
 const OVERFLOW = /context (?:length|window|size)|prompt (?:is )?too long/i;
 const CONTEXT_HINT = "The model's context may be smaller than set in Settings: lower it there.";
+
+/* a refusal as Pi's clients word it: `<their own name for the service> API error (400): {"message":"…"}`, or `400: {…}` */
+const WRAPPED = /^(?:\S+ API error \((\d{3})\)|(\d{3})):\s*(\{[\s\S]*\})$/;
+/** What the service itself said in a refusal Pi's client wrapped, with its status; anything else as it is. */
+function serviceWords(text) {
+  const [, named, bare, json] = WRAPPED.exec(text) ?? [];
+  if (!json || isBalanceError(text)) return text;
+  try {
+    const { message, error } = JSON.parse(json);
+    const said = String(message ?? error?.message ?? '').trim();
+    return said ? `${said} (${named ?? bare})` : text;
+  } catch { return text; }
+}
 
 /** Why a turn failed, in plain words where Pi's own are technical; anything else as Pi said it. */
 export function failureText(said) {
@@ -265,20 +330,25 @@ export function failureText(said) {
   if (GATEWAY_TIMEOUT.test(text)) return GATEWAY_TIMEOUT_HINT;
   if (TIMED_OUT.test(text)) return 'The model request timed out. Check the connection to the service, then try again.';
   if (isModelConnectionError(text)) return CONNECTION_LOST_HINT;
+  if (OWN_RATE_LIMIT.test(text)) return RATE_LIMIT_HINT;
   if (PI_OVERFLOW.test(text)) return `${text} ${CONTEXT_HINT}`;
   if (OVERFLOW.test(text)) return `The conversation is too long for the model. ${CONTEXT_HINT}`;
   if (TOO_LARGE.test(text)) return 'The request is too large for the model service, even with older pictures left out. Send your message again to go on with fewer, or start a new conversation.';
-  return text;
+  return serviceWords(text);
 }
 
 /**
  * Pi trying a model service again after it failed (its `auto_retry_start`), as the notice the chat shows, or null. A
  * plain retry (the connection dropped, nothing came in time, the service failed) says nothing: it is the app's own
  * business, and when every try fails the turn ends on that failure, which the chat shows (the model log keeps each
- * try). A request refused as too large is said, as the next one carries fewer pictures.
+ * try). A connection lost again and again is said once, as the person waits by then and may mend it. A request refused
+ * as too large is said, as the next one carries fewer pictures.
  */
 export function retryNotice(event) {
   const said = String(event?.errorMessage ?? '').trim();
+  if (isModelConnectionError(said) && event?.attempt === SAID_FROM_TRY) {
+    return { sessionUpdate: 'notice', severity: 'warning', title: 'The connection is unstable; reconnecting.', _meta: { openfilm: { noticeKey: 'composer.modelConnectionRetry' } } };
+  }
   if (!TOO_LARGE.test(said)) return null;
   return { sessionUpdate: 'notice', severity: 'warning', title: `The request was too large for the model service; trying again (${event?.attempt ?? 1} of ${event?.maxAttempts ?? 1}) with half of the older pictures left out.` };
 }
@@ -301,11 +371,62 @@ const BILLING = [
 ];
 
 /**
- * When the model's service has no balance left for an answer, as each says it (not a plain rate limit): others' 402
- * (OpenRouter, DeepSeek), OpenAI's `insufficient_quota`, Anthropic's "credit balance is too low". Pi's error is the
- * API's status and its words ("402 …").
+ * Errors that come back as 402 for a plan or feature gate rather than an empty balance (same set as Studio's
+ * providers/common.mjs): topping up credits would not fix them.
  */
-const NO_BALANCE = /(?:^|[\s"':])402\s|payment required|insufficient_quota|insufficient[ _]balance|credit balance is too low|exhausted balance|credits are depleted/i;
+const PAID_PLAN = /paid_plan_required|subscription_required|feature_not_available/i;
+
+/**
+ * When the model's service has no balance left for an answer, as each says it (not a plain rate limit): HTTP 402 from
+ * Chat Completions (`402 …`, `402: {…}`) or Responses (`<provider> API error (402): {…}`), OpenAI's
+ * `insufficient_quota`, Anthropic's "credit balance is too low", DeepSeek's "Insufficient Balance", or an error object
+ * whose `code`/`type` is `request_over_budget`.
+ */
+const STATUS_402 = /^(?:(?:API Error:\s*)?402(?:[\s:]|$)|[\w.-]+ API error \(402\):)/i;
+const RETRYABLE_HTTP = /^(?:(?:API Error:\s*)?(?:413|5\d\d)(?:[\s:]|$)|[\w.-]+ API error \((?:413|5\d\d)\):)/i;
+const NO_BALANCE = /payment required|insufficient_quota|insufficient[ _]balance|insufficient[ _]credits|credit balance is too low|exhausted balance|credits are depleted/i;
+
+/** Extract candidate error strings from a thrown Error, plain string, or ACP JSON-RPC error payload. */
+function errorTexts(error) {
+  const e = /** @type {any} */ (error);
+  // Keep error codes separate from the message. ACP can carry them in data.error
+  // even when the message only says "Internal error". Ignore unrelated metadata.
+  const raw = [error, e?.data, e?.data?.details, e?.error, e?.data?.error].flatMap((part) =>
+    typeof part === 'string' ? [part] : [part?.message, part?.code, part?.type]);
+  return raw
+    .filter((s) => typeof s === 'string')
+    .map((s) => s.replace(/^Internal error:\s*/i, '').trim())
+    .filter(Boolean);
+}
+
+const isOverBudgetObject = (/** @type {any} */ obj) => Boolean(obj && typeof obj === 'object'
+  && (obj.code === 'request_over_budget' || obj.type === 'request_over_budget'));
+
+/** True when `text` embeds a JSON error object whose own `code` or `type` is `request_over_budget`. */
+function isOverBudgetJson(text) {
+  if (!text.includes('request_over_budget')) return false;
+  const end = text.lastIndexOf('}');
+  if (end < 0) return false;
+  for (let start = text.indexOf('{'); start >= 0 && start < end; start = text.indexOf('{', start + 1)) {
+    try {
+      const parsed = JSON.parse(text.slice(start, end + 1));
+      if (isOverBudgetObject(parsed) || isOverBudgetObject(parsed?.error)) return true;
+    } catch { /* try the next opening brace if a prefix contained `{` */ }
+  }
+  return false;
+}
+
+/**
+ * Whether an error from Pi or its model service means the service rejected the request for insufficient balance or
+ * credit budget. Shared by `outOfBalance` (chat notice) and Pi's retry guard (do not retry a 402 even when credit
+ * counts inside its JSON look like a 5xx/429 code).
+ * @param {unknown} error
+ */
+export function isBalanceError(error) {
+  const texts = errorTexts(error);
+  if (!texts.length || texts.some((t) => PAID_PLAN.test(t) || RETRYABLE_HTTP.test(t) || isModelConnectionError(t))) return false;
+  return texts.some((t) => STATUS_402.test(t) || NO_BALANCE.test(t) || t === 'request_over_budget' || isOverBudgetJson(t));
+}
 
 /**
  * The service an answer failed on for want of balance, and where it is topped up, the same for every service: an
@@ -313,9 +434,7 @@ const NO_BALANCE = /(?:^|[\s"':])402\s|payment required|insufficient_quota|insuf
  * @param {{ id: string, baseUrl: string }} provider Pi's provider (`harness(id).provider`) @param {unknown} error
  */
 export function outOfBalance(provider, error) {
-  const e = /** @type {any} */ (error);
-  const said = [e?.message, typeof e?.data === 'string' ? e.data : JSON.stringify(e?.data ?? '')].filter(Boolean).join(' ').replace(/^Internal error:\s*/i, '');
-  if (!NO_BALANCE.test(said)) return null;
+  if (!isBalanceError(error)) return null;
   let host = '';
   try { ({ host } = new URL(provider.baseUrl)); } catch { /* no address: named by its id */ }
   const known = BILLING.find((b) => b.host.test(host.replace(/:\d+$/, '')));

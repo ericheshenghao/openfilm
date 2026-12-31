@@ -25,6 +25,7 @@
  * a short word such as "launch" or "explainer").
  */
 import { wordsOf } from './community-words.mjs';
+import { communityEvent } from '../../src/community-event.mjs';
 import { hostedAddress } from './fetch-hosted.mjs';
 import { mkdirSync, readFileSync, statSync, writeFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
@@ -55,10 +56,10 @@ let savedRaw = /** @type {unknown} */ (null);
 /**
  * @typedef {{ title: string, from: number, to: number }} ExampleSegment
  * @typedef {{ id: string, title: string, description: string, words?: import('./community-words.mjs').Words, poster: string | null, video: string | null,
- *   duration: number | null, url: string, category: string | null, segments: ExampleSegment[], owner: string, shared?: true,
- *   contents?: { parts: string[], files: number | null, bytes: number | null },
+ *   duration: number | null, url: string, category: string | null, categories?: string[], styles?: string[], segments: ExampleSegment[], owner: string, shared?: true,
+ *   videoOnly?: true, contents?: { parts: string[], files: number | null, bytes: number | null },
  *   playback?: { master: string, preview?: string, frames?: { url: string, step: number, width: number, height: number, columns: number, count: number } },
- *   posterFile?: string, posterSha256?: string, look?: import('./community-pictures.mjs').PictureLook,
+ *   remixable?: boolean, posterFile?: string, posterSha256?: string, look?: import('./community-pictures.mjs').PictureLook,
  *   readme?: { text: string, whole: boolean, languages?: string[] } }} Example
  * `posterFile`: its poster's own address on the Community's media, beside its playback (posterFileOf)
  * `look`: its poster's look as the index carries it (indexLook), until Studio has drawn its own
@@ -68,13 +69,13 @@ let savedRaw = /** @type {unknown} */ (null);
  *   `contents`: what one shared so holds, as its page says before it is copied (the parts it was shared with, the edit
  *   always; how many files; how large)
  * @typedef {{ id: string, title: Record<string, string>, text: Record<string, string>, image: string | null,
- *   link: string | null, from: string, until: string | null }} News
+ *   link: string | null, from: string, until: string | null, popup?: 'modal' | 'corner' }} News
  * @typedef {{ kind: 'skill' | 'example' | 'pack' | 'asset', id: string }} FeaturedItem
  *   `id` as OpenFilm knows the thing: a skill's `owner/name`, an example's id here, a pack's `by/slug`, an asset's
  *   `category/slug`
  * @typedef {{ id: string, title: Record<string, string>, text: Record<string, string>, items: FeaturedItem[] }} FeaturedShelf
  * @typedef {Partial<Record<'hero' | 'posts' | 'films' | 'plugins' | 'skills' | 'assets' | 'creators', string[]>>} HomeItems
- * @typedef {{ shelves: FeaturedShelf[], makers: string[], pins: string[], homeOrder?: string[], homeItems?: HomeItems }} Featured
+ * @typedef {{ shelves: FeaturedShelf[], makers: string[], pins: string[], homeOrder?: string[], homeItems?: HomeItems, create?: object }} Featured
  *   `pins`: the posts pinned over the others, by their owner and name (`<owner>/<name>`)
  */
 
@@ -157,8 +158,13 @@ export function readExamples(raw) {
     if (!entry || typeof entry !== 'object' || typeof entry.title !== 'string' || !entry.title.trim() || entry.via !== 'openfilm') continue;
     const { owner, name } = entry;
     const manifest = entry.hosted?.manifest;
+    const videoOnly = entry.videoOnly === true;
+    const playback = playbackOf(entry.playback);
+    /* Older readers require a manifest. A finished film must not advertise one, even alongside a stream. */
+    if (entry.videoOnly != null && typeof entry.videoOnly !== 'boolean') continue;
+    if (videoOnly && (!playback?.master.startsWith('https://') || entry.hosted != null)) continue;
     if (typeof owner !== 'string' || !/^(?=[a-z0-9_-]*[a-z])[a-z0-9](?:[a-z0-9_-]{0,37}[a-z0-9])?$/.test(owner) || typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 40
-      || typeof manifest !== 'string' || !/^[a-f0-9]{64}$/.test(manifest)) continue;
+      || (!videoOnly && (typeof manifest !== 'string' || !/^[a-f0-9]{64}$/.test(manifest)))) continue;
     const poster = `${hostedAddress(owner, name)}/poster`;
     /* what it holds, as its page says before it is copied: the parts it was shared with, its files and bytes */
     const hosted = entry.hosted ?? {};
@@ -166,7 +172,6 @@ export function readExamples(raw) {
     const count = (/** @type {unknown} */ n) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null);
     const contents = parts.length || count(hosted.files) != null ? { parts, files: count(hosted.files), bytes: count(hosted.bytes) } : null;
     /* where anyone plays it, once the Community put it there (its HLS, a preview for its card, its frames for the bar) */
-    const playback = playbackOf(entry.playback);
     const posterFile = posterFileOf(entry.poster, playback?.master);
     const posterSha256 = posterDigest(entry.poster);
     const look = indexLook(entry.poster?.look);
@@ -182,8 +187,12 @@ export function readExamples(raw) {
       ...(posterSha256 ? { posterSha256 } : {}),
       ...(look ? { look } : {}),
       duration: exampleSeconds(entry.duration),
-      url: hostedAddress(owner, name, manifest),
+      ...(videoOnly ? { url: '', videoOnly: /** @type {const} */ (true) } : { url: hostedAddress(owner, name, manifest) }),
+      ...(videoOnly || hosted.remixable === true ? {} : { remixable: false }),
       category: typeof entry.category === 'string' && /^[\w-]{1,30}$/.test(entry.category) ? entry.category : null,
+      /* its kinds, the main one first, and its styles, as a reviewer sorted it */
+      ...(sortedOf(entry.categories).length ? { categories: sortedOf(entry.categories) } : {}),
+      ...(sortedOf(entry.styles).length ? { styles: sortedOf(entry.styles) } : {}),
       segments: segmentsOf(entry.segments),
       owner,
       shared: true,
@@ -194,15 +203,20 @@ export function readExamples(raw) {
       ...(typeof entry.spoken === 'string' && (entry.spoken === 'none' || LANGUAGE.test(entry.spoken)) ? { spoken: entry.spoken } : {}),
       /* the models it was made with, as its author or a reviewer named them */
       ...(modelsOf(entry.models).length ? { models: modelsOf(entry.models) } : {}),
+      /* where else it can be watched, as its author gave it */
+      ...(elsewhereOf(entry.elsewhere).length ? { elsewhere: elsewhereOf(entry.elsewhere) } : {}),
       /* what it loads from other sites as it plays, as OpenFilm found sharing it: said to whoever makes it their own */
-      ...(networkOf(entry.network).length ? { network: networkOf(entry.network) } : {}),
+      ...(!videoOnly && networkOf(entry.network).length ? { network: networkOf(entry.network) } : {}),
       ...(contents ? { contents } : {}),
       ...(playback ? { playback } : {}),
-      ...(readme ? { readme } : {}),
+      ...(!videoOnly && readme ? { readme } : {}),
     });
   }
   return out;
 }
+
+/** @param {unknown} list the kinds or the styles a film is sorted by: short words, each once, a few at most */
+const sortedOf = (list) => (Array.isArray(list) ? [...new Set(list.filter((word) => typeof word === 'string' && /^[\w-]{1,30}$/.test(word)))].slice(0, 8) : []);
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** A language as the Community names one: `en`, `zh-CN`, `fr`… */
@@ -252,6 +266,11 @@ function networkOf(raw) {
 function modelsOf(raw) {
   return Array.isArray(raw) ? [...new Set(raw.filter((m) => typeof m === 'string' && /^[^\p{Cc}\p{Cf}]{1,40}$/u.test(m.trim())).map((m) => m.trim()))].slice(0, 8) : [];
 }
+/** Where else a film can be watched: up to 8 https addresses, each at most 500 characters. @param {unknown} raw */
+function elsewhereOf(raw) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((address) => typeof address === 'string' && address.length <= 500 && /^https:\/\/[^\s<>"'\\]+$/.test(address) && URL.canParse(address)))].slice(0, 8);
+}
 /** A language's words: `{ en, zh-CN, … }`, each a short line; English must be there. @param {unknown} v @param {number} max */
 const words = (v, max) => {
   if (!v || typeof v !== 'object') return null;
@@ -268,19 +287,31 @@ const words = (v, max) => {
  * @param {unknown} raw @param {string} [today]
  * @returns {News[]}
  */
-export function readNews(raw, today = new Date().toLocaleDateString('sv')) {
+export function readNews(raw, today) {
+  const localDay = today ?? new Date().toLocaleDateString('sv');
   const list = /** @type {any} */ (raw)?.news;
   if (!Array.isArray(list)) return [];
   /** @type {News[]} */
   const out = [];
-  for (const entry of list.slice(0, 20)) {
+  let ordinary = 0, events = 0;
+  for (const entry of list) {
+    if (ordinary >= 20 && events >= 20) break;
+    if (entry?.popup !== undefined) {
+      if (events >= 20) continue;
+      const event = communityEvent(entry, today);
+      // The inbox keeps the details. Only the freshly verified popup asks for its poster.
+      if (event) { out.push({ ...event, image: null }); events++; }
+      continue;
+    }
+    if (ordinary++ >= 20) continue;
     const title = words(entry?.title, 60);
     if (!title || typeof entry.id !== 'string' || !NAME.test(entry.id) || !DAY_RE.test(String(entry.from))) continue;
     const until = DAY_RE.test(String(entry.until)) ? String(entry.until) : null;
-    if (entry.from > today || (until && until < today)) continue;
+    if (entry.from > localDay || (until && until < localDay)) continue;
     const image = typeof entry.image === 'string' && /^https:\/\/\S+$/.test(entry.image) ? entry.image : null;
     const link = typeof entry.link === 'string' && (/^https:\/\/\S+$/.test(entry.link) || /^openfilm:\/\/community\/[a-z]+$/.test(entry.link)) ? entry.link : null;
-    out.push({ id: entry.id, title, text: words(entry.text, 140) ?? {}, image, link, from: entry.from, until });
+    /* what one takes part in is told of like any news, and leads to its page */
+    out.push({ id: entry.id, title, text: words(entry.text, 140) ?? {}, image, link, from: entry.from, until, ...(entry.activity ? { activity: true } : {}) });
   }
   return out.sort((a, b) => b.from.localeCompare(a.from));
 }
@@ -310,7 +341,8 @@ function readHomeItems(raw) {
   for (const section of sections) {
     const list = source[section];
     if (!Array.isArray(list)) continue;
-    const limit = section === 'films' ? 10 : section === 'plugins' || section === 'skills' || section === 'creators' ? 6 : 4;
+    /* films without end: their page goes on past those named */
+    const limit = section === 'films' ? list.length : section === 'plugins' || section === 'skills' || section === 'creators' ? 6 : 4;
     const items = [...new Set(list.slice(0, limit).filter((id) => {
       if (typeof id !== 'string') return false;
       if (section === 'posts') return FEATURED_POST.test(id);
@@ -338,6 +370,8 @@ export function readFeatured(raw) {
   if (Array.isArray(order)) out.homeOrder = order.slice(0, 32).filter((id) => typeof id === 'string');
   const homeItems = readHomeItems(index?.featured?.homeItems);
   if (Object.keys(homeItems).length) out.homeItems = homeItems;
+  /* the rows on the home of the app: read by home-cards.mjs */
+  if (index?.featured?.create && typeof index.featured.create === 'object') out.create = index.featured.create;
   /* the posts pinned (`tutorial:<owner>/<name>`), whatever shelves there are */
   for (const pin of Array.isArray(index?.featured?.pins) ? index.featured.pins.slice(0, 6) : []) {
     const at = typeof pin === 'string' ? FEATURED_POST.exec(pin) : null;
@@ -393,7 +427,7 @@ export function readTutorials(raw) {
       language: typeof t.language === 'string' ? t.language : 'en',
       languages: Array.isArray(t.languages) ? t.languages.filter((/** @type {unknown} */ x) => typeof x === 'string').slice(0, 8) : [typeof t.language === 'string' ? t.language : 'en'],
       type: POST_BOARDS.includes(t.type) ? t.type : 'tutorial', cover: Boolean(t.cover), ...(t.cover && t.coverDrawn === true ? { coverDrawn: true } : {}), tags: Array.isArray(t.tags) ? t.tags.filter((/** @type {unknown} */ x) => typeof x === 'string').slice(0, 8) : [],
-      license: typeof t.license === 'string' ? t.license : 'CC0-1.0', version: Number.isInteger(t.version) ? t.version : 1,
+      license: typeof t.license === 'string' ? t.license.trim() : '', version: Number.isInteger(t.version) ? t.version : 1,
       length: Number.isInteger(t.length) ? t.length : 0, pictures: Number.isInteger(t.pictures) ? t.pictures : 0,
       ...(typeof t.film === 'string' && /^example:/.test(t.film) ? { film: t.film } : {}),
       ...(t.cover && indexLook(t.cover.look) ? { look: indexLook(t.cover.look) } : {}),
@@ -507,6 +541,9 @@ export async function listExamples(options = {}) {
 export async function listNews(options = {}) {
   return readNews({ news: (await listed(options)).news }, options.today);
 }
+
+/** The news of the same index as it is written there, whatever its days: its activities are read from it (community-activities.mjs). */
+export const listIndexNews = async (options = {}) => (await listed(options)).news;
 
 /**
  * The shelves the Community opens on and the makers it puts forward, read from the same index. Never fails: none when
@@ -640,6 +677,7 @@ export async function exampleFolder(id, { home, source = process.env.OPENFILM_EX
   if (!NAME.test(id) || id === '.' || id === '..') throw new Error('There is no such example.');
   const example = (await listExamples({ source })).find((e) => e.id === id);
   if (!example) throw new Error('There is no such example.');
+  if (example.videoOnly) throw new Error('This film has no shared project.');
   const cache = join(home, 'cache', 'examples');
   const dir = join(cache, id);
   try { if (now() - statSync(dir).mtimeMs < DAY && isProjectFolder(dir)) return dir; } catch { /* not kept yet */ }

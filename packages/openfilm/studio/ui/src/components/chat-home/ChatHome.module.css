@@ -1,0 +1,199 @@
+/* The heading, mode switch and writing surface share a centre line. The examples
+   and gallery below it have room for larger artwork. */
+.body { flex: 1; min-height: 0; overflow: hidden auto; --page-bar: 1; scrollbar-width: none; position: relative; container: chat-home / inline-size; }
+.home {
+  composes: bounds from './Home.module.css';
+  --col: calc(min(1200px, var(--feed-width)) * var(--wide, 1));
+  --corner: var(--round, 24px);
+  /* going from the place to write to the canvas and back: the switch and the stage move as one */
+  --swap: .4s cubic-bezier(.32, .72, 0, 1);
+  position: relative; isolation: isolate; display: flex; flex-direction: column; min-height: 100%;
+  /* Leave room below the 46px corner actions, even at the highest custom position. */
+  --head-space: calc(clamp(54px, 8.4vh, 84px) + 40px);
+  padding: max(58px, var(--head-space) + var(--place, 0px)) 0 clamp(28px, 4.5vh, 60px);
+}
+/* nothing under the place to write: it stands a little over the middle */
+.home[data-bare] { justify-content: center; padding-bottom: clamp(96px, 18vh, 200px); }
+.home:lang(ko) { word-break: keep-all; }
+.home:lang(ja) { word-break: auto-phrase; }
+/* beside its title and its tabs what is behind it is pressed (NewYear) */
+.hero { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 24px; margin-bottom: 36px; pointer-events: none; }
+.hero > * { pointer-events: auto; }
+.hero h1 {
+  margin: 0; max-width: 90%; color: var(--text); text-align: center; text-wrap: balance; font-size: calc(clamp(26px, 2.5cqw, 30px) * var(--title, 1));
+  font-family: var(--said, inherit); font-weight: var(--said-weight, 500); line-height: 1.32; letter-spacing: calc(-.02em + var(--letter, 0em)); text-shadow: var(--lift);
+}
+.hero h1:is(:lang(zh), :lang(ja)) { margin-right: -.42em; letter-spacing: calc(.012em + var(--letter, 0em)); }
+/* one's own words end as they like */
+.hero:not([data-top='question']) h1 { margin-right: 0; }
+.hero[data-font='serif'] { --said: ui-serif, 'New York', Georgia, 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', SimSun, 'Hiragino Mincho ProN', 'Yu Mincho', AppleMyungjo, serif; }
+.hero[data-font='kai'] { --said: 'Bradley Hand', 'Segoe Print', 'Ink Free', cursive; }
+.hero[data-font='kai']:is(:lang(zh)) { --said: 'Kaiti SC', STKaiti, KaiTi, 'Songti SC', serif; }
+.hero[data-font='kai']:is(:lang(ja)) { --said: 'YuKyokasho Yoko', 'UD Digi Kyokasho N-R', 'Hiragino Mincho ProN', 'Yu Mincho', serif; }
+.hero[data-font='kai']:is(:lang(ko)) { --said: GungSeo, Gungsuh, AppleMyungjo, Batang, serif; }
+.hero[data-weight='light'] { --said-weight: 300; } .hero[data-weight='bold'] { --said-weight: 600; }
+.clock { display: grid; justify-items: center; gap: 4px; color: var(--text); font-family: var(--said, inherit); text-shadow: var(--lift); }
+.clock b { font-size: calc(72px * var(--title, 1)); font-weight: var(--said-weight, 500); font-variant-numeric: tabular-nums; line-height: 1.04; letter-spacing: calc(-.03em + var(--letter, 0em)); }
+.hero[data-weight='light'] .clock b { font-weight: 200; }
+.clock span { font-size: 15px; font-weight: 500; line-height: 22px; }
+.modes {
+  position: relative; display: flex; width: min(320px, 68cqw); height: 40px; padding: 2px; border-radius: 24px;
+  background: color-mix(in srgb, var(--text) 12%, var(--bg-panel));
+}
+[data-tone='dark'] .modes { background: #404040; }
+/* over a wall the groove is glass */
+[data-walled] .modes { background: color-mix(in srgb, var(--on) 18%, transparent); backdrop-filter: blur(20px) saturate(1.5); }
+.modes::before {
+  content: ''; position: absolute; inset: 2px auto 2px 2px; width: calc(50% - 2px); border-radius: inherit; pointer-events: none;
+  background: radial-gradient(ellipse 43% 95% at 67% 58%, var(--pill, #a8edf9), transparent), radial-gradient(ellipse 36% 80% at 26% 53%, var(--pill-by, #ffe4ce), transparent), #f6fafb;
+  box-shadow: 0 1px 5px rgb(0 30 45 / .12);
+  transition: transform var(--swap);
+}
+.modes[data-mode='canvas']::before { transform: translateX(100%); }
+.modes button {
+  display: inline-flex; align-items: center; justify-content: center; flex: 1; min-width: 0;
+  position: relative; border-radius: inherit; color: var(--on); font-size: 13px; font-weight: 500; transition: color .2s;
+}
+.modes button:hover { color: var(--text); }
+.modes button[aria-selected='true'] { color: #10272f; font-weight: 600; }
+.modes button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.stage { position: relative; }
+/* What is written fades over the canvas's first card, which is as wide as the composer until it draws in (CanvasStart): the
+   surface seems the same one all along. The one away is unseen once that is over. */
+.writing { transition: opacity .18s ease-out .1s; }
+.writing[data-away] { opacity: 0; visibility: hidden; transition: opacity .16s ease-out, visibility 0s .16s; }
+.canvas[data-away] { visibility: hidden; transition: visibility 0s .3s; }
+.canvas, .say { margin-inline: auto; width: min(var(--col), var(--feed-width)); }
+.canvas { position: absolute; inset: 0; }
+.say { position: relative; z-index: 1; container: composer / inline-size; }
+.say [data-home-composer] {
+  --chat-composer-bg: var(--sheet); --border: var(--sheet-line);
+  position: relative; background: var(--sheet); border-radius: var(--corner); box-shadow: var(--sheet-shade);
+  transition: border-color .16s ease;
+}
+/* what is seen through it, on a layer of its own: what opens from the composer is placed by the window, not by it */
+.say[data-glass]:not([data-glass='solid']) [data-home-composer]::before { content: ''; position: absolute; z-index: -1; inset: -1px; border-radius: inherit; backdrop-filter: var(--sheet-glass); pointer-events: none; }
+.say[data-glass]:not([data-glass='solid']) [data-home-composer] { isolation: isolate; }
+.say [data-home-composer]:focus-within { --border: color-mix(in srgb, var(--sheet-line) 93%, var(--on)); }
+.body[data-over] .say [data-home-composer] { outline: 2px solid var(--accent); outline-offset: 3px; }
+.say [data-home-layout] {
+  display: grid; align-items: center; padding: 20px 16px 16px 24px; gap: 16px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'words words' 'options actions';
+}
+.say [data-home-input] { grid-area: words; min-width: 0; padding-bottom: var(--tall, 0px); }
+.say [data-home-input] [aria-placeholder] + div { color: color-mix(in srgb, var(--on) 42%, transparent); }
+/* on glass it is a little more of it, as what is behind comes through */
+.say[data-glass]:not([data-glass='solid']) [data-home-input] [aria-placeholder] + div > div { color: color-mix(in srgb, var(--on) 64%, transparent); }
+.say [data-home-input] kbd {
+  display: inline-grid; place-content: center; vertical-align: top; width: 24px; height: 24px; margin: 0 3px;
+  background: color-mix(in srgb, var(--on) 4%, transparent); color: color-mix(in srgb, var(--on) 62%, transparent);
+  border: 1px solid color-mix(in srgb, var(--on) 6%, transparent); border-radius: 6px; font: inherit; line-height: 1;
+}
+.say [data-home-options], .say [data-home-actions] {
+  display: flex; align-items: center; color: var(--on); gap: 4px; min-width: 0; white-space: nowrap;
+}
+.say [data-home-options] { grid-area: options; margin-left: -8px; }
+.say [data-home-actions] { grid-area: actions; gap: 8px; }
+.say :is([data-home-options] button, [data-home-agent], [data-home-mic], [data-home-mic-cancel]) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; position: relative;
+  flex: none; height: 32px; margin: 0; padding: 0 9px; border: 0; border-radius: 9px;
+  color: inherit; background: none; font-size: 13px; font-weight: 500; line-height: 18px;
+  transition: background .14s, color .14s;
+}
+.say :is([data-home-options] button, [data-home-agent], [data-home-mic], [data-home-mic-cancel]):is(:hover,[aria-expanded=true]) {
+  background: color-mix(in srgb, var(--on) 8%, transparent);
+}
+.say :is([data-composer-add], [data-home-mic-cancel]) { width: 32px; padding: 0; }
+.say [data-composer-add] svg { width: 18px; height: 18px; stroke-width: 2; }
+.say [data-home-agent] { max-width: 230px; color: var(--on2); }
+.say [data-home-agent] > span { overflow: hidden; text-overflow: ellipsis; }
+.say [data-home-agent] > .lucide { opacity: .7; }
+.say [data-home-mic] { min-width: 32px; }
+.say [data-home-mic][data-state='recording'] { background: #e9444422; color: var(--err); }
+.say [data-home-send] { width: 32px; height: 32px; }
+.say [data-home-send]:not(:disabled) { background: var(--send, #a4eff4); color: #10272f; }
+.say [data-home-send]:disabled { opacity: 1; background: color-mix(in srgb, var(--on) 13%, transparent); color: color-mix(in srgb, var(--on) 30%, transparent); }
+.say [data-home-send] svg { stroke-width: 2.5; }
+.say [data-home-voice] { width: 32px; height: 32px; background: color-mix(in srgb, var(--on) 10%, transparent); color: color-mix(in srgb, var(--on) 80%, transparent); }
+.say [data-home-voice='beside'] { background: none; color: var(--on2); }
+.say [data-home-voice]:not([aria-disabled=true]):hover { background: color-mix(in srgb, var(--on) 16%, transparent); color: var(--on); }
+/* while one speaks: the voice's buttons on the line of the others */
+.say [data-speaking] > :is([data-home-options], [data-home-actions]) { display: none; }
+.say [data-voice-row] { grid-area: 2 / 1 / 3 / -1; --voice-on: var(--on); --voice-send: var(--send, #a4eff4); --voice-ink: #10272f; margin-inline: -8px 0; width: calc(100% + 8px); }
+.say button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+@media (max-height: 780px) {
+  .home { --head-space: clamp(60px, 10vh + 8px, 80px); }
+  .hero { gap: 15px; margin-bottom: 22px; }
+  .hero h1 { font-size: calc(26px * var(--title, 1)); }
+}
+@container chat-home (max-width: 640px) {
+  .hero h1 { font-size: calc(23px * var(--title, 1)); }
+  .home { --corner: min(18px, var(--round, 24px)); }
+  .hero { gap: 16px; margin-bottom: 24px; }
+}
+@container composer (max-width: 770px) {
+  .say [data-home-layout] { padding: 14px 14px 12px 18px; }
+  .say [data-voice-row] { margin-left: -4px; width: calc(100% + 4px); }
+}
+@container composer (max-width: 510px) {
+  .say [data-home-options] button span { display: none; }
+  .say [data-home-options] { gap: 0; }
+  .say [data-home-actions] { gap: 4px; }
+  .say [data-home-agent] { max-width: 150px; }
+}
+@container composer (max-width: 390px) {
+  .say [data-home-agent] { max-width: 112px; }
+}
+@container composer (max-width: 346px) {
+  .say [data-home-layout] { grid-template-areas: 'words words' 'options options' 'actions actions'; row-gap: 4px; }
+  .say [data-home-actions] { justify-self: end; }
+}
+
+/* the files one brings, on a line over the words: a picture is a square, what has none is its name beside its mark, all as
+   high as each other; of many, the rest wait behind their number */
+.line { display: flex; flex-wrap: wrap; gap: 8px; max-height: 216px; overflow: hidden auto; padding: 14px 14px 2px; scrollbar-width: thin; }
+.line > .thumb { width: 56px; height: 56px; border-radius: 14px; }
+.line > .thumb > button { right: 3px; top: 3px; opacity: 0; }
+.line > :is(.thumb, .named):is(:hover, :focus-within) > button { opacity: 1; }
+.named { position: relative; display: flex; align-items: center; gap: 11px; height: 56px; max-width: 224px; padding: 0 16px 0 9px; border-radius: 14px; background: var(--bg-field); color: var(--text); }
+.named > i { display: grid; flex: none; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text-muted); }
+.named > span { min-width: 0; }
+.named :is(b, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.named b { font-size: 13px; line-height: 19px; font-weight: 500; }
+.named small { color: var(--text-muted); font-size: 11.5px; line-height: 16px; }
+.named > button { position: absolute; right: 4px; top: 4px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: rgb(0 0 0 / .56); color: #fff; opacity: 0; transition: opacity .12s ease, background .12s ease; }
+.named > button:hover { background: rgb(0 0 0 / .8); }
+.rest { display: grid; place-items: center; width: 56px; height: 56px; border-radius: 14px; background: var(--bg-field); color: var(--text-muted); font-size: 14px; font-weight: 500; transition: background .12s ease, color .12s ease; }
+.rest:hover { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--text); }
+.rest:focus-visible { outline: 2.5px solid var(--accent); outline-offset: 1px; }
+/* one alone, here and in a card's dialog (Dialog.module.css sizes those) */
+.thumb { position: relative; flex: none; width: 72px; height: 72px; overflow: hidden; border-radius: 16px; background: var(--bg-field); }
+.thumb > :is(img, video) { display: block; width: 100%; height: 100%; object-fit: cover; }
+.thumbKind { position: absolute; left: 6px; bottom: 6px; color: #fff; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .6)); }
+.thumbPlain { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; width: 100%; height: 100%; padding: 0 6px; color: var(--text-muted); }
+.thumbPlain small { max-width: 100%; overflow: hidden; font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.thumb > button { position: absolute; right: 4px; top: 4px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: rgb(0 0 0 / .56); color: #fff; opacity: .86; transition: opacity .12s ease, background .12s ease; }
+.thumb > button:hover { background: rgb(0 0 0 / .8); opacity: 1; }
+/* a picture Studio is drawing for the page (HeldFiles drawnBy): there in a moment */
+.thumb[data-drawing] { animation: drawing 1s ease-in-out infinite alternate; }
+@keyframes drawing { to { opacity: .5; } }
+
+/* ── a kind's mark: its picture in a colour of its own ── */
+.mark { --hue: 250; display: inline-flex; flex: none; align-items: center; gap: 6px; color: var(--text-muted); font-size: 12.5px; line-height: 18px; font-weight: 500; white-space: nowrap; }
+.mark[data-kind='popular'] { --hue: 38; } .mark[data-kind='edit'] { --hue: 255; } .mark[data-kind='template'] { --hue: 78; }
+.mark[data-kind='effect'] { --hue: 308; } .mark[data-kind='film'] { --hue: 168; } .mark[data-kind='remake'] { --hue: 10; }
+.mark > i { --ground: oklch(.945 .042 var(--hue)); --ink: oklch(.54 .15 var(--hue)); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: var(--ground); color: var(--ink); }
+:global([data-theme='dark']) .mark > i { --ground: oklch(.33 .055 var(--hue)); --ink: oklch(.83 .115 var(--hue)); }
+.mark > i > svg { width: 50%; height: 50%; }
+/* beside its name: a small one, with no ground */
+.mark[data-named] > i { width: 14px; height: 14px; border-radius: 0; background: none; }
+.mark[data-named] > i > svg { width: 14px; height: 14px; }
+
+.failed { margin: 0; padding: 5px 16px; border-radius: 17px; background: var(--bg-raised); box-shadow: 0 0 0 1px var(--border), 0 8px 20px -10px rgb(0 0 0 / .3); color: var(--err); font-size: 13px; line-height: 20px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .thumb[data-drawing] { animation: none; }
+  .modes::before, .modes button, .writing, .writing[data-away], .canvas[data-away], .say [data-home-composer] { transition: none; }
+}

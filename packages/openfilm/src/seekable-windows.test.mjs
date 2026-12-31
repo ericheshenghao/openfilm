@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import files, { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os, { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -43,8 +44,9 @@ test('Windows grades share a stream probe and a staged LUT while keeping separat
   for (const cut of cuts) assert.ok(copies.has(gradeKey(file, [lut], true, cut.range)));
 });
 
-test('independent preview and export caches publish one graded copy for the same cut', {
-  skip: process.platform !== 'win32' || ['ffmpeg', 'ffprobe'].some(tool => spawnSync(tool, ['-version'], { windowsHide: true }).status !== 0),
+for (const busy of [false, true]) test('independent preview and export caches publish one graded copy for the same cut'
+  + (busy ? ' when the marker is busy' : ''), {
+  skip: !['darwin', 'win32'].includes(process.platform) || ['ffmpeg', 'ffprobe'].some(tool => spawnSync(tool, ['-version'], { windowsHide: true }).status !== 0),
   timeout: 30_000,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'film-grade-shared-'));
@@ -53,6 +55,24 @@ test('independent preview and export caches publish one graded copy for the same
   await writeFile(lut, 'LUT_1D_SIZE 2\n0 0 0\n1 1 0.5\n');
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=2', '-c:v', 'libx264', file], { windowsHide: true });
   const preview = await import('./seekable.mjs?isolated-preview');
+  // A Windows sharing violation can reject the exclusive open even while
+  // the file is visible. Keep both real producers and the real lock file.
+  if (busy) {
+    const open = files.open, contended = Promise.withResolvers();
+    let owner;
+    const marker = t.mock.method(files, 'open', async (...args) => {
+      if (args[1] !== 'wx' || !basename(args[0]).startsWith('openfilm-grade-')) return open(...args);
+      if (!owner) {
+        owner = open(...args);
+        await contended.promise;
+        return owner;
+      }
+      await owner;
+      contended.resolve();
+      throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+    });
+    t.after(() => { marker.mock.restore(); syncBuiltinESMExports(); });
+  }
   const run = t.mock.method(childProcess, 'spawn');
   syncBuiltinESMExports();
   t.after(() => { run.mock.restore(); syncBuiltinESMExports(); });
@@ -91,6 +111,81 @@ test('Windows grade waiters can cancel during a bounded source probe without sto
   assert.equal(a.signal.aborted, false);
   a.abort();
   assert.equal((await owner).size, 0);
+});
+
+test('only the last playback reader stops the writer and a late successful exit cannot publish its part', { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'film-copy-readers-'));
+  const file = join(root, 'clip.mov'), seek = join(root, '.openfilm/cache/seek');
+  await writeFile(file, 'source');
+  const runs = [];
+  const probe = t.mock.method(childProcess, 'execFile', (_name, _args, _opts, done) =>
+    done(null, JSON.stringify({ streams: [{ codec_name: 'prores', width: 640, height: 360, avg_frame_rate: '30/1' }] })));
+  const spawn = t.mock.method(childProcess, 'spawn', (name, args) => {
+    assert.equal(name, 'ffmpeg');
+    const part = args.at(-1);
+    fs.writeFileSync(part, 'finished copy');
+    const proc = Object.assign(new EventEmitter(), {
+      stderr: new EventEmitter(), exitCode: null, signalCode: null, kill: t.mock.fn(),
+    });
+    runs.push({ proc, part });
+    return proc;
+  });
+  syncBuiltinESMExports();
+  t.after(async () => {
+    probe.mock.restore(); spawn.mock.restore(); syncBuiltinESMExports();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const ask = signal => seekableCopies([file], root, { plays: async () => false, fine: true, signal });
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const first = new AbortController(), last = new AbortController();
+  const owner = ask(first.signal);
+  await turn();
+  let returned = false;
+  const waiter = ask(last.signal).finally(() => { returned = true; });
+  await turn();
+  assert.equal(runs.length, 1);
+  first.abort();
+  assert.equal((await owner).size, 0);
+  assert.equal(runs[0].proc.kill.mock.callCount(), 0);
+  last.abort();
+  await turn();
+  assert.equal(runs[0].proc.kill.mock.callCount(), 1);
+  assert.equal(returned, false);
+  runs[0].proc.emit('close', 0);
+  assert.equal((await waiter).size, 0);
+  assert.deepEqual(fs.readdirSync(seek), []);
+
+  const detached = new AbortController();
+  const again = ask(detached.signal);
+  await turn();
+  const survivor = ask();
+  await turn();
+  detached.abort();
+  assert.equal((await again).size, 0);
+  assert.equal(runs.length, 2);
+  assert.equal(runs[1].proc.kill.mock.callCount(), 0);
+  runs[1].proc.emit('close', 0);
+  const copy = (await survivor).get(file);
+  assert.equal(await readFile(copy, 'utf8'), 'finished copy');
+  assert.equal(fs.existsSync(runs[1].part), false);
+
+  // A reader can also leave while an indexer is blocking the final rename.
+  await rm(copy);
+  const locked = new AbortController();
+  const writing = ask(locked.signal);
+  await turn();
+  const move = t.mock.method(fs, 'renameSync', () => {
+    locked.abort();
+    throw Object.assign(new Error('busy'), { code: 'EPERM' });
+  });
+  syncBuiltinESMExports();
+  try {
+    runs[2].proc.emit('close', 0);
+    assert.equal((await writing).size, 0);
+    assert.equal(move.mock.callCount(), 1);
+    assert.equal(fs.existsSync(copy), false);
+    assert.equal(fs.existsSync(runs[2].part), false);
+  } finally { move.mock.restore(); syncBuiltinESMExports(); }
 });
 
 test('a cancelled copy waiter detaches without stopping the owner or losing a late rejection', { timeout: 2000 }, async () => {
@@ -165,6 +260,35 @@ test('Windows playback colour probe is time bounded and propagates owner cancell
   await assert.rejects(reading, { name: 'AbortError' });
   await assert.rejects(playbackColorTags('input.mp4', stop.signal), { name: 'AbortError' });
   assert.equal(count, 3);
+});
+
+test('Windows MJPEG AVI playback copies convert full-range 601 samples to limited 709 before browser playback', {
+  skip: process.platform !== 'win32' || ['ffmpeg', 'ffprobe'].some(tool => spawnSync(tool, ['-version'], { windowsHide: true }).status !== 0),
+  timeout: 30_000,
+}, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'film-mjpeg-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, 'four bars.AVI');
+  const bars = ['color=c=0x383838:s=320x180:r=24:d=0.25', ...['0xE0E0E0', 'red', 'blue'].map((color, i) =>
+    `drawbox=x=${80 * (i + 1)}:y=0:w=80:h=ih:color=${color}:t=fill`)];
+  const ffmpeg = (...args) => execFileSync('ffmpeg', ['-nostdin', '-v', 'error', ...args], { windowsHide: true });
+  ffmpeg('-f', 'lavfi', '-i', bars.join(','), '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', '2', file);
+  const tags = await playbackColorTags(file);
+  assert.deepEqual([tags.codec_name, tags.color_range, tags.color_space], ['mjpeg', 'pc', 'bt470bg']);
+  // The master copy uses software encoding. It needs the AVI colour probe even with no hardware encoder.
+  const copies = await seekableCopies([file], root, { fine: true, plays: async () => false });
+  const copy = copies.get(file);
+  assert.ok(copy);
+  assert.deepEqual(await playbackColorTags(copy), {
+    color_range: 'tv', color_space: 'bt709', color_transfer: 'bt709', color_primaries: 'bt709',
+  });
+  // Re-labelling unchanged YUV as limited range would distort both greys and saturated colours.
+  const rgb = input => ffmpeg('-i', input, '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1');
+  const source = rgb(file), result = rgb(copy);
+  for (const x of [40, 120, 200, 280]) {
+    const at = (90 * 320 + x) * 3;
+    for (let i = at; i < at + 3; i++) assert.ok(Math.abs(source[i] - result[i]) <= 6, 'Changed colour at x=' + x);
+  }
 });
 
 test('Windows defers only optional AVC recording copies with a verified clock and geometry', {
@@ -319,6 +443,24 @@ test('a failed part stops the queue and preserves the first encoder error after 
   await failure;
   assert.equal(early, false, 'no retry or cleanup before both encoders exit');
   assert.deepEqual(started, ['0.ts', '1.ts']);
+});
+
+test('short transport streams reach the concat probe size using only null packets', async t => {
+  mockCutReads(t, (at, _signal, done) => done(null, String(at)));
+  const packet = Buffer.alloc(188, 0x47);
+  const short = Buffer.alloc(9 * 188, packet), full = Buffer.alloc(12 * 188, packet);
+  await writeParts('camera.mp4', 'unused.mp4', {
+    parts: [[10, 18]], coding: [],
+    async encode(_input, _coding, out, cwd) {
+      if (!cwd) return writeFile(out, basename(out) === '0.ts' ? short : full);
+      const first = await readFile(join(cwd, '0.ts'));
+      assert.deepEqual(first.subarray(0, short.length), short);
+      const padding = Buffer.alloc(188, 0xff);
+      padding.set([0x47, 0x1f, 0xff, 0x10]);
+      assert.deepEqual(first.subarray(short.length), Buffer.concat([padding, padding]));
+      assert.deepEqual(await readFile(join(cwd, '1.ts')), full);
+    },
+  });
 });
 
 test('partial copies bound packet probes and reuse the ordered cut times across encoder retries', async t => {

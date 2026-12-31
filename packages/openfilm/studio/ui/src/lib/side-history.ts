@@ -1,7 +1,8 @@
 /**
- * Where one has been in the window, one history for all of it (as a browser's, as Codex's): the conversations (a
- * project's chat and editor, no page over them) and the sidebar's pages: the projects (a folder, the recycle bin), the
- * library (a place, a folder of it), the Community (a place, a thing's page; the person's own profile among them).
+ * Where one has been in the window, one history for all of it (as a browser's): the conversations (a
+ * project's chat and editor, no page over them) and the sidebar's pages: Chat's home, the projects (a folder, the
+ * recycle bin), the library (a place, a folder of it), the Community (a place, a thing's page; the person's own
+ * profile among them).
  * Back and Forward (⌘[ and ⌘]) are in the window's corner beside the sidebar's button (components/SidePage
  * `SideSteps`, drawn by shell/top-bar), and go across all of it: from the library back to the conversation one left
  * for it, from there back to the Community.
@@ -13,11 +14,16 @@
  * (`pending`); a conversation is opened, in its project's tab, which puts away the page it had over it as it arrives.
  */
 import * as React from 'react';
+import { buildTold } from './fresh-page.ts';
+
+/** Carry a home search into just the matching community collection. */
+export interface HomeSelection { query: string; category: string | null }
 
 export type SideSpot =
+  | { page: 'home' }
   | { page: 'projects'; folder: string | null; bin: boolean }
   | { page: 'library'; place: string | null; at: string; item?: string | null }
-  | { page: 'community'; line: string; item: string | null; sub: string | null }
+  | { page: 'community'; line: string; item: string | null; sub: string | null; fromHome?: HomeSelection | undefined }
   | { page: 'chat'; project: string; session: string | null };
 type Page = Exclude<SideSpot['page'], 'chat'>;
 
@@ -71,6 +77,7 @@ let mine: SideSpot | null = null;
 let pendingSpot: SideSpot | null = null;
 let host: HistoryHost | null = null;
 const appliers = new Map<Page, (spot: SideSpot) => void>();
+buildTold({ place: () => pendingSpot ?? mine });
 
 /* a new step where the history is, unless it is where one is, or Back or Forward is getting there */
 function step(spot: SideSpot): void {
@@ -92,7 +99,12 @@ function arrived(): boolean {
 
 function go(by: number): void {
   const kept = read();
-  const spot = kept.entries[kept.index + by];
+  const saved = kept.entries[kept.index + by] as SideSpot | { page: 'explore'; tab?: string; query?: string } | undefined;
+  // A history written before the standalone list was retired can still lead to the same collection.
+  const spot: SideSpot | undefined = saved?.page === 'explore' ? {
+    page: 'community', line: saved.tab === 'articles' ? 'tutorials' : 'examples', sub: null, item: null,
+    fromHome: { query: saved.query ?? '', category: saved.tab?.startsWith('category:') ? saved.tab.slice(9) : null },
+  } : saved;
   if (!spot) return;
   const now = Date.now();
   if (spot.page === 'chat') {
@@ -134,6 +146,12 @@ export const sideHistory = {
     if (apply) { pendingSpot = null; host?.show(spot.page); apply(spot); return; }
     pendingSpot = spot;
     host?.show(spot.page);
+  },
+  /** A direct return also works when a quick navigation was not recorded during history restoration. */
+  backToHome(): void {
+    const { entries, index } = read();
+    if (entries[index - 1]?.page === 'home') go(-1);
+    else sideHistory.open({ page: 'home' });
   },
   back: () => go(-1),
   forward: () => go(1),

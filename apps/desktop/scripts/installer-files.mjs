@@ -3,8 +3,9 @@
  * the installation folder where it is. A program file the lists miss would stay behind after every update and
  * uninstall, so the release reads the lists here and compares them with the app it packaged.
  */
-import { readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { windowsHeadlessShell } from '../../../packages/openfilm/src/windows-headless-shell.mjs';
 
 /**
  * Where a package says how many files it has, for the installer to check what it unpacked against before it touches
@@ -13,6 +14,36 @@ import { join } from 'node:path';
 export const PACKAGE_RECORD = 'resources\\package-files.txt';
 /** What electron-builder adds to the package after it is packed: neither the record nor the installer counts them. */
 export const ADDED_AFTER_PACK = ['resources\\elevate.exe', 'resources\\app-update.yml'];
+
+/**
+ * electron-builder already omits .d.ts. Omit the other declaration formats and
+ * source maps of third-party packages too. Each unpacked file costs a separate
+ * extraction and verification during Windows installation. Keep OpenFilm's own
+ * package intact, including the declarations shipped with its plugins.
+ */
+export const WINDOWS_DEPENDENCY_EXCLUDE = '!node_modules/!(openfilm)/**/*.{d.mts,d.cts,d.ts.map,d.cts.map,d.mts.map,js.map,mjs.map,cjs.map}';
+
+/** The programs that draw exports on a graphics chip of a Windows computer: no other system's package carries their 7 MB. */
+export const WINDOWS_ONLY_EXCLUDE = '!node_modules/openfilm/src/native-{compose/**,grade/*.exe}';
+
+/** These programs run outside app.asar. Check the same paths in win-unpacked and the installer's inner archive. */
+export const WINDOWS_PROGRAMS = ['preview', 'grade', 'compose'].map(kind => {
+  const program = `native-${kind}/openfilm-${kind}.exe`;
+  return { program, resource: `app.asar.unpacked/node_modules/openfilm/src/${program}` };
+});
+
+/** The Windows build edits the main executable only. Each helper must match the repository byte for byte.
+ * @param {string} resources */
+export function verifyWindowsPrograms(resources) {
+  for (const { program, resource } of WINDOWS_PROGRAMS) {
+    const file = join(resources, resource);
+    const entry = lstatSync(file, { throwIfNoEntry: false });
+    const expected = readFileSync(new URL(`../../../packages/openfilm/src/${program}`, import.meta.url));
+    if (!entry?.isFile() || !entry.size || entry.size !== expected.length || !readFileSync(file).equals(expected)) {
+      throw new Error(`Missing or changed Windows program: ${file}`);
+    }
+  }
+}
 
 /**
  * The methods the installer's 7-Zip plugin unpacks. electron-builder's NSIS brings Nsis7z 19.00, made from 7-Zip 19.00,
@@ -121,4 +152,17 @@ export function countPackageFiles(dir) {
 export function writePackageRecord(dir, count = countPackageFiles(dir)) {
   writeFileSync(join(dir, ...PACKAGE_RECORD.split('\\')), `${count}\r\n`);
   return count;
+}
+
+/**
+ * Puts Electron's shader compiler beside the headless browser of a packaged app (`dir`, electron-builder's
+ * win-unpacked), which Playwright's download lacks: with it an export runs the models that cut people out on the
+ * graphics chip, as the app's own window does (packages/openfilm/src/browser.mjs dawnSwitches).
+ * @param {string} dir @param {string} [playwright] The copy whose CLI installed the browser.
+ */
+export function addShaderCompiler(dir, playwright) {
+  const browsers = join(dir, 'resources', 'runtime', 'ms-playwright');
+  const shell = windowsHeadlessShell(browsers, playwright);
+  if (!shell) throw new Error(`no headless browser in ${browsers}`);
+  copyFileSync(join(dir, 'dxcompiler.dll'), join(shell, 'dxcompiler.dll'));
 }

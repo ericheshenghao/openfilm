@@ -16,7 +16,7 @@ import type { Film } from '../lib/records.ts';
 import { useT } from 'openfilm/studio/base';
 import type { ClipSpan } from '../lib/film-shape';
 import type { Anchor, Sound } from './player';
-import { failsQuietly, frameTransform, heldNext, left, reloaded, scaleServes, shownAfter, shownOf, updateKeys, zoomedPageScale, type Frame } from './preview-frames';
+import { failsQuietly, frameTransform, heldNext, learnedSpans, left, reloaded, scaleServes, shownAfter, shownOf, updateKeys, zoomedPageScale, type Frame } from './preview-frames';
 import { usePreviewPrefs } from '../lib/preview-prefs';
 import { chromiumBased } from 'openfilm/studio/base';
 import { PictureZoom } from '../lib/viewer-zoom';
@@ -25,7 +25,11 @@ import { useSettledProblem } from './use-settled-problem';
 /** How long a load replaced stays over the new one when that never says it is on screen, ms. */
 const LEAVING_MAX_MS = 1000;
 
-export type FilmInfo = { duration: number; width: number; height: number; sounds: Sound[]; spans: ClipSpan[] };
+export type FilmInfo = {
+  duration: number; width: number; height: number; sounds: Sound[]; spans: ClipSpan[];
+  /** The film it is of, when it is one given by `update`; none: the film's file as it was loaded. */
+  of?: Film | undefined;
+};
 type Revision = { rev: string; present: () => boolean };
 type PreviewFrame = Frame & { rev?: string; revision?: Revision };
 /** What is selected in the picture: an element of a page (named by selector and match), or a whole clip. */
@@ -36,6 +40,8 @@ export type Target = {
 export type PreviewHandle = {
   /** Show the still moment t (the film stops playing). */
   seek(t: number): void;
+  /** True while an unresolved seek or a continuous drag is waiting for a picture. */
+  waitingForSeek?(): boolean;
   /** Follow a drag or hover (the film stops playing), without waiting for cold chapters. */
   scrub(t: number): void;
   /** Cue a frame before starting sound, sharing a seek already made to the same moment. */
@@ -49,9 +55,15 @@ export type PreviewHandle = {
   play?(anchor: Anchor): void;
   /** Stretches rendered to play in place of the film while it plays (plugins/film/server/preview-cache.mjs); [] none. */
   renders?(list: PreviewRender[]): void;
+  proxyWindows?(list: { path: string; from: number; to: number }[]): void;
   update(film: Film, head?: string): void;
-  /** The caption tracks' files read again (one was written) and the moment shown drawn again. */
-  captions?(): void;
+  /**
+   * The caption tracks' files read again (one was written) and the moment shown drawn again. `texts`: some of them drawn
+   * from these instead, by their src (a look tried on them), until this is asked without.
+   */
+  captions?(texts?: Record<string, string>): void;
+  /** A page clip going on by itself, round and round, while the film stands (a thing tried on it); null: none. */
+  alone?(clip: string | null): void;
   preview(clip: string, overrides: unknown[] | null): void;
   pick(x: number, y: number): Promise<Target | null>;
   /*
@@ -88,6 +100,13 @@ export type PreviewRender = { a: number; b: number; src: string };
  */
 export type PlayedReport = { frames: number; drawn: number; late: number; rendered: boolean; ms: number; spans: [number, number, number][]; detailSpans?: [number, number][] };
 
+/** A line of words' box fitted to its words (stage.js fitTyped): its page's size, and where it is placed (stage px). */
+export interface FittedBox { w: number; h: number; x: number; y: number }
+const fittedBox = (said: unknown): FittedBox | undefined => {
+  const box = said as Record<keyof FittedBox, unknown> | null | undefined;
+  return box && typeof box === 'object' && [box.w, box.h, box.x, box.y].every((n) => typeof n === 'number' && Number.isFinite(n)) ? box as FittedBox : undefined;
+};
+
 /**
  * What the film's stage tells on its own: the words of an in-place text edit as they are typed, the edit ended
  * (`commit` with the new words), a key pressed while the picture had focus (not while typing in it), or another load
@@ -95,9 +114,10 @@ export type PlayedReport = { frames: number; drawn: number; late: number; render
  */
 export type StageEvent =
   /* `size`: a line of words' box as the picture fitted it to the words typed (stage.js fitTyped) */
-  | { event: 'typing'; handle: number; value: string; size?: { w: number; h: number } }
+  | { event: 'typing'; handle: number; value: string; size?: FittedBox }
   /* `hold`: what kept the other layers in place as the words were typed (style for the same override, null takes a key away) */
-  | { event: 'text'; handle: number; commit: boolean; value?: string; before?: string; hold?: Record<string, string | null> }
+  /* `size`: its box once more, where its words are drawn another way than they were typed (on an arc) */
+  | { event: 'text'; handle: number; commit: boolean; value?: string; before?: string; hold?: Record<string, string | null>; size?: FittedBox }
   | { event: 'key'; key: KeyboardEvent }
   | { event: 'reset' };
 
@@ -159,7 +179,9 @@ const RESCALE_MS = 600;
 const HOLD_POLL_MS = 100;
 /** A cold page can need several seconds to load its own images, fonts and videos. */
 const PLAY_CUE_MS = 12_000;
-type StillSeek = { key: number; t: number; seq: number; scrub: boolean; drawn?: boolean; finish?: (ready?: boolean | null) => void };
+// Match the bridge's drawing deadline. A lost reply must not throttle an entire export.
+const SEEK_WAIT_MS = 1000;
+type StillSeek = { key: number; t: number; seq: number; scrub: boolean; since: number; requested: number; drawn?: boolean; playerCue?: boolean; finish?: (ready?: boolean | null) => void };
 
 export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folder, stage, time, fps, onInfo, onKey, onError, onPlayed, onSpans, onUndecoded, onShown, waiting = false, filmUnavailable = false, managed = false, revision, onRevisionNeeded, alsoAt, fill = false, children }, ref) {
   const t = useT();
@@ -214,6 +236,10 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
   onShownRef.current = onShown;
   /* the stretches rendered to play in the film's place: told to each load of the film once it is up */
   const rendered = useRef<PreviewRender[]>([]);
+  /* what is tried on the film: captions in another look, a clip going on by itself; a load that comes up is told */
+  const captionTexts = useRef<Record<string, string> | null>(null);
+  const aloneClip = useRef<string | null>(null);
+  const proxyWindows = useRef<{ path: string; from: number; to: number }[]>([]);
   useEffect(() => { onErrorRef.current?.(failed); }, [failed]);
 
   const post = (key: number | undefined, message: object) => {
@@ -239,7 +265,9 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
     pausedPicture.current = null;
     had?.finish?.();
     if (key == null) { stillSeek.current = null; return null; }
-    const request: StillSeek = { key, t, seq: ++seq.current, scrub };
+    const requested = performance.now();
+    const since = had?.key === key && !had.drawn && requested - had.requested < SEEK_WAIT_MS ? had.since : requested;
+    const request: StillSeek = { key, t, seq: ++seq.current, scrub, since, requested };
     stillSeek.current = request;
     post(key, { type: 'seek', t, seq: request.seq, ...(scrub ? { scrub } : {}) });
     return request;
@@ -275,7 +303,8 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
     if (!ref) {
       ref = (el) => {
         if (el) { elements.current.set(key, el); return; }
-        elements.current.delete(key); up.current.delete(key); clocks.current.delete(key); scaleOf.current.delete(key); refs.current.delete(key); updateSeq.current.delete(key); frameInfo.current.delete(key);
+        elements.current.delete(key); up.current.delete(key); clocks.current.delete(key); scaleOf.current.delete(key); refs.current.delete(key);
+        born.current.delete(key); updateSeq.current.delete(key); updateDrawn.current.delete(key); frameInfo.current.delete(key);
       };
       refs.current.set(key, ref);
     }
@@ -304,11 +333,20 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
 
   useImperativeHandle(ref, () => ({
     seek(t) { requestSeek(t); },
+    waitingForSeek() {
+      const seek = stillSeek.current;
+      if (!seek || seek.key !== shownRef.current?.key || seek.drawn || failedRef.current) return false;
+      const now = performance.now();
+      return now - seek.since >= 120 && now - seek.requested < SEEK_WAIT_MS;
+    },
     scrub(t) { requestSeek(t, true); },
-    cue(t) {
+    async cue(t) {
       const request = requestSeek(t);
-      if (!request || request.drawn) return Promise.resolve(true);
-      return new Promise<boolean | null>((resolve) => {
+      if (!request) return true;
+      // An unfinished scrub may be decoding the very prefix the player
+      // needs for playback. Let the exact seek go straight to its player.
+      if (!request.drawn) post(request.key, { type: 'play-intent', seq: request.seq });
+      const ready = request.drawn || await new Promise<boolean | null>((resolve) => {
         request.finish?.();
         const finish = (ready: boolean | null = null) => {
           clearTimeout(timer);
@@ -321,6 +359,12 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
         }, PLAY_CUE_MS);
         request.finish = finish;
       });
+      // A decoded still is already visible while its original player can
+      // still be parked. Start sound only once the handoff has settled.
+      if (!ready || !request.playerCue) return ready;
+      if (stillSeek.current !== request) return null;
+      await askStage(request.key, 'cuePlayers', {});
+      return stillSeek.current === request ? true : null;
     },
     drawnAsGiven() {
       if (drawnAsGiven()) return Promise.resolve(true);
@@ -343,6 +387,10 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
       line.current = { ...anchor };
       tellPlay(key);
     },
+    proxyWindows(list) {
+      proxyWindows.current = list;
+      for (const key of up.current) post(key, { type: 'proxy-windows', list });
+    },
     renders(list) {
       rendered.current = list;
       for (const key of up.current) post(key, { type: 'renders', list });
@@ -360,12 +408,19 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
       for (const key of updateKeys(shownRef.current.key, up.current)) {
         if (framesRef.current.find((f) => f.key === key)?.revision) continue;
         updateSeq.current.set(key, ++seq.current);
+        givenAs(seq.current, film);
         post(key, { type: 'update', film, head: latestHead.current, seq: seq.current });
       }
     },
-    captions() {
+    captions(texts) {
       pausedPicture.current = null;
-      for (const key of up.current) post(key, { type: 'captions' });
+      captionTexts.current = texts ?? null;
+      for (const key of up.current) post(key, { type: 'captions', ...(texts ? { texts } : {}) });
+    },
+    alone(clip) {
+      if (aloneClip.current === clip) return;
+      aloneClip.current = clip;
+      for (const key of up.current) post(key, { type: 'alone', clip });
     },
     preview(clip, overrides) {
       pausedPicture.current = null;
@@ -456,6 +511,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
       if (request) {
         request.key = key;
         request.drawn = true;
+        request.playerCue = false;
         request.finish?.(true);
       }
       return;
@@ -470,6 +526,12 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
   };
   const showRef = useRef(show);
   showRef.current = show;
+  /** The film each update sent said, by its seq (the last few): what a frame then says is of that film. */
+  const given = useRef(new Map<number, Film>());
+  const givenAs = (at: number, film: Film) => {
+    given.current.set(at, film);
+    if (given.current.size > 24) given.current.delete(given.current.keys().next().value!);
+  };
   /** The seq of the last film update sent to each frame: a frame behind the picture is shown once it has drawn it. */
   const updateSeq = useRef(new Map<number, number>());
   /** Whether a frame behind the picture must wait (see 'seeked'): something under way, or the film it has drawn is old. */
@@ -569,12 +631,16 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
         up.current.add(key);
         post(key, { type: 'vision-preview', options: { mode: effectModeRef.current } });
         if (rendered.current.length) post(key, { type: 'renders', list: rendered.current });
+        if (captionTexts.current) post(key, { type: 'captions', texts: captionTexts.current });
+        if (aloneClip.current) post(key, { type: 'alone', clip: aloneClip.current });
+        if (proxyWindows.current.length) post(key, { type: 'proxy-windows', list: proxyWindows.current });
         /* where its clock is: first by where each clock started, then by pings */
         if (Number(m.origin) > 0) clocks.current.set(key, { offset: performance.timeOrigin - Number(m.origin), rtt: Infinity });
         for (let i = 0; i < CLOCK_PINGS; i++) setTimeout(() => post(key, { type: 'clock', ping: performance.now() }), 40 * i);
         /* the film changed here while this frame was loading: it gets the latest before its first picture */
         if (!frame.revision && (born.current.get(key) ?? 0) < updates.current && latest.current) {
           updateSeq.current.set(key, ++seq.current);
+          givenAs(seq.current, latest.current);
           post(key, { type: 'update', film: latest.current, head: latestHead.current, seq: seq.current });
         }
         /* behind the picture shown: its first picture is waited for whole (its videos loaded), as it replaces that one */
@@ -582,7 +648,11 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
         post(key, { type: 'seek', t: time(), seq: ++seq.current, behind, publish: Boolean(frame.revision) });
       } else if (m.type === 'played') {
         if (key === shownRef.current?.key) {
-          onPlayedRef.current?.({ frames: Number(m.frames), drawn: Number(m.drawn) || 0, late: Number(m.late), rendered: Boolean(m.rendered), ms: Number(m.ms), spans: Array.isArray(m.spans) ? m.spans : [] });
+          onPlayedRef.current?.({
+            frames: Number(m.frames), drawn: Number(m.drawn) || 0, late: Number(m.late), rendered: Boolean(m.rendered),
+            ms: Number(m.ms), spans: Array.isArray(m.spans) ? m.spans : [],
+            detailSpans: Array.isArray(m.detailSpans) ? m.detailSpans : [],
+          });
         }
       } else if (m.type === 'clock') {
         const back = performance.now();
@@ -600,6 +670,7 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
         const request = stillSeek.current;
         if (request?.key === key && request.seq === Number(m.seekSeq ?? m.seq)) {
           request.drawn = m.drawn !== false;
+          request.playerCue = m.playerCue === true;
           if (request.drawn && !request.scrub) pausedPicture.current = { key, t: request.t };
           if (request.drawn) request.finish?.(true);
           else if (m.terminal) {
@@ -619,13 +690,23 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
         showRef.current(key, Number(m.t), swap, m.drawn !== false);
       } else if (m.type === 'updated') {
         if (m.inPlace) {
-          frameInfo.current.set(key, m as FilmInfo);
-          if (!managed || frame.ready) onInfo(m as FilmInfo);
+          const info: FilmInfo = { ...(m as FilmInfo), of: given.current.get(Number(m.seq)) };
+          frameInfo.current.set(key, info);
+          if (!managed || frame.ready) onInfo(info);
         } else if (!frame.revision) reload();
+      } else if (m.type === 'sounds') {
+        const info = frameInfo.current.get(key);
+        if (!info || !Array.isArray(m.sounds)) return;
+        const next: FilmInfo = { ...info, sounds: m.sounds as Sound[] };
+        frameInfo.current.set(key, next);
+        if (!managed || frame.ready) onInfo(next);
       } else if (m.type === 'spans') {
         const info = frameInfo.current.get(key);
-        if (info && Array.isArray(m.spans)) frameInfo.current.set(key, { ...info, spans: m.spans });
-        if (key === shownRef.current?.key && Array.isArray(m.spans)) onSpansRef.current?.(m.spans);
+        if (!info) return;
+        const spans = Array.isArray(m.spans) ? m.spans : learnedSpans(info.spans, m.changes ?? m.span);
+        if (spans === info.spans) return;
+        frameInfo.current.set(key, { ...info, spans });
+        if (key === shownRef.current?.key) onSpansRef.current?.(spans);
       } else if (m.type === 'undecoded') {
         if (typeof m.src === 'string' && m.src) onUndecodedRef.current?.(m.src);
       } else if (m.type === 'shown') {
@@ -660,14 +741,15 @@ export const Preview = forwardRef<PreviewHandle, Props>(function Preview({ folde
             bubbles: true, cancelable: true,
           }));
         } else if (m.event === 'typing') {
-          const size = m.size && typeof m.size === 'object' && Number.isFinite(Number(m.size.w)) && Number.isFinite(Number(m.size.h))
-            ? { w: Number(m.size.w), h: Number(m.size.h) } : undefined;
+          const size = fittedBox(m.size);
           tell({ event: 'typing', handle: Number(m.handle), value: String(m.value ?? ''), ...(size ? { size } : {}) });
         } else if (m.event === 'text') {
+          const size = fittedBox(m.size);
           tell({
             event: 'text', handle: Number(m.handle), commit: Boolean(m.commit),
             ...(typeof m.value === 'string' ? { value: m.value, before: String(m.before ?? '') } : {}),
             ...(m.hold && typeof m.hold === 'object' ? { hold: m.hold as Record<string, string | null> } : {}),
+            ...(size ? { size } : {}),
           });
         }
       } else if (m.type === 'error') {

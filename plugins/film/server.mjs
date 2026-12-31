@@ -21,7 +21,8 @@
  *                                this one's folder
  *   projects/<p>/timelines       the project's timelines (server/timelines.mjs), asked of it or of any of them: GET →
  *                                { timelines }; POST { name, from? } → { timelines, made }; PATCH { folder, name } or
- *                                { order }; DELETE ?folder= (to the recycle bin); POST timelines/main { folder }: made
+ *                                { order }; POST timelines/copy { sourceId, folder, name } copies from another project;
+ *                                DELETE ?folder= (to the recycle bin); POST timelines/main { folder }: made
  *                                the main one. Each with the id of the project it is opened as
  *   projects/<p>/captions, subtitles[/…]   the film's lines and their look (captions.mjs): GET captions, PUT
  *                                captions/line, GET or PUT subtitles (their look), POST subtitles/transcribe and
@@ -31,7 +32,7 @@
  *   projects/<p>/transition-pages  POST { name, html } → { path }: the page under a dip to white, kept once
  *   projects/<p>/preview-cache   GET or POST: renders of the stretches the preview played late, asked for when not made
  *                                yet (preview-cache.mjs); `action` retry, clear, cancel or pause
- *   projects/<p>/exports[/…]     its exports (exports.mjs): GET (`view` queue, captions, project, settings, else all),
+ *   projects/<p>/exports[/…]     its exports (exports.mjs): GET (`view` queue, timelines, captions, project, settings, else all),
  *                                POST one or `{ jobs }`; DELETE exports/<id>; POST exports/<id>/reveal or open. Each
  *                                change of one is told its pages as `{ type: 'export', job }` (the film library's event)
  *   projects/<p>/community[/…]   the film as it would be shared with the Community (GET), its render for that (POST
@@ -56,29 +57,36 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { access, mkdir, readFile, readdir, rename, rmdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import {
-  COVERS, EditError, FILM_FILE, FRAME_RATES, changeProjectFilm, clipTag, compoundOuter, configurePersonEdits, editProjectFilm, filesWritten, isPage, noteFor, noteSaid,
-  patchProjectSettings, readPartFilm, readProjectFilm, readProjectSettings, settleProjectFilm, studioWrote, writePartFilm,
+  COVERS, EditError, FILM_FILE, FRAME_RATES, changeProjectFilm, compoundOuter, configurePersonEdits, editProjectFilm, filesWritten, isPage, kindOf, lastGoodInfo, noteFor, noteSaid,
+  patchProjectSettings, readFilmFile, readPartFilm, readProjectFilm, readProjectSettings, restoreLastGoodFilm, settleProjectFilm, studioWrote, writePartFilm,
 } from './lib/film-core.mjs';
 import {
-  CoverFilmError, ExportError, FILM_PAGE, clearMainCover, FILM_PAGES, PageFactsError, PageFrameError, SavedError, bringClip, cancelPreviews, clipFiles, fitTaken, saveClip, saveGroup, captionRoutes, closePageFrames, nestedFilmSrc,
+  CoverFilmError, ExportError, FILM_PAGE, beginTemplateFilm, clearMainCover, FILM_PAGES, PageFactsError, PageFrameError, SavedError, bringClip, cancelPreviews, clipFiles, fitTaken, saveClip, saveGroup, captionRoutes, closePageFrames, nestedFilmSrc,
   compoundSound, createExports, currentRender, draftApps, exportCapabilities, exportedVideos, filmFirstFrame, filmPoster, filmShareable, filmStageOf, mixLoudness, mixedWaveform, pageClipLook, pageFacts,
-  pageFrame, prepareFilmPlayback, projectSizes, putRender, renderClash, renderLength, sameAsListed, sharedFilmOf, startFilmEdit, startFilmShare, captionTrackRoutes, clearPreviews, coverFolder, coverFrame, coverLook, coverLooks, coverPeek, coverPicture,
-  discardCover, healCover, drawCover, drawCovers, ensurePreviews, knownLate, listCovers, mainCover, mainCoverPicture, madeCoverPictures, makeCover, pausePreviews, restoreCover,
+  pageFrame, probe, projectSizes, putRender, renderClash, renderLength, sameAsListed, sharedFilmOf, startFilmEdit, startFilmShare, captionTrackRoutes, clearPreviews, coverFolder, coverFrame, coverLook, coverLooks, coverPeek, coverPicture,
+  discardCover, healCover, drawCover, drawCovers, ensurePreviews, knownLate, listCovers, mainCover, mainCoverPicture, madeCoverPictures, makeCover, pausePreviews, previewProgress, restoreCover,
   retryPreviews, setMainCover, sharpenCovers, transitionPageRoutes, warmCovers, warmFilmPoster, writeSubtitleStyle,
 } from './lib/film-server.mjs';
 import {
   COVER_FRAME_W, CoverError, HttpError, exportsRoot, forgetProject, keepAside, listProjects, openProject, projectById, readCover, reveal, servable, setCover, trashFile,
 } from 'openfilm/plugin-server';
+import { cutoutRequest, stopTracking } from './server/cutout.mjs';
 import { recentExports, rememberExport } from './server/export-history.mjs';
+import { reviewPreview } from './server/review-preview.mjs';
 import { noteExported } from './server/exported.mjs';
 import { exportVolumeSpace } from './server/export-volume.mjs';
+import { folderMoved as personEditsMoved, forgetWithin as forgetPersonEdits } from './server/person-edits.mjs';
 import { readMarkers, writeMarkers } from './markers.mjs';
+import { copyTimeline } from './server/timeline-copy.mjs';
 import { TIMELINES, TimelineError, createTimeline, deleteTimeline, listTimelines, makeMainTimeline, orderTimelines, renameTimeline, timelineEntries, timelineOuter } from './server/timelines.mjs';
 import { designedCoverFrame, retryFilmFrames } from './server/pageframes.mjs';
-import { checkFilm, remixCheckState } from './server/remix-check.mjs';
+import { randomUUID } from 'node:crypto';
+import { checkFilm, remixCheckState, repairFilmSource } from './server/remix-check.mjs';
 
+export { prepareRemix } from './server/remix-project.mjs';
+export { verifyRemix } from './server/remix-check.mjs';
 export { history } from './history.mjs';
 export { watch } from './watch.mjs';
 
@@ -109,13 +117,19 @@ export async function played(root) {
 /**
  * A project made new (plugin-hooks.mjs `created`): it starts in the subtitle look this person used last (the page
  * remembers it), written before its first version, so the project, its exports and Studio agree. An opened project
- * keeps its own, or the default (#286).
- * @param {string} root @param {{ subtitleStyle?: unknown }} asked
+ * keeps its own, or the default (#286). One begun from a template of the library (`begun`) starts with its film made of
+ * it, the person's pictures in its places (template-film.mjs), and answers what an agent is told of it (`made`).
+ * @param {string} root @param {{ subtitleStyle?: unknown, begun?: import('./server/template-film.mjs').Begun }} asked
  */
 export async function created(root, asked) {
+  /* a project renamed or deleted since may have had this folder: its edits by hand are not this one's */
+  forgetPersonEdits(root);
   if (asked?.subtitleStyle && typeof asked.subtitleStyle === 'object') {
     await writeSubtitleStyle(root, asked.subtitleStyle).catch(() => { /* the film still opens, in the default look */ });
   }
+  if (!Array.isArray(asked?.begun?.clips)) return undefined;
+  const made = await beginTemplateFilm(root, asked.begun, { facts: (path) => probe(root, path) });
+  return made ? { made } : undefined;
 }
 
 /**
@@ -130,17 +144,8 @@ export const needs = (root, path) => clipFiles(root, { src: path });
 /** Saved taken into a film: the @keyframes it plays get names free there (plugin-hooks.mjs `taken`). */
 export const taken = fitTaken;
 
-/**
- * How a thing of the library taken into the project is used in the film (plugin-hooks.mjs `using`, `openfilm media get
- * <verb> --take`): the clip to write in film.html, a sound on a sound track (`music`: a bed under a voice), anything else
- * on a track above what it goes over.
- * @param {string} _root @param {{ path: string } | { clip: Record<string, unknown> & { src: string } }} taken @param {{ music?: boolean }} o
- * @returns {string[]}
- */
-export function using(_root, taken, { music = false } = {}) {
-  if ('path' in taken) return [`In film.html, on a sound track: ${clipTag(/** @type {any} */ ({ src: taken.path }))}${music ? '   (a bed under a voice: volume="0.3")' : ''}`];
-  return ['In film.html, on a track above what it goes over:', `  ${clipTag(/** @type {any} */ (taken.clip))}`];
-}
+/** How a thing of the library taken into the project is used in the film (plugin-hooks.mjs `using`). */
+export { using } from './server/using.mjs';
 
 /** What the person did to the film by hand since an agent last wrote, told to that agent at its next message (person-edits.mjs). */
 export const notes = { for: noteFor, said: noteSaid };
@@ -192,13 +197,14 @@ export async function poster(root, folder, width) {
  * (`probe`) and its frames (`poster`, drawn clear; `frame`, on black, a page clip's with the person's changes in it,
  * `clip` its id), drawn as an export draws them; a film in the film's sound (a compound clip's, a timeline's) as one
  * wave (`wave`). Null: Studio's own.
+ * A page's frame asked `clear` is drawn on nothing (WebP), to lie over another (Screening's strip), else on black.
  * @param {string} root
  * `look`: a clip's changes to draw a page with, when it is no clip of the film (a saved clip's picture).
- * @param {{ what: string | null, path: string, folder: string, folderOf: (root: string) => string, params: URLSearchParams,
+ * @param {{ what: string | null, signal?: AbortSignal, path: string, folder: string, folderOf: (root: string) => string, params: URLSearchParams,
  *   look?: { overrides: unknown[] | null, size: { w: number, h: number } | null } }} ask
  * @returns {Promise<{ json: unknown } | { picture: Buffer, changing: boolean } | null>}
  */
-export async function derive(root, { what, path: at, folder, folderOf, params, look: given }) {
+export async function derive(root, { what, signal, path: at, folder, folderOf, params, look: given }) {
   if (what === 'probe' && isPage(at)) return { json: await pageFacts(root, folder, at).catch(factsRefused) };
   if (what === 'wave' && nestedFilmSrc(at)) {
     const outerRoot = compoundOuter(root);
@@ -221,11 +227,12 @@ export async function derive(root, { what, path: at, folder, folderOf, params, l
     /* a frame of a page with no size of its own laid out as the preview and the export lay it: over the film's whole
        stage. Opened 1920 × 1080, a 4:3 film's pages were drawn into a wider picture, the page at its left and black
        beside it, and the cover's strip, cropping each to 4:3, was dark between its pictures (River, 2026-12-09: "预览的
-       时间条怎么好多黑的啊"). A 1920 × 1080 stage is what it was opened at already: its frames are drawn as before */
-    const stage = what === 'frame' && !look?.size ? await filmStageOf(root) : null;
+       时间条怎么好多黑的啊"). Its poster too: in the media pane it had an empty strip at its right (River, 2026-12-27). A
+       1920 × 1080 stage is what it was opened at already: its pictures are drawn as before */
+    const stage = (what === 'frame' || at !== FILM_PAGE) && !look?.size ? await filmStageOf(root) : null;
     const size = look?.size ?? (stage && !(stage.w === 1920 && stage.h === 1080) ? stage : null);
     const picture = await pageFrame(root, folder, at, what === 'poster' ? -1 : Number(params.get('ms')), what === 'poster' ? 480 : Number(params.get('w')),
-      /** @type {object[] | null} */ (look?.overrides ?? null), size, what === 'poster').catch(drawRefused);
+      /** @type {object[] | null} */ (look?.overrides ?? null), size, what === 'poster' || params.get('clear') === '1', params.get('kept') === '1', at === FILM_PAGE ? signal : undefined).catch(drawRefused);
     return { picture, changing: true };
   }
   return null;
@@ -250,8 +257,13 @@ export function busy(id) {
   return running ? { error: id == null ? 'an export is running' : 'An export is queued or running', code: id == null ? 'exporting' : 'export-running' } : null;
 }
 
-/** A project renamed (plugin-hooks.mjs `moved`): its exports' pages are told in its new folder. @param {string} id @param {string} path */
-export function moved(id, path) {
+/**
+ * A project renamed (plugin-hooks.mjs `moved`): its exports' pages are told in its new folder, and what is remembered of
+ * the person's edits goes with it.
+ * @param {string} id @param {string} path @param {string} [from] where it was (none: it is inside one told before)
+ */
+export function moved(id, path, from) {
+  if (from) personEditsMoved(from, path);
   if (exportRoots.has(id)) exportRoots.set(id, path);
 }
 
@@ -294,6 +306,7 @@ export const pages = FILM_PAGES;
 
 /** Studio stops: a running export stops (its half-made files go first), and the preview's renders and the pages drawn for frames. */
 export async function close() {
+  stopTracking();
   const exporting = exportQueue?.stopAll();
   for (const project of await listProjects().catch(() => [])) cancelPreviews(project.path);
   await closePageFrames();
@@ -302,19 +315,39 @@ export async function close() {
 }
 
 /**
+ * A text write of a film.html refused before it lands (plugin-hooks.mjs validateTextFile, page-text.mjs): film.html files
+ * (the project's and each timeline's) must be UTF-8 and parse as a film; anything else is refused with line numbers.
+ * @param {unknown} rel @param {unknown} text @param {{ bytewise?: boolean }} [how]
+ */
+export function validateTextFile(rel, text, { bytewise = false } = {}) {
+  if (typeof rel !== 'string' || typeof text !== 'string') return null;
+  const parts = posix.normalize(rel.replaceAll('\\', '/')).split('/');
+  if (parts[parts.length - 1]?.toLowerCase() !== FILM_FILE || parts.includes('.openfilm')) return null;
+  try {
+    if (bytewise) return { status: 415, message: `${rel} is not in UTF-8: save it as UTF-8 first` };
+    if (text.includes('\u0000')) return { status: 422, message: `${rel} has NUL bytes (often UTF-16 written as UTF-8)` };
+    if (!text.trim()) return { status: 422, message: `${rel} is empty` };
+    const { doc, problems } = readFilmFile(text);
+    return doc ? null : { status: 422, message: problems.slice(0, 5).join('\n') || `${rel} cannot be read` };
+  } catch (e) {
+    return { status: 422, message: `${rel} cannot be read: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+/**
  * What a project's page is given of its film as it opens (plugin-hooks.mjs `opened`): the film as it reads now, the
- * person's edits kept over an agent's write (film.mjs settleProjectFilm: text, rev, value, doc, problems); `filmMissing`
- * when film.html is not there (read as an empty film, see watch.mjs `film-missing`); `outer`, the project a compound
- * clip's or a cover's film is part of, which its editor goes back to. A film with clips gets its poster drawn ahead, so
- * its card in the projects list has a picture before the list first shows it.
+ * person's edits kept over an agent's write (film.mjs settleProjectFilm: text, rev, value, doc, problems); `lastGood` when
+ * it cannot be read (`{ rev, savedAt }` of the last version that did, or null); `filmMissing` when film.html is not there;
+ * `outer`, the project a compound clip's or a cover's film is part of, which its editor goes back to.
  * @param {string} root @param {{ folder: string }} context
  */
 export async function opened(root, { folder }) {
   const film = await settleProjectFilm(root);
-  if (film.doc?.tracks.some((t) => t.clips.length)) warmFilmPoster(root, folder);
+  const tracks = film.doc?.tracks;
+  if (tracks?.some(t => t.clips.length) && !tracks.some(t => t.clips.some(c => kindOf(c) === 'video'))) warmFilmPoster(root, folder);
   const outer = await outerOf(root);
   const missing = !statSync(join(root, FILM_FILE), { throwIfNoEntry: false })?.isFile();
-  return { ...film, ...(missing ? { filmMissing: true } : {}), ...(outer ? { outer } : {}) };
+  return { ...film, ...(!film.doc ? { lastGood: await lastGoodInfo(root) } : {}), ...(missing ? { filmMissing: true } : {}), ...(outer ? { outer } : {}) };
 }
 
 /** The project a compound clip's or a cover's film (its folder `path`) is part of, the one right around it; null for one that is none's. @param {string} path */
@@ -515,6 +548,11 @@ export default (studio) => {
       const project = await studio.project(params.project);
       const view = url.searchParams.get('view');
       if (view === 'queue') return { exports: exports.list(project.id) };
+      /* those of the project's other timelines, each kept under the id it is opened as (this launch's) */
+      if (view === 'timelines') {
+        const all = await timelinesOf(timelineOuter(project.path), { nests: false });
+        return { exports: all.filter((t) => t.id !== project.id).flatMap((t) => exports.list(t.id)) };
+      }
       if (view === 'history') {
         const live = exports.list(project.id);
         const current = new Set(live.map((job) => job.id));
@@ -569,6 +607,11 @@ export default (studio) => {
       }
       return queuing;
     },
+    'POST /projects/:project/exports/:id/seeking': async ({ params }) => {
+      const project = await studio.project(params.project);
+      exports.seeking(project.id, params.id);
+      return {};
+    },
     'DELETE /projects/:project/exports/:id': async ({ params }) => {
       const project = await studio.project(params.project);
       if (exports.list(project.id).some((j) => j.id === params.id)) exports.cancel(params.id);
@@ -609,6 +652,13 @@ export default (studio) => {
       }
       return { project: null };
     },
+    /* Only a verified local export or a submission that kept the listed video. */
+    'GET /community/preview': async ({ url }) => {
+      const source = await reviewPreview(url.searchParams.get('film') ?? '', url.searchParams.get('submission') ?? '', projectById);
+      if (!source || source === 'listed') return { source };
+      const folder = await studio.folderOf(await studio.project(source.project));
+      return { source: `${folder}${encodeURIComponent(source.name)}?of-original=1&v=${source.sha256}` };
+    },
     /* a film the Community lists changed in its words alone, with no project (community-film.mjs startFilmEdit): its
        files, render and playback stay as listed, its poster too unless a new one is sent → { job }, followed as any share */
     'POST /community/edit': async ({ req }) => startFilmEdit(await studio.readJson(req)),
@@ -627,8 +677,13 @@ export default (studio) => {
       const folder = studio.folderOf(await studio.project(params.project));
       /* a check kept from before answers at once: said now, not on the next read */
       await Promise.race([checkFilm(project.path, folder).catch(() => {}), new Promise((done) => setTimeout(done, 400))]);
-      const shareable = await filmShareable(project.path, project.duration, remixCheckState(project.path));
+      const shareable = await filmShareable(project.path, project.duration, remixCheckState(project.path), true);
       return { ...shareable, title: project.name, exported: await exportedVideos(project.path, exports.list(project.id)) };
+    },
+    'POST /projects/:project/community/repair': async ({ req, params }) => {
+      const project = await studio.project(params.project);
+      const { from, to } = /** @type {{ from?: unknown, to?: unknown }} */ (await studio.readJson(req));
+      return repairFilmSource(project.path, from, to);
     },
     /* the film's render made for the Community (Publish's Content step): a video export into the project's own folder
        under its folder's name, as `openfilm film render` writes it, which its page there plays; the render it had goes to
@@ -649,12 +704,6 @@ export default (studio) => {
       if (!job?.outputs[0]) throw new studio.HttpError(404, 'That export is not there any more.', { code: 'gone' });
       return { render: await putRender(project.path, { file: job.outputs[0], madeAt: job.startedAt ?? job.at }, trashFile) };
     },
-    /* its playback for the Community begun as Publish opens on a made render (community-film.mjs prepareFilmPlayback):
-       sharing it then has nothing to cut */
-    'POST /projects/:project/community/playback': async ({ params }) => {
-      const project = await studio.project(params.project);
-      return await prepareFilmPlayback(project.path);
-    },
     /* `makeRender: true`: its render made first, within the share, when it has none that is current (Publish pressed
        before one was made: the person goes on with other things meanwhile) */
     'POST /projects/:project/community/share': async ({ req, params }) => {
@@ -664,13 +713,14 @@ export default (studio) => {
       /* a picture the person put in its place as the film was edited (a JPEG, base64): its poster, the project's cover as it is */
       const posterBytes = typeof poster === 'string' && poster ? Buffer.from(poster, 'base64') : null;
       /** @param {(share: number) => void} progress @param {AbortSignal} signal */
-      const render = async (progress, signal) => {
-        const job = await communityRender(project);
+      const render = async (progress, signal, path = project.path) => {
+        const target = path === project.path ? project : { ...project, path, id: 'publish-' + randomUUID() };
+        const job = await communityRender(target);
         const stop = () => exports.cancel(job.id);
         signal.addEventListener('abort', stop, { once: true });
         try {
           for (;;) {
-            const now = exports.list(project.id).find((j) => j.id === job.id);
+            const now = exports.list(target.id).find((j) => j.id === job.id);
             if (!now || now.status === 'cancelled') throw new studio.HttpError(409, 'The film\'s render was stopped.', { code: signal.aborted ? 'cancelled' : 'render' });
             /* short memory, graphics that stopped answering and a full disk are the person's to mend, said in their
                language (FILM_PROBLEM's render-memory and render-graphics, any share's disk-full) and not as an export
@@ -684,7 +734,10 @@ export default (studio) => {
             progress(Math.max(0, Math.min(1, now.progress ?? 0)));
             await new Promise((r) => setTimeout(r, 500));
           }
-        } finally { signal.removeEventListener('abort', stop); }
+        } finally {
+          signal.removeEventListener('abort', stop);
+          if (target !== project) exportRoots.delete(target.id);
+        }
       };
       /* its cover as its card and the publish page show it (GET /projects/:project/poster), as the person gave it: the
          one chosen of those designed in the editor, drawn as designed at its own size (covers.mjs mainCoverPicture);
@@ -693,7 +746,7 @@ export default (studio) => {
          design's moment drawn again from it came with its subtitles, and the frame sent with no cover was another
          than the one the publish page showed (River, 2026-12-11: "publishing is about the video; the cover is the
          person's to give") */
-      const picture = async () => {
+      const picture = async (path = project.path) => {
         if (posterBytes?.length) return { bytes: posterBytes };
         /* a design chosen that cannot be drawn stops the share: no other picture goes in its place */
         const designed = await mainCoverPicture(project.path).catch((e) => {
@@ -702,7 +755,13 @@ export default (studio) => {
         if (designed) return { file: designed };
         const cover = await readCover(project.path);
         if (cover) return { file: cover.path };
-        const width = (await filmStageOf(project.path))?.w;
+        const width = (await filmStageOf(path))?.w;
+        if (studio.preview && path !== project.path) {
+          /** @type {Uint8Array | null | undefined} */
+          let bytes;
+          await studio.preview(path, async (url) => { bytes = await filmFirstFrame(path, url, width).catch(() => undefined); });
+          if (bytes) return { bytes };
+        }
         for (let tries = 0; tries < 20; tries += 1) {
           const jpeg = await filmFirstFrame(project.path, folder, width).catch(() => undefined);
           if (jpeg === undefined) return null;
@@ -723,7 +782,7 @@ export default (studio) => {
         const drawn = (await projectById(project.id)).duration;
         return drawn != null ? drawn * 1000 : null;
       };
-      return await startFilmShare(project.path, asked, { poster: picture, duration, check: () => checkFilm(project.path, folder), ...(makeRender === true ? { render } : {}) });
+      return await startFilmShare(project.path, asked, { poster: picture, duration, preview: studio.preview, check: () => checkFilm(project.path, folder), ...(makeRender === true || (studio.preview && asked.videoOnly !== true) ? { render } : {}) });
     },
     /* the project's own cover made of the film at a moment (`ms`) */
     'POST /projects/:project/cover/frame': async ({ req, params }) => {
@@ -739,6 +798,12 @@ export default (studio) => {
         if (e instanceof CoverError) throw new studio.HttpError(e.status, e.message);
         throw e;
       }
+    },
+    'POST /projects/:project/cutout': async ({ req, params }) => {
+      const project = await studio.project(params.project);
+      const request = await studio.readJson(req);
+      try { return await cutoutRequest(project.path, request); }
+      catch (error) { throw new studio.HttpError(422, /** @type {Error} */ (error).message); }
     },
     /* how loud the film's sound is as mixed (derived.mjs mixLoudness): the sounds the preview plays, and how long the
        film is; what the preview turns its sound by to be heard at the loudness it is delivered at */
@@ -789,7 +854,7 @@ export default (studio) => {
       /** @type {import('openfilm/plugin-server').PluginHandler} */ (async ({ req, params, url }) => {
         const at = await root(params.project);
         const body = req.method === 'GET' ? { ranges: knownLate(at), fps: url.searchParams.get('fps') } : await studio.readJson(req);
-        const { ranges, fps, action, playing: isPlaying } = /** @type {{ ranges?: unknown, fps?: unknown, action?: unknown, playing?: boolean }} */ (body);
+        const { ranges, fps, action, playing: isPlaying, pending } = /** @type {{ ranges?: unknown, fps?: unknown, action?: unknown, playing?: boolean, pending?: unknown }} */ (body);
         if (action === 'retry') { retryPreviews(at); return { retried: true }; }
         if (action === 'clear') { clearPreviews(at); return { late: [], ranges: [] }; }
         if (action === 'cancel') { cancelPreviews(at); return { late: [], ranges: [] }; }
@@ -797,6 +862,10 @@ export default (studio) => {
         const rate = Number(fps);
         const list = Array.isArray(ranges) ? ranges.filter((r) => Array.isArray(r) && r.length === 2 && r.every(Number.isFinite) && r[1] > r[0] && r[0] >= 0).slice(0, 1000) : [];
         if (!(rate > 0 && rate <= 240)) throw new studio.HttpError(400, 'fps: a frame rate');
+        if (req.method === 'POST' && !isPlaying && pending) {
+          const progress = previewProgress(at, pending);
+          if (progress) return { progress };
+        }
         const { proxies } = studio.prefs();
         if (req.method === 'POST' && isPlaying) pausePreviews(at, true);
         const result = list.length ? ensurePreviews(at, /** @type {[number, number][]} */ (list), rate, proxies.height, undefined, { schedule: req.method === 'POST' && !isPlaying }) : [];
@@ -809,6 +878,18 @@ export default (studio) => {
       const at = await root(params.project);
       const done = await changeProjectFilm(at, (value, current) => (current.text.trim() ? null : { value }));
       return { rev: done?.rev ?? (await readProjectFilm(at)).rev };
+    },
+    /* put back the last version of this film.html that read whole (film.mjs restoreLastGoodFilm), when the file broke */
+    'POST /projects/:project/film/restore-last-good': async ({ params }) => {
+      const at = await root(params.project);
+      try {
+        const done = await restoreLastGoodFilm(at);
+        if (!done) throw new HttpError(404, 'No earlier readable version of this film.html is saved yet.');
+        return { ...done, lastGood: await lastGoodInfo(at) };
+      } catch (e) {
+        if (!(e instanceof EditError)) throw e;
+        throw new HttpError(e.kind === 'conflict' ? 409 : 422, e.message);
+      }
     },
     'POST /projects/:project/edit': async ({ req, params }) => {
       const at = await root(params.project);
@@ -876,6 +957,18 @@ export default (studio) => {
       const folder = await timelineCall(() => createTimeline(at, { name: body.name, from: typeof body.from === 'string' ? body.from : null }));
       const timelines = await timelinesOf(at);
       return { timelines, made: timelines.find((t) => t.folder === folder) ?? null };
+    },
+    'POST /projects/:project/timelines/copy': async ({ req, params }) => {
+      const at = timelineOuter(await root(params.project));
+      const body = /** @type {{ sourceId?: unknown, folder?: unknown, name?: unknown }} */ (await studio.readJson(req) ?? {});
+      if (typeof body.sourceId !== 'string' || !body.sourceId || typeof body.folder !== 'string' || typeof body.name !== 'string')
+        throw new studio.HttpError(400, 'Choose a source project, timeline and name.');
+      const source = timelineOuter(await root(body.sourceId));
+      const { folder: from, name } = body;
+      const folder = await timelineCall(() => copyTimeline(at, source, from, name));
+      const timelines = await timelinesOf(at);
+      studio.emit(at, { type: 'files', paths: [`${folder}/${FILM_FILE}`] });
+      return { timelines, made: timelines.find(t => t.folder === folder) ?? null };
     },
     'PATCH /projects/:project/timelines': async ({ req, params }) => {
       const at = timelineOuter(await root(params.project));

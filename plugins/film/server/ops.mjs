@@ -4,7 +4,7 @@
  * (which shows the change at once, before the server has written it) apply, so the two never disagree. Pure: no file,
  * no clock, nothing but the film's value.
  */
-import { FILM_FILE, VOLUME_EASES, VOLUME_KEYS_MAX, clipFade, clipIdFor, clipKind, clipSpeed, clipVolumeKeys, kindOf, levelAt } from '../lib/film-doc.mjs';
+import { FILM_FILE, VOLUME_EASES, VOLUME_KEYS_MAX, audioRepairOf, checkAudio, clipFade, clipIdFor, clipKind, clipSpeed, clipVolumeKeys, dissolveClocks, isAudioRepair, kindOf, tidyAudio, volumeKeysWithin } from '../lib/film-doc.mjs';
 import { KEYED_PROPS, animationsOf, motionName, readMotion, shiftMotion, withAnimations, writeMotion } from '../lib/clip-motion.mjs';
 import { plainTrack } from './track-layout.mjs';
 
@@ -16,7 +16,7 @@ import { plainTrack } from './track-layout.mjs';
  * @typedef {(
  *   | { op: 'set', clip: string, field: string, value?: unknown }
  *   | { op: 'move', clip: string, at: number, track?: number, newTrack?: number, newTrackAttrs?: Track['attrs'] }
- *   | { op: 'insert', clip?: Partial<Clip> & { src: string }, from?: string, at?: number, after?: string, track?: number | { insert: number }, newTrack?: number, newTrackAttrs?: Track['attrs'], link?: string | null }
+ *   | { op: 'insert', clip?: Partial<Clip> & { src: string }, from?: string, at?: number, after?: string, track?: number | { insert: number, hidden?: boolean, muted?: boolean }, newTrack?: number, newTrackAttrs?: Track['attrs'], link?: string | null }
  *   | { op: 'remove', clip: string }
  *   | { op: 'split', clip: string, at: number, time: [number, number], restTime: [number, number], restId?: string }
  *   | { op: 'split', clip: string, left: Record<string, PropValue>, right: Record<string, PropValue>, rightId?: string, frameCut?: number }
@@ -36,7 +36,8 @@ import { plainTrack } from './track-layout.mjs';
  * One property of one clip, as the timeline, the inspector and the picture write it: a field of the clip (`at`,
  * `start` / `end` = its trim in source seconds, `volume`, `speed`, `box`, `overrides`, `link` = its `data-link`, `fade` = its
  * fades `[in, out]` in seconds, kept in its `overrides`, `volumeKeys` = its volume over its time, `[[second of its file,
- * level, curve to the next?], …]`, kept there too, `motion` = its keyframes by property (plugins/film/lib/clip-motion.mjs), …), a flag of
+ * level, curve to the next?], …]`, and `audio` = how its sound is changed (plugins/film/lib/clip-audio.mjs), kept there
+ * too, `motion` = its keyframes by property (plugins/film/lib/clip-motion.mjs), …), a flag of
  * its track (`locked` / `hidden` / `muted`), the track it goes to (`track`: an index, or `{ insert: index }` for a
  * new track there), or the order of the tracks (`trackOrder`: `{ from, to }`). `null` removes the field.
  * @typedef {{ clip: string, prop: string, value: PropValue }} PropEdit
@@ -57,6 +58,15 @@ function find(/** @type {FilmValue} */ value, /** @type {string} */ id) {
     if (c >= 0) return { t, c, clip: value.tracks[t].clips[c] };
   }
   throw new EditError(`clip "${id}" is not in ${FILM_FILE} any more`, 'conflict');
+}
+
+/** Within a batch that has not yet moved or removed any clips, look them up once, keeping find's first match. */
+function batchFind(/** @type {FilmValue} */ value, /** @type {number} */ count) {
+  const index = new Map();
+  if (count >= 8) value.tracks.forEach((track, t) => track.clips.forEach((clip, c) => {
+    if (!index.has(clip.id)) index.set(clip.id, { t, c, clip });
+  }));
+  return (/** @type {string} */ id) => index.get(id) ?? find(value, id);
 }
 
 const usedIds = (/** @type {FilmValue} */ value) => value.tracks.flatMap((track) => track.clips.map((clip) => clip.id));
@@ -99,14 +109,23 @@ function applyTrackLayout(value, { at, from, to }) {
 /** The colors a clip is labelled with on the timeline (`data-label`; src/lib/timeline-layout.ts CLIP_LABELS, #574). */
 const CLIP_LABELS = ['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink'];
 
-/** Fields a person sets from Studio, by kind of clip (the rest of a clip is the agent's to write). */
-const SETTABLE = new Set(['at', 'time', 'box', 'size', 'volume', 'speed', 'reverse', 'overrides', 'src']);
+/** A stage's largest side and most pixels (the editor's lib/canvas-fit.ts CANVAS_SIDE and CANVAS_AREA_MAX). */
+const STAGE_SIDE_MAX = 16384;
+const STAGE_AREA_MAX = 8192 * 8192;
 
-/** @param {FilmValue} value @param {Op[]} ops */
-export function applyOps(value, ops) {
+/** Fields a person sets from Studio, by kind of clip (the rest of a clip is the agent's to write). */
+const SETTABLE = new Set(['at', 'time', 'box', 'size', 'volume', 'speed', 'speedCurve', 'reverse', 'overrides', 'src']);
+
+/**
+ * `keepEmpty`: tracks the edit leaves empty stay, so more operations planned on what comes out name the tracks this
+ * same edit has (an edit planned in steps: src/lib/film-now.ts).
+ * @param {FilmValue} value @param {Op[]} ops @param {{ keepEmpty?: boolean }} [options]
+ */
+export function applyOps(value, ops, { keepEmpty = false } = {}) {
   if (!Array.isArray(ops) || !ops.length) throw new EditError('an edit needs at least one operation', 'invalid');
   /* a film that had no keyframes keeps none said when the edit leaves it none (an empty set says: take them away) */
   const hadKeyframes = value.keyframes !== undefined;
+  const restored = ops.length >= 8 && ops.every((op) => op.op === 'fields') ? batchFind(value, ops.length) : null;
   for (const op of ops) {
     switch (op.op) {
       case 'set': {
@@ -158,7 +177,7 @@ export function applyOps(value, ops) {
           value.tracks[where.t].clips.splice(where.c + 1, 0, clip);
         } else if (op.track != null && typeof op.track === 'object') {
           const at = Math.max(0, Math.min(value.tracks.length, Math.trunc(op.track.insert)));
-          value.tracks.splice(at, 0, { clips: [clip] });
+          value.tracks.splice(at, 0, { clips: [clip], ...(op.track.hidden ? { hidden: true } : {}), ...(op.track.muted ? { muted: true } : {}) });
         } else if (op.track == null && op.newTrack == null) {
           /* no track named: the last track showing the same kind of clip, else a new one at the end */
           const kind = studioKind(clip);
@@ -259,7 +278,7 @@ export function applyOps(value, ops) {
         break;
       case 'fields': {
         /* a clip's fields exactly as given (null removes one): what undo writes back, unrounded and unnormalised */
-        const { clip } = find(value, op.clip);
+        const { clip } = restored ? restored(op.clip) : find(value, op.clip);
         for (const [key, v] of Object.entries(op.fields ?? {})) {
           if (key === 'id') continue;
           if (v === null || v === undefined) delete (/** @type {Record<string, unknown>} */ (clip))[key];
@@ -277,8 +296,11 @@ export function applyOps(value, ops) {
         break;
       }
       case 'stage': {
-        /* the canvas's size (a new film's shape, picked before anything is placed on it) */
-        if (!(Number.isInteger(op.w) && Number.isInteger(op.h) && op.w > 0 && op.h > 0 && op.w <= 8192 && op.h <= 8192)) throw new EditError('a stage is whole pixels, up to 8192', 'invalid');
+        /* the canvas's size (a new film's shape, picked before anything is placed on it): a side up to 16384, for a wall
+           of screens (10800 × 1080), and no more pixels than an 8192 square's (the editor's lib/canvas-fit.ts) */
+        if (!(Number.isInteger(op.w) && Number.isInteger(op.h) && op.w > 0 && op.h > 0 && op.w <= STAGE_SIDE_MAX && op.h <= STAGE_SIDE_MAX && op.w * op.h <= STAGE_AREA_MAX)) {
+          throw new EditError(`a stage is whole pixels, a side up to ${STAGE_SIDE_MAX} and no more than ${STAGE_AREA_MAX} in all (8192 × 8192)`, 'invalid');
+        }
         value.stage = { ...value.stage, w: op.w, h: op.h };
         break;
       }
@@ -289,7 +311,13 @@ export function applyOps(value, ops) {
   /* Organizing tracks keeps every clip's fields and any tracks outside the rearranged runs. */
   if (ops.every((op) => op.op === 'track-layout')) return value;
   /* After the whole edit, so every operation in it names tracks as the ones before it left them. */
-  dropEmptyTracks(value);
+  if (!keepEmpty) dropEmptyTracks(value);
+  /* A repair belongs to just one recording and stream. Replacing either drops the old binding. */
+  for (const track of value.tracks) for (const clip of track.clips) {
+    if (Array.isArray(clip.overrides) && clip.overrides.some(o => o?.audioRepair) && !audioRepairOf(clip)) {
+      setField(clip, 'audioRepair', null);
+    }
+  }
   fitFades(value);
   fitClipLengths(value);
   ownMotion(value);
@@ -318,37 +346,18 @@ function splitVolumeKeys(/** @type {Clip} */ left, /** @type {Clip} */ right) {
 }
 
 /**
- * Points of a volume over time within a part of the file, `time` a clip's `[start, end]` (`[start]` or none: to its
- * end), with a point at each edge the line goes on past: on the line there where it is straight, the point beyond the
- * edge where it curves (its curve is the stretch's whole, so the half hears what it heard).
- * @param {[number, number, string?][]} keys @param {unknown} time @returns {[number, number, string?][]}
- */
-export function volumeKeysWithin(keys, time) {
-  const part = Array.isArray(time) ? /** @type {number[]} */ (time) : [];
-  const lo = Number(part[0] ?? 0), hi = part.length === 2 ? Number(part[1]) : Infinity;
-  const eps = 1e-6;
-  const out = keys.filter(([s]) => s >= lo - eps && s <= hi + eps);
-  /* the last point before the part, and the first after it; the stretch going on past the end starts at the last
-     point up to the end */
-  const before = keys.filter(([s]) => s < lo - eps).at(-1);
-  const after = Number.isFinite(hi) ? keys.find(([s]) => s > hi + eps) : undefined;
-  const into = keys.filter(([s]) => s <= hi + eps).at(-1);
-  if (before && !(out.length && Math.abs(out[0][0] - lo) <= eps)) out.unshift(before[2] ? before : [lo, levelAt(keys, lo)]);
-  if (after && !(out.length && Math.abs(/** @type {[number, number]} */ (out.at(-1))[0] - hi) <= eps)) out.push(into?.[2] ? after : [hi, levelAt(keys, hi)]);
-  return out;
-}
-
-/**
  * Fades longer together than their clip (it was trimmed shorter) shortened alike to fit, so the film stays one the
- * format reads (in + out within the clip's length). Only a length the file says can be checked: `#t=start,end`.
+ * format reads (in + out within the clip's length). Only a length the file says can be checked: `#t=start,end`, each
+ * read as written or to the millisecond (film-doc readClip): the shorter of the two.
  */
-function fitFades(/** @type {FilmValue} */ value) {
+export function fitFades(/** @type {FilmValue} */ value) {
   for (const track of value.tracks) {
     for (const clip of track.clips) {
       const fade = clipFade(/** @type {{ overrides?: unknown[] }} */ (clip));
       const time = /** @type {unknown} */ (clip.time);
       if (!fade || !Array.isArray(time) || time.length !== 2) continue;
-      const length = (Number(time[1]) - Number(time[0])) / clipSpeed(/** @type {{ src: string }} */ (clip));
+      const [from, to] = [Number(time[0]), Number(time[1])];
+      const length = (Math.min(to, round(to)) - Math.max(from, round(from))) / clipSpeed(/** @type {{ src: string }} */ (clip));
       if (!(fade[0] + fade[1] > length + 1e-9)) continue;
       const k = Math.max(0, length) / (fade[0] + fade[1]);
       const down = (/** @type {number} */ v) => Math.floor(v * k * 1000) / 1000;
@@ -435,6 +444,7 @@ function ownMotion(/** @type {FilmValue} */ value) {
 }
 
 function fitClipLengths(/** @type {FilmValue} */ value) {
+  let clocks;
   for (const track of value.tracks) {
     for (const clip of track.clips) {
       const raw = /** @type {{ attrs?: Record<string, string>, overrides?: Record<string, unknown>[], time?: unknown }} */ (clip);
@@ -445,7 +455,8 @@ function fitClipLengths(/** @type {FilmValue} */ value) {
       if (!Array.isArray(props) || !props.some((p) => p?.type === 'var' && p.var === CLIP_LENGTH)) continue;
       /* when its clip ends in the page's own time (its #t= end): the page counts from its own 0, so a clip split or
          trimmed at its head still goes out at its end */
-      const length = `${round(Number(time[1]))}s`;
+      clocks ??= dissolveClocks(value.tracks);
+      const length = `${round(clocks.get(clip.id)?.pageEnd ?? Number(time[1]))}s`;
       const list = Array.isArray(raw.overrides) ? raw.overrides.map((o) => ({ ...o })) : [];
       const root = list.find((o) => o?.at === ':root' && o.n === undefined);
       const style = /** @type {Record<string, string>} */ ({ ...(/** @type {{ style?: Record<string, string> }} */ (root ?? {}).style ?? {}) });
@@ -498,6 +509,15 @@ function volumeKeysValue(v) {
   return keys.length ? keys : undefined;
 }
 
+/** How a clip's sound is changed as film.html keeps it (clip-audio.mjs), what changes nothing left out; undefined for none. @param {PropValue} v */
+function audioValue(v) {
+  if (v === null || (typeof v === 'object' && !Object.keys(v).length)) return undefined;
+  const problems = /** @type {string[]} */ ([]);
+  checkAudio(v, '', problems);
+  if (problems.length) throw new EditError(problems.join(' '), 'invalid');
+  return tidyAudio(/** @type {import('../lib/clip-audio.mjs').ClipAudio} */ (v)) ?? undefined;
+}
+
 /** One field of a clip, as film.html writes it (defaults are not written). */
 function setField(/** @type {Clip} */ clip, /** @type {string} */ prop, /** @type {PropValue} */ v) {
   const raw = /** @type {Record<string, unknown>} */ (clip);
@@ -537,22 +557,37 @@ function setField(/** @type {Clip} */ clip, /** @type {string} */ prop, /** @typ
     else raw.at = v;
     return;
   }
-  if (prop === 'fade' || prop === 'volumeKeys') {
+  if (prop === 'fade' || prop === 'volumeKeys' || prop === 'audio' || prop === 'voiceClean' || prop === 'audioRepair') {
     /* the clip's own entry of its overrides (the one without `at`): first, and gone when it holds nothing. It keeps
-       the clip's fades and its volume over its time, each written apart */
+       the clip's fades, its volume over its time and how its sound is changed, each written apart */
     const all = Array.isArray(raw.overrides) ? /** @type {Record<string, unknown>[]} */ (raw.overrides) : [];
     const was = all.find((o) => o && typeof o === 'object' && o.at === undefined);
     const list = all.filter((o) => o?.at !== undefined);
     let fade = /** @type {unknown} */ (was?.fade);
     let volume = /** @type {unknown} */ (was?.volume);
-    if (prop === 'fade') {
+    let voiceClean = was?.voiceClean;
+    let audioRepair = was?.audioRepair;
+    let audio = /** @type {unknown} */ (was?.audio);
+    if (prop === 'audio') audio = audioValue(v);
+    else if (prop === 'fade') {
       if (v !== null && !(Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'number' && Number.isFinite(x) && x >= 0))) {
         throw new EditError('fade has to be [in, out]: seconds, 0 or more', 'invalid');
       }
       const next = v === null ? null : [round(/** @type {number[]} */ (v)[0]), round(/** @type {number[]} */ (v)[1])];
       fade = next && (next[0] > 0 || next[1] > 0) ? next : undefined;
+    } else if (prop === 'voiceClean') {
+      if (v !== null && !(typeof v === 'number' && v >= 0 && v <= 1)) throw new EditError('voiceClean must be between 0 and 1', 'invalid');
+      voiceClean = v || undefined;
+    } else if (prop === 'audioRepair') {
+      if (v !== null && (!isAudioRepair(v) || !['sound', 'video'].includes(kindOf(clip) ?? ''))) {
+        throw new EditError('audioRepair needs a project WAV tied to a sound or video clip', 'invalid');
+      }
+      if (v && (v.source !== clip.src || v.stream !== (clip.stream ?? 1))) {
+        throw new EditError('The audio source changed before the repair finished.', 'conflict');
+      }
+      audioRepair = v ?? undefined;
     } else volume = volumeKeysValue(v);
-    const own = { ...(fade !== undefined ? { fade } : {}), ...(volume !== undefined ? { volume } : {}) };
+    const own = { ...(fade !== undefined ? { fade } : {}), ...(volume !== undefined ? { volume } : {}), ...(audio !== undefined ? { audio } : {}), ...(voiceClean ? { voiceClean } : {}), ...(audioRepair ? { audioRepair } : {}) };
     if (Object.keys(own).length) list.unshift(own);
     if (list.length) raw.overrides = list;
     else delete raw.overrides;
@@ -584,7 +619,7 @@ function setReverse(/** @type {Clip} */ clip, /** @type {unknown} */ value) {
     delete clip.reverse;
     return;
   }
-  if (value !== true || kindOf(/** @type {{src: string, sound?: true}} */ (clip)) !== 'video') {
+  if (value !== true || clipKind(clip.src) !== 'video') {
     throw new EditError('reverse is available on video clips', 'invalid');
   }
   clip.reverse = true;
@@ -597,11 +632,12 @@ function setReverse(/** @type {Clip} */ clip, /** @type {unknown} */ value) {
  */
 function applyProps(/** @type {FilmValue} */ value, /** @type {PropEdit[]} */ edits) {
   if (!Array.isArray(edits) || !edits.length) throw new EditError('props needs edits', 'invalid');
+  const locate = batchFind(value, edits.length);
   const fields = edits.filter((e) => e.prop !== 'track' && e.prop !== 'trackOrder' && !TRACK_FLAGS.has(e.prop));
   /** the tracks whose clips moved in time or took a clip: put back in the order they play */
   const resort = new Set(/** @type {Track[]} */ ([]));
   for (const e of fields) {
-    const at = find(value, e.clip);
+    const at = locate(e.clip);
     /* its keyframes (plugins/film/lib/clip-motion.mjs), each property's at seconds of the clip: written as its animations and the
        film's @keyframes of its name */
     if (e.prop === 'motion') {
@@ -616,14 +652,14 @@ function applyProps(/** @type {FilmValue} */ value, /** @type {PropEdit[]} */ ed
     if (e.prop === 'at') resort.add(value.tracks[at.t]);
   }
   for (const e of edits.filter((x) => TRACK_FLAGS.has(x.prop))) {
-    const track = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (value.tracks[find(value, e.clip).t]));
+    const track = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (value.tracks[locate(e.clip).t]));
     if (e.value === true) track[e.prop] = true;
     else delete track[e.prop];
   }
   /** @type {{ clip: Clip, from: Track, to?: Track, before?: Track, insert: boolean }[]} */
   const plan = [];
   for (const e of edits.filter((x) => x.prop === 'track')) {
-    const { t, clip } = find(value, e.clip);
+    const { t, clip } = locate(e.clip);
     const dest = e.value;
     const insertAt = dest && typeof dest === 'object' && !Array.isArray(dest) && typeof (/** @type {{ insert?: unknown }} */ (dest)).insert === 'number'
       ? /** @type {number} */ ((/** @type {{ insert: number }} */ (dest)).insert) : null;

@@ -19,7 +19,8 @@
  * (saturation against saturation) and an ASC_CDL `adjust-fade`. Whatever else those operations hold, written by an
  * agent or another program, is kept as it is: reading and writing back changes only what a slider says.
  *
- * And a color at a time (`hsl`, a GradingHueCurve): eight colors as the screen shows them, each its hue, saturation and
+ * And the saturation of the dark, the middle and the bright parts apart (`zone-saturation`, a GradingHueCurve: saturation
+ * against luma). And a color at a time (`hsl`, a GradingHueCurve): eight colors as the screen shows them, each its hue, saturation and
  * lightness. And the library's filters as files: a filter is a channel mix, a saturation and a tone curve per channel
  * on the picture as shown (a filter of the library's `grade`), so it is a color transform made for the screen
  * (`looks/filter-<name>-<strength>.ctf`) that goes after a clip's output, last (chain.mjs `after`). Its three
@@ -29,7 +30,7 @@
  * Pure: no files, no DOM; Studio's inspector and the color plugin's commands both use it.
  */
 import { parseCtf } from './ctf.mjs';
-import { cdlXml, elementsOf, hueCurveXml, newCtf, primaryXml, rgbCurveXml, setOp, toneXml } from './edit.mjs';
+import { cdlXml, elementsOf, hueCurveXml, liftGammaGainXml, newCtf, primaryXml, rgbCurveXml, setOp, toneXml } from './edit.mjs';
 import { HUE_CURVE_SPLINE, isIdentityCurve } from './bspline.mjs';
 
 /** `text` without the runs at its ends of the characters `edge` takes, one pass each way (an end-anchored regex such as `-+$` scans every run again: quadratic on a long one) */
@@ -63,19 +64,21 @@ export const ADJUST_RANGE = /** @type {Record<AdjustKey, { min: number, max: num
 });
 
 export const ADJUST_OP = 'adjust';
+export const PRIMARY_OP = 'primary-wheels';
 export const TONE_OP = 'adjust-tone';
 export const CURVES_OP = 'curves';
 export const HUE_OP = 'hue-curves';
 export const HSL_OP = 'hsl';
+export const ZONE_SATURATION_OP = 'zone-saturation';
 export const VIBRANCE_OP = 'adjust-vibrance';
 export const FADE_OP = 'adjust-fade';
 
 /**
- * The order a person's operations go in a layer, whichever was touched first: the primary, the tone, the curves, a
- * color at a time, then vibrance and the fade over it all. One added goes before those that come after it here;
+ * The order a person's operations go in a layer, whichever was touched first: the primary and its wheels, the tone, the
+ * curves, a color at a time, the saturation of each part, then vibrance and the fade over it all. One added goes before those that come after it here;
  * operations of other names (an agent's `balance`) stay where they are.
  */
-const ORDER = [ADJUST_OP, TONE_OP, CURVES_OP, HUE_OP, HSL_OP, VIBRANCE_OP, FADE_OP];
+const ORDER = [ADJUST_OP, PRIMARY_OP, TONE_OP, CURVES_OP, HUE_OP, HSL_OP, ZONE_SATURATION_OP, VIBRANCE_OP, FADE_OP];
 /** `text` with its operation `name` as `xml` (null: taken out), in its place. @param {string} text @param {string} name @param {string | null} xml */
 function put(text, name, xml) {
   if (!xml) return setOp(text, name, null);
@@ -263,6 +266,96 @@ export function withWheels(text, set, id = 'shot') {
   return put(out, TONE_OP, TONE_SAYS.test(written) ? written : null);
 }
 
+/**
+ * The primary wheels, a colorist's lift, gamma and gain: each a gain on red, green, blue and all three (1 as it is), as
+ * a log wheel is, and each on the whole picture: the dark most (lift, the white where it was), the bright most (gain,
+ * the black where it was), the middle most (gamma, both ends where they were). A GradingPrimary (video style) in
+ * ACEScct, between its black and where ordinary pictures have their white.
+ * @typedef {'lift' | 'gamma' | 'gain'} PrimaryZone
+ */
+export const PRIMARY_ZONES = /** @type {readonly PrimaryZone[]} */ (['lift', 'gamma', 'gain']);
+const PRIMARY_BLACK = 0.07290553, PRIMARY_WHITE = 0.65;
+/** What a wheel pushed by 1 is in its operation: [red, green and blue, all three]; gamma's are powers of two. */
+const PRIMARY_PUSH = /** @type {Record<PrimaryZone, readonly [number, number]>} */ ({ lift: [0.25, 0.2], gamma: [1.25, 0.86], gain: [0.3, 0.25] });
+const PRIMARY_LIMIT = /** @type {readonly [number, number]} */ ([0.01, 1.99]);
+
+/** A layer's primary wheels (each as it is when it has none). @param {string | null | undefined} text @returns {Record<PrimaryZone, Wheel>} */
+export function primaryWheelsOf(text) {
+  const o = text ? opNamed(text, PRIMARY_OP) : null;
+  const op = o?.type === 'gradingPrimary' && o.style === 'video' ? o : null;
+  return /** @type {Record<PrimaryZone, Wheel>} */ (Object.fromEntries(PRIMARY_ZONES.map((z) => {
+    if (!op) return [z, { ...PLAIN_WHEEL }];
+    const [each, all] = PRIMARY_PUSH[z];
+    const back = (/** @type {number} */ v, /** @type {number} */ k) => round(1 + (z === 'lift' ? v : z === 'gamma' ? Math.log2(v) : v - 1) / k, 1e4);
+    const w = op[z];
+    return [z, { r: back(w.r, each), g: back(w.g, each), b: back(w.b, each), m: back(w.m, all) }];
+  })));
+}
+
+/** A layer's text with primary wheels `set` (the others as they were); none pushed: the operation taken out. @param {string | null | undefined} text @param {Partial<Record<PrimaryZone, Wheel>>} set @param {string} [id] */
+export function withPrimaryWheels(text, set, id = 'shot') {
+  const now = { ...primaryWheelsOf(text), ...set };
+  const of = (/** @type {PrimaryZone} */ z) => {
+    const [each, all] = PRIMARY_PUSH[z];
+    const to = (/** @type {number} */ v, /** @type {number} */ k) => {
+      const d = (within(v, PRIMARY_LIMIT[0], PRIMARY_LIMIT[1]) - 1) * k;
+      return round(z === 'lift' ? d : z === 'gamma' ? 2 ** d : 1 + d, 1e6);
+    };
+    const w = now[z];
+    return { r: to(w.r, each), g: to(w.g, each), b: to(w.b, each), m: to(w.m, all) };
+  };
+  const plain = PRIMARY_ZONES.every((z) => ['r', 'g', 'b', 'm'].every((c) => Math.abs(now[z][/** @type {'r'} */ (c)] - 1) < 5e-5));
+  return put(text ?? newCtf(id), PRIMARY_OP, plain ? null : liftGammaGainXml(PRIMARY_OP, { lift: of('lift'), gamma: of('gamma'), gain: of('gain'), black: PRIMARY_BLACK, white: PRIMARY_WHITE }));
+}
+
+/* ───────────── what is worked out from the picture itself ───────────── */
+
+/**
+ * Two operations of a clip's own layer that are measured, not set by hand: `balance` (its light and color put right by
+ * themselves) and `match` (brought to another picture's), each an ASC CDL before everything a person sets. Worn at a
+ * strength: the file does what that strength does, and its description keeps the whole of it, to be turned up again,
+ * and the name of what it was matched to.
+ * @typedef {{ slope: number[], offset: number[], saturation: number }} Cdl
+ * @typedef {{ whole: Cdl, strength: number, like?: string }} Measured strength 0–100
+ */
+export const BALANCE_OP = 'balance';
+export const MATCH_OP = 'match';
+const MEASURED = [BALANCE_OP, MATCH_OP];
+const WHOLE = /(\d+(?:\.\d+)?) % of slope ([-\d.e ]+), offset ([-\d.e ]+), saturation ([-\d.e]+)(?:, like ([^<]*))?/;
+const ENTITIES = /** @type {Record<string, string>} */ ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" });
+
+/** The measured operation `name` of a layer (null: none). One written without its strength is worn whole. @param {string | null | undefined} text @param {string} name @returns {Measured | null} */
+export function measuredOf(text, name) {
+  if (!text) return null;
+  const el = elementsOf(text).find((e) => e.name === name);
+  const op = el ? opNamed(text, name) : null;
+  if (!el || op?.type !== 'cdl') return null;
+  const said = WHOLE.exec(text.slice(el.from, el.to));
+  const three = (/** @type {string} */ s) => s.trim().split(/\s+/).map(Number);
+  const like = said?.[5]?.replace(/&(amp|lt|gt|quot|apos);/g, (_, e) => ENTITIES[e]).trim();
+  if (said) return { whole: { slope: three(said[2]), offset: three(said[3]), saturation: Number(said[4]) }, strength: Number(said[1]), ...(like ? { like } : {}) };
+  return { whole: { slope: [...op.slope], offset: [...op.offset], saturation: op.saturation }, strength: 100 };
+}
+
+/** A layer's text with the measured operation `name` worn so (null: taken off), before all but another measured one. @param {string | null | undefined} text @param {string} name @param {Measured | null} worn @param {string} [id] */
+export function withMeasured(text, name, worn, id = 'shot') {
+  const base = text ?? newCtf(id);
+  if (!worn) return setOp(base, name, null);
+  const strength = Math.round(within(worn.strength, 0, 100)), k = strength / 100;
+  const n = (/** @type {number} */ v) => round(v, 1e6);
+  const whole = { slope: worn.whole.slope.map(n), offset: worn.whole.offset.map(n), saturation: n(worn.whole.saturation) };
+  const xml = cdlXml(name, {
+    slope: whole.slope.map((v) => n(1 + (v - 1) * k)), offset: whole.offset.map((v) => n(v * k)), saturation: n(1 + (whole.saturation - 1) * k),
+    description: `${strength} % of slope ${whole.slope.join(' ')}, offset ${whole.offset.join(' ')}, saturation ${whole.saturation}${worn.like ? `, like ${worn.like.replace(/\s+/g, ' ')}` : ''}`,
+  });
+  const after = MEASURED.slice(0, MEASURED.indexOf(name));
+  const before = elementsOf(base).find((e) => e.name && !after.includes(e.name))?.name;
+  return setOp(base, name, xml, before ? { before } : {});
+}
+
+/** A layer's text without what was measured of its own picture: what another picture may wear. @param {string} text */
+export const withoutMeasured = (text) => MEASURED.reduce((out, name) => setOp(out, name, null), text);
+
 /** A wheel's color as its puck shows it: which way (hue, 0–1 round from red) and how far (0–1), and back. */
 export const wheelColor = (/** @type {Wheel} */ w) => {
   const mean = (w.r + w.g + w.b) / 3;
@@ -287,9 +380,12 @@ export function wheelAt(w, hue, far) {
 export const RGB_CURVES = /** @type {readonly RgbCurve[]} */ (['master', 'red', 'green', 'blue']);
 export const HUE_CURVES = /** @type {readonly HueCurve[]} */ (['hueHue', 'hueSat', 'hueLum', 'lumSat', 'satSat']);
 const SIXTHS = [0, 1 / 6, 2 / 6, 0.5, 4 / 6, 5 / 6];
-/** Each curve as it is when it changes nothing (OpenColorIO's own, log style). */
+/**
+ * Each curve as it is when it changes nothing (OpenColorIO's own, log style; an RGB curve's middle point left out: a
+ * straight line is its two ends, and as a curve may never go down, that point would hold back one put beside it).
+ */
 export const PLAIN_CURVE = /** @type {Record<RgbCurve | HueCurve, Points>} */ ({
-  master: [[0, 0], [0.5, 0.5], [1, 1]], red: [[0, 0], [0.5, 0.5], [1, 1]], green: [[0, 0], [0.5, 0.5], [1, 1]], blue: [[0, 0], [0.5, 0.5], [1, 1]],
+  master: [[0, 0], [1, 1]], red: [[0, 0], [1, 1]], green: [[0, 0], [1, 1]], blue: [[0, 0], [1, 1]],
   hueHue: SIXTHS.map((x) => [x, x]), hueSat: SIXTHS.map((x) => [x, 1]), hueLum: SIXTHS.map((x) => [x, 1]),
   lumSat: [[0, 1], [0.5, 1], [1, 1]], satSat: [[0, 0], [0.5, 0.5], [1, 1]],
 });
@@ -299,7 +395,9 @@ const pts = (/** @type {{ points: number[][] } | undefined} */ c, /** @type {Poi
 export function curvesOf(text) {
   const o = text ? opNamed(text, CURVES_OP) : null;
   const op = o?.type === 'gradingRGBCurve' && o.style === 'log' ? o : null;
-  return /** @type {Record<RgbCurve, Points>} */ (Object.fromEntries(RGB_CURVES.map((k) => [k, pts(op?.[k], PLAIN_CURVE[k])])));
+  /* one the file says nothing of is read with OpenColorIO's three points: a straight one, as any */
+  const bent = (/** @type {RgbCurve} */ k) => (op && !isIdentityCurve(/** @type {any} */ (op[k]), 'rgb') ? op[k] : undefined);
+  return /** @type {Record<RgbCurve, Points>} */ (Object.fromEntries(RGB_CURVES.map((k) => [k, pts(bent(k), PLAIN_CURVE[k])])));
 }
 /** A layer's text with RGB curves `set` (the others as they were); none bent: the operation taken out. @param {string | null | undefined} text @param {Partial<Record<RgbCurve, Points>>} set @param {string} [id] */
 export function withCurves(text, set, id = 'shot') {
@@ -379,6 +477,27 @@ export function withHsl(text, set, id = 'shot') {
   if (any('saturation')) curves.hueSat = pts((b) => 1 + within(b.saturation, -100, 100) / 100);
   if (any('lightness')) curves.hueLum = pts((b) => 1 + within(b.lightness, -100, 100) / 100 * HSL_LUM);
   return put(text ?? newCtf(id), HSL_OP, Object.keys(curves).length ? hueCurveXml(HSL_OP, curves) : null);
+}
+
+/* ───────────── the saturation of the dark, the middle and the bright ───────────── */
+
+/** Where each part is on the scale of the working space (ACEScct), as an ordinary picture shows them: a tenth, four tenths and seven tenths of its white; from one to the next the saturation goes over evenly, past the ends it stays. */
+const SATURATION_AT = /** @type {Record<Zone, number>} */ ({ shadows: 0.25, midtones: 0.42, highlights: 0.55 });
+/** A layer's saturation of each part (-100…100, 0 as it is; -100 is black and white). @param {string | null | undefined} text @returns {Record<Zone, number>} */
+export function zoneSaturationOf(text) {
+  const op = text ? opNamed(text, ZONE_SATURATION_OP) : null;
+  const points = op?.type === 'gradingHueCurve' ? /** @type {number[][]} */ (op.lumSat.points) : [];
+  return /** @type {Record<Zone, number>} */ (Object.fromEntries(ZONES.map((z) => {
+    const at = points.find(([x]) => Math.abs(x - SATURATION_AT[z]) < 1e-4);
+    return [z, at ? within(round((at[1] - 1) * 100, 10), -100, 100) : 0];
+  })));
+}
+/** A layer's text with the saturation of parts `set` (the others as they were); none changed: the operation taken out. @param {string | null | undefined} text @param {Partial<Record<Zone, number>>} set @param {string} [id] */
+export function withZoneSaturation(text, set, id = 'shot') {
+  const now = { ...zoneSaturationOf(text), ...set };
+  const y = (/** @type {Zone} */ z) => round(1 + within(now[z], -100, 100) / 100, 1e5);
+  const points = /** @type {[number, number][]} */ ([[0, y('shadows')], ...ZONES.map((z) => [SATURATION_AT[z], y(z)]), [1, y('highlights')]]);
+  return put(text ?? newCtf(id), ZONE_SATURATION_OP, ZONES.some((z) => now[z]) ? hueCurveXml(ZONE_SATURATION_OP, { lumSat: { points } }) : null);
 }
 
 /** Whether a layer changes nothing: no operation in it. @param {string | null | undefined} text */

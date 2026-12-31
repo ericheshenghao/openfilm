@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { on } from 'node:events';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ before(async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'of-keys-'));
   process.env.OPENFILM_HOME = join(scratch, 'home');
   process.env.OPENFILM_LIBRARY = join(scratch, 'library');
-  for (const name of ['ELEVENLABS_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'FAL_KEY', 'PEXELS_API_KEY', 'PIXABAY_API_KEY', 'BRAVE_API_KEY', 'TAVILY_API_KEY', 'GROQ_API_KEY', 'AZURE_SPEECH_KEY', 'AZURE_SPEECH_REGION', 'KEENABLE_API_KEY']) delete process.env[name];
+  for (const name of ['ELEVENLABS_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'FAL_KEY', 'PEXELS_API_KEY', 'PIXABAY_API_KEY', 'BRAVE_API_KEY', 'TAVILY_API_KEY', 'GROQ_API_KEY', 'AZURE_SPEECH_KEY', 'AZURE_SPEECH_REGION', 'KEENABLE_API_KEY', 'FIRECRAWL_API_KEY']) delete process.env[name];
   studio = await startStudio({ port: 0, openBrowser: (url) => opened.push(url) });
 });
 after(() => studio.close());
@@ -81,7 +82,7 @@ test('the providers API: keys go in and never come back out; choices for each ki
   assert.deepEqual([openai.title.en, openai.title['zh-CN'], openai.site], ['OpenAI', 'OpenAI', 'openai.com'], 'what its plugin says of it');
   assert.match(openai.summary['zh-CN'], /ChatGPT/);
   assert.match(openai.icon, /^\/api\/plugin-icon\/openai\?v=icon\.svg-/, 'its plugin\'s own icon');
-  assert.deepEqual(ownPart(openai), { id: 'openai', name: 'OpenAI', verbs: ['image', 'asr', 'translate'], models: listProviders().find((p) => p.id === 'openai').models, keysUrl: 'https://platform.openai.com/api-keys', pricingUrl: 'https://developers.openai.com/api/docs/pricing', env: 'OPENAI_API_KEY', envKey: false, source: 'file', last4: '9876', signIn: false, account: null });
+  assert.deepEqual(ownPart(openai), { id: 'openai', name: 'OpenAI', verbs: ['image', 'translate'], models: listProviders().find((p) => p.id === 'openai').models, keysUrl: 'https://platform.openai.com/api-keys', pricingUrl: 'https://developers.openai.com/api/docs/pricing', env: 'OPENAI_API_KEY', envKey: false, source: 'file', last4: '9876', signIn: false, account: null });
   /* a new key takes the kinds nothing serves yet, and only those it can do */
   assert.equal(state.use.image, 'openai');
   assert.equal(state.use['image-search'], null);
@@ -192,6 +193,20 @@ test('every kind can be turned off (None) and on again; translating too', async 
   await api('/api/providers/openai/key', { method: 'DELETE' });
 });
 
+test('voice input is OpenFilm\'s own model unless one on this computer is chosen, which has to be there', async () => {
+  let state = await (await api('/api/providers')).json();
+  assert.equal(state.voiceInput, null);
+  assert.equal(state.voiceService.free, false, 'free only while the service says so');
+  assert.ok(state.voiceService.name);
+  for (const model of ['whisper-small', 'gpt', 3, undefined]) assert.equal((await api('/api/providers/voice-input', { method: 'PUT', body: { model } })).status, 400, String(model));
+  await changeSettings((s) => { s.voiceInput = 'whisper-small'; });
+  state = await (await api('/api/providers')).json();
+  assert.equal(state.voiceInput, 'whisper-small', 'kept');
+  assert.deepEqual(await (await api('/api/speech')).json(), { ready: false, code: 'local', wav: true }, 'gone since: said, not sent to the service');
+  state = await (await api('/api/providers/voice-input', { method: 'PUT', body: { model: null } })).json();
+  assert.equal(state.voiceInput, null);
+});
+
 test('an own key comes with its model: the provider\'s first unless chosen, kept only when it is not; voices go with voice-over', async () => {
   const provider = listProviders().find((p) => p.id === 'elevenlabs');
   const [first, second] = provider.models.tts;
@@ -265,6 +280,46 @@ test("an agent's key reads the services but does not change their keys, what run
   /* a key it was not given is no key */
   const wrong = await fetch(`${studio.origin}/api/providers`, { headers: { 'x-studio-key': agentKeyOf('nope') } });
   assert.equal(wrong.status, 401);
+});
+
+test("the agent's --yes cannot approve a paid video, while the person's own --yes can", { timeout: 15000 }, async (t) => {
+  const provider = listProviders().find((p) => p.id === 'fal');
+  const run = t.mock.method(provider, 'run', async () => { throw new Error('Stopped at the test provider'); });
+  await changeSettings((s) => { s.keys.fal = 'fal-test-0123456789'; });
+  t.after(() => changeSettings((s) => { delete s.keys.fal; }));
+  const { project } = await (await api('/api/projects', { method: 'POST', body: { name: 'Video approval' } })).json();
+  const request = (key) => fetch(`${studio.origin}/api/get`, {
+    method: 'POST', headers: { 'x-studio-key': key, 'content-type': 'application/json' },
+    body: JSON.stringify({ folder: project.path, verb: 'video', via: 'fal', args: { out: 'shot', prompt: 'A blue door' }, yes: true }),
+    signal: t.signal,
+  }).then((r) => r.json());
+  const agent = agentKeyOf(studio.key);
+  const closed = await request(agent);
+  assert.equal(run.mock.callCount(), 0);
+  assert.match(closed.text, /open the project/i);
+  assert.doesNotMatch(closed.text, /--yes/);
+
+  const ws = new WebSocket(`${studio.origin.replace(/^http/, 'ws')}/api/projects/${project.id}/events`, { headers: { 'x-studio-key': studio.key } });
+  const events = on(ws, 'message', { signal: t.signal, close: ['close'] });
+  t.after(() => ws.close());
+  const next = async (type) => {
+    for (;;) {
+      const { done, value } = await events.next();
+      assert.ok(!done, `no ${type} event`);
+      const event = JSON.parse(String(value[0].data));
+      if (event.type === type) return event;
+    }
+  };
+  await next('project');
+  const pending = request(agent);
+  const { ask } = await Promise.race([next('ask'), pending.then((reply) => assert.fail(reply.text))]);
+  assert.equal(ask.kind, 'video');
+  assert.equal(run.mock.callCount(), 0);
+  await api(`/api/get/asks/${ask.id}`, { method: 'POST', body: { allow: false } });
+  assert.match((await pending).text, /chose not to make this video/);
+  assert.equal(run.mock.callCount(), 0);
+  await request(studio.key);
+  assert.equal(run.mock.callCount(), 1);
 });
 
 test("what is the person's own say: their security and their money", () => {

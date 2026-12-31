@@ -7,6 +7,8 @@
  * not the page's.
  */
 import * as React from 'react';
+import type { HostConversationList } from './host.ts';
+import { frameQueue } from './frame-queue.ts';
 import { PROJECT_SIDEBAR_WIDTH } from './hover-open.ts';
 
 const OPEN_KEY = 'openfilm.sidebar.open';
@@ -45,7 +47,8 @@ export function parseWidth(raw: string | null): number | null {
   return Number.isFinite(width) ? clampSidebarWidth(width) : null;
 }
 
-function kept<T>(key: string, parse: (raw: string | null) => T, write: (value: T) => string) {
+/** A value kept in browser storage under `key`: every tab of the app reads the same, and hears the others change it. */
+export function kept<T>(key: string, parse: (raw: string | null) => T, write: (value: T) => string) {
   const read = (): T => {
     try { return parse(localStorage.getItem(key)); } catch { return parse(null); }
   };
@@ -70,9 +73,12 @@ function kept<T>(key: string, parse: (raw: string | null) => T, write: (value: T
 
 const openStore = kept(OPEN_KEY, parseOpen, (list) => JSON.stringify(list));
 const widthStore = kept(WIDTH_KEY, parseWidth, (width) => String(width));
-const collapsedSectionsStore = kept(COLLAPSED_SECTIONS_KEY,
-  (raw) => (raw ?? '').split(',').filter((name): name is SidebarSection => name === 'pinned' || name === 'projects'),
-  (list) => list.join(','));
+const collapsedSectionsStore = kept(COLLAPSED_SECTIONS_KEY, (raw): SidebarSection[] => {
+  const names = new Set((raw ?? '').split(','));
+  /* Preserve a folded project list from builds that called it "Recent". */
+  if (names.has('recent')) names.add('projects');
+  return (['pinned', 'projects'] as const).filter(name => names.has(name));
+}, list => list.join(','));
 
 export function useCollapsedSidebarSections(): [readonly SidebarSection[], (section: SidebarSection, collapsed: boolean) => void] {
   const collapsed = React.useSyncExternalStore(collapsedSectionsStore.subscribe, collapsedSectionsStore.get);
@@ -82,6 +88,59 @@ export function useCollapsedSidebarSections(): [readonly SidebarSection[], (sect
     collapsedSectionsStore.set(hide ? [...current, section] : current.filter(name => name !== section));
   }, []);
   return [collapsed, set];
+}
+
+/**
+ * The conversations under each project as a page last read them. Every project's page draws its own sidebar and starts
+ * with nothing read: it starts from these, so going to another project never shows the tree empty and filling up again.
+ * Read anew at once, as anything may have changed since.
+ */
+const CHATS_KEY = 'openfilm.sidebar.chats';
+/** at most this many projects' lists are kept, those read last */
+const CHATS_LIMIT = 200;
+type Lists = Record<string, HostConversationList>;
+
+export function parseChats(raw: string | null): Lists {
+  try {
+    const kept: unknown = raw ? JSON.parse(raw) : null;
+    if (!kept || typeof kept !== 'object' || Array.isArray(kept)) return {};
+    return Object.fromEntries(Object.entries(kept as Record<string, HostConversationList | null>).flatMap(([id, list]) =>
+      Array.isArray(list?.sessions) && list.sessions.every(session => typeof session?.id === 'string' && typeof session.title === 'string')
+        ? [[id, { current: typeof list.current === 'string' ? list.current : null, sessions: list.sessions }]] : []));
+  } catch {
+    return {};
+  }
+}
+
+/** `kept` with what was read now: a list replaces its project's, null (it could not be read) leaves it as it was. */
+export function withChats(kept: Lists, read: Record<string, HostConversationList | null>): Lists {
+  const next = { ...kept };
+  for (const [id, list] of Object.entries(read)) {
+    if (!list) continue;
+    delete next[id];
+    next[id] = { current: list.current, sessions: list.sessions };
+  }
+  return Object.fromEntries(Object.entries(next).slice(-CHATS_LIMIT));
+}
+
+export const keptChats = (): Lists => {
+  try { return parseChats(localStorage.getItem(CHATS_KEY)); } catch { return {}; }
+};
+export const keepChats = (read: Record<string, HostConversationList | null>): void => {
+  try { localStorage.setItem(CHATS_KEY, JSON.stringify(withChats(keptChats(), read))); } catch { /* read again, then */ }
+};
+
+/** A project resumes its conversation. A new one with something being written in it (`writing`), or shown in an open tab,
+ * is resumed too, though it is on no list yet.
+ * The host puts pinned conversations first, so use the date when the last conversation is gone. */
+export function recentSession({ current, sessions, writing }: HostConversationList, open: boolean): string | null {
+  const last = sessions.find(session => session.id === current);
+  if (current && (last ? !last.archived : open || writing)) return current;
+  let latest: (typeof sessions)[number] | undefined;
+  for (const session of sessions) {
+    if (!session.archived && (!latest || (session.updatedAt ?? '') > (latest.updatedAt ?? ''))) latest = session;
+  }
+  return latest?.id ?? null;
 }
 
 /**
@@ -123,6 +182,13 @@ export function inOrder<T>(items: readonly T[], key: (item: T) => string, order:
   return [...items.filter(item => !at.has(key(item))), ...placed];
 }
 
+/** Both modes share a fixed project list. New projects go above the saved order. Even when two
+ * creation times tie or are missing, the API's last-opened order cannot move a row. */
+export function sidebarProjects<T extends { id: string; createdAt?: number }>(rows: readonly T[], order?: readonly string[]): T[] {
+  const newest = [...rows].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0) || a.id.localeCompare(b.id));
+  return inOrder(newest, row => row.id, order);
+}
+
 /**
  * `list` with `id` put before or after `target` (null, or one not in it: at the top); `id` need not be in it yet. Dropped
  * on itself, nothing moves.
@@ -152,6 +218,40 @@ export function useSidebarOrder(): [SidebarOrder, (change: SidebarOrder) => void
 export const useSidebarWidth = (): number | null => React.useSyncExternalStore(widthStore.subscribe, widthStore.get, () => null);
 /** `keep` false while the edge is being dragged (every tab told once, at its release). */
 export const setSidebarWidth = (width: number, keep = true): void => widthStore.set(clampSidebarWidth(width), keep);
+
+/**
+ * A list of the sidebar scrolled as the other tabs' pages have it (each draws its own sidebar, so going to another
+ * project never moves the list under the pointer): told by the page in front, taken up by the others. `apart`: this
+ * page's alone for now (searched: a short list of what was found must not change where the other tabs are scrolled).
+ */
+export function useSharedScroll(list: React.RefObject<HTMLElement | null>, key: string, apart = false): void {
+  React.useLayoutEffect(() => {
+    const el = list.current;
+    if (!el || apart) return undefined;
+    const take = () => {
+      try {
+        const at = Number(localStorage.getItem(key));
+        if (Number.isFinite(at) && Math.abs(el.scrollTop - at) >= 1) el.scrollTop = at;
+      } catch { /* this page's own, then */ }
+    };
+    take();
+    const tell = () => {
+      if (document.visibilityState !== 'visible') return;
+      frameQueue.put(tell, 'paint', () => { try { localStorage.setItem(key, String(Math.round(el.scrollTop))); } catch { /* this page's own */ } });
+    };
+    const told = (event: StorageEvent) => { if (event.key === key) take(); };
+    const shown = () => { if (document.visibilityState === 'visible') take(); };
+    el.addEventListener('scroll', tell, { passive: true });
+    window.addEventListener('storage', told);
+    document.addEventListener('visibilitychange', shown);
+    return () => {
+      frameQueue.cancel(tell);
+      el.removeEventListener('scroll', tell);
+      window.removeEventListener('storage', told);
+      document.removeEventListener('visibilitychange', shown);
+    };
+  }, [list, key, apart]);
+}
 
 /**
  * The projects open in the tree, and how to open or fold one. `current` (the page's project) is opened when the page

@@ -23,9 +23,12 @@
  *
  * It reads through a `View`, so the same rule reads the folder now (`folderView`) or a version kept in history.
  */
-import { posix } from 'node:path';
-import { FILM_FILE, readFilmFile } from '../lib/film-doc.mjs';
+import { join, posix } from 'node:path';
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { mediaReferences, readableLink, referenceSource } from 'openfilm/kernel/media-links';
+import { FILM_FILE, audioRepairOf, readFilmFile, srcHref } from '../lib/film-doc.mjs';
 import { srcOutOf } from './compound.mjs';
+import { chainOf } from 'openfilm/kernel/color/chain';
 import { AUDIO, VIDEO, isMediaFile, projectFiles } from 'openfilm/kernel/server/folder-files';
 
 /* the kernel's (folder-files.mjs), named here for what imports them from here */
@@ -79,6 +82,15 @@ export function clipFile(/** @type {string} */ src) {
   if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) return null;
   const path = posix.normalize(src.replace(/^\/+/, ''));
   return !path || path === '.' || path === '..' || path.startsWith('../') ? null : path;
+}
+
+/**
+ * The colour files of the project a clip is graded by (its style's `--of-lut`), each as its style names it and the
+ * project path that is, from the folder of its film (`base`); null outside the project. Those of another site are not told.
+ * @param {string | null | undefined} style @param {string} [base] @returns {{ look: string, file: string | null }[]}
+ */
+export function lookFiles(style, base = '') {
+  return chainOf(style).filter((look) => !/^(?:[a-z][a-z0-9+.-]+:|\/\/)/i.test(look)).map((look) => ({ look, file: projectPath(look, base) }));
 }
 
 /* ── reading files for what they name ────────────────────────────────────── */
@@ -175,6 +187,9 @@ function cssRefs(/** @type {string} */ text) {
   return out;
 }
 
+/* A data: image in srcset has commas of its own. */
+const SRCSET = /(?:^|,)\s*(data:[^\s]+|[^,\s]+)(?:\s+[^,]*)?/gi;
+
 /* attributes whose values are never a file */
 const NOT_A_FILE = new Set(['id', 'class', 'style', 'alt', 'title', 'lang', 'dir', 'type', 'rel', 'name', 'content', 'charset', 'width', 'height', 'at', 'volume', 'speed']);
 
@@ -183,7 +198,7 @@ const NOT_A_FILE = new Set(['id', 'class', 'style', 'alt', 'title', 'lang', 'dir
  * attribute and <style> as CSS, each inline <script> as code, and the import map.
  * @returns {{ refs: string[], css: string[], scripts: string[], imports: Record<string, string> }}
  */
-function htmlRefs(/** @type {string} */ text) {
+function htmlRefs(/** @type {string} */ text, resourcesOnly = false) {
   /** @type {string[]} */
   const refs = [], css = [], scripts = [];
   /** @type {Record<string, string>} */
@@ -205,13 +220,22 @@ function htmlRefs(/** @type {string} */ text) {
   for (const tag of tags.matchAll(/<[A-Za-z][\w:-]*(\s[^>]*)?>/g)) {
     for (const a of (tag[1] ?? '').matchAll(/([^\s"'=<>/]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
       const name = a[1].toLowerCase();
-      const value = a[2] ?? a[3] ?? a[4] ?? '';
+      let value = a[2] ?? a[3] ?? a[4] ?? '';
+      if (resourcesOnly) {
+        if (!/^(?:src|href|poster|imagesrcset|srcset|style|xlink:href)$/.test(name) && !(name === 'data' && /^<object\b/i.test(tag[0]))) continue;
+        if (name === 'href' && /^<a\b/i.test(tag[0])) continue;
+        value = value.replace(/&(quot|apos|amp|#39|#34);/gi, (_, k) => /^amp$/i.test(k) ? '&' : /^(quot|#34)$/i.test(k) ? '"' : "'");
+        if (name === 'srcset' || name === 'imagesrcset') {
+          for (const m of value.matchAll(SRCSET)) refs.push(m[1]);
+          continue;
+        }
+      }
       if (name === 'style') css.push(value);
       else if (name === 'srcset' || name === 'imagesrcset') refs.push(...value.split(',').map((part) => part.trim().split(/\s+/)[0]));
       else if (!NOT_A_FILE.has(name) && !name.startsWith('on') && !name.startsWith('aria-')) refs.push(value);
     }
   }
-  for (const v of Object.values(imports)) refs.push(v);
+  if (!resourcesOnly) for (const v of Object.values(imports)) refs.push(v);
   return { refs, css, scripts, imports };
 }
 
@@ -220,9 +244,11 @@ function htmlRefs(/** @type {string} */ text) {
 /**
  * The files of the film `view` holds: path → size. A project backup also follows the other timelines it includes,
  * resolved from the same project root even if the first timeline never plays them as clips.
- * @param {View} view @param {string | Iterable<string>} [timelines] @returns {Promise<Map<string, number>>}
+ * @param {View} view @param {string | Iterable<string>} [timelines]
+ * @param {{ includeSiblings?: boolean }} [options] Backups keep nearby code too. Community edits use actual page loads.
+ * @returns {Promise<Map<string, number>>}
  */
-export async function filmClosure(view, timelines = []) {
+export async function filmClosure(view, timelines = [], { includeSiblings = true } = {}) {
   /** @type {Map<string, number>} */
   const held = new Map();
   /** @type {Map<string, Promise<number | null>>} */
@@ -373,10 +399,14 @@ export async function filmClosure(view, timelines = []) {
     for (const track of value?.tracks ?? []) {
       const captions = source(track.captions?.src);
       if (captions) await take(captions, path);
-      for (const clip of /** @type {{ src?: unknown, overrides?: unknown }[]} */ (track.clips ?? [])) {
+      for (const clip of /** @type {{ src?: unknown, style?: string, overrides?: unknown }[]} */ (track.clips ?? [])) {
+        /* its colour files, each as its style names it (a name with parens is quoted there) */
+        for (const { file } of lookFiles(clip?.style, here)) if (file) await take(file, path);
         const file = source(clip?.src);
         if (!file) continue;
         await take(file, path);
+        const repair = source(audioRepairOf(clip)?.src);
+        if (repair) await take(repair, path);
         const dir = posix.dirname(file) === '.' ? '' : posix.dirname(file);
         for (const o of Array.isArray(clip.overrides) ? clip.overrides : []) {
           for (const v of Object.values(o?.style ?? {})) if (typeof v === 'string') for (const r of cssRefs(v)) await ref(r, [dir], file);
@@ -396,7 +426,7 @@ export async function filmClosure(view, timelines = []) {
     const pageDir = posix.dirname(page) === '.' ? '' : posix.dirname(page);
     if (ext === 'html' || ext === 'htm' || ext === 'svg') {
       if (path === FILM_FILE || path.endsWith('/' + FILM_FILE)) await clipsOf(text, path, here);
-      if (path !== FILM_FILE && ext !== 'svg') await besidePage(path);
+      if (includeSiblings && path !== FILM_FILE && ext !== 'svg') await besidePage(path);
       const found = htmlRefs(text);
       const map = { ...imports, ...found.imports };
       for (const r of found.refs) await ref(r, [here], ext === 'svg' ? page : path, map);
@@ -423,6 +453,168 @@ export async function filmClosure(view, timelines = []) {
     if (/\s/.test(s) || !/[./]/.test(s)) return;
     await ref(s, bases, page, imports);
   }
+}
+
+
+/* A timeline copied into another project must be self-contained. Unlike a history snapshot it
+   cannot silently lose a required file, or bring along neighboring pages, scripts or private data. */
+const OWN = /^(?:[^/]+\/)*\.openfilm\/(?:settings|markers|subtitles)\.json$/;
+
+/** A reference manifest is project metadata. Never follow a symlink to read it.
+ * @param {string} root */
+async function localReferences(root) {
+  const dir = join(root, TOOL_DIR);
+  if (!(await lstat(dir).catch(() => null))?.isDirectory() ||
+      !(await lstat(join(dir, 'media-links.json')).catch(() => null))?.isFile()) return [];
+  return mediaReferences(root);
+}
+
+/** Verify every component, including the parent directories of Studio's own files. Only links
+ * explicitly approved on this computer can supply media from another location.
+ * @param {string} root @param {string} rel @returns {Promise<string | null>} */
+async function timelineSource(root, rel) {
+  const parts = rel.split('/');
+  if (parts.some((p, i) => !p || /[\\:\x00-\x1f]|[. ]$/.test(p) || /^node_modules$/i.test(p) ||
+      (p.startsWith('.') && !(i === parts.length - 2 && OWN.test(rel))))) throw new Error('A timeline file is outside the project or private.');
+  const file = join(root, rel);
+  try {
+    let at = root;
+    for (const part of parts) {
+      at = join(at, part);
+      const info = await lstat(at).catch(e => { if (e.code !== 'ENOENT') throw e; });
+      if (info && !info.isSymbolicLink()) continue;
+      // Recheck the actual target too. A public-looking media name can be a link into a private folder.
+      let target;
+      if (info) {
+        if (OWN.test(rel) || !readableLink(root, file)) throw new Error();
+        target = await realpath(file);
+      } else target = parts[0] === 'assets' && (await localReferences(root)).length ? referenceSource(root, file) : null;
+      if (target && /[\\/](?:\.(?:git|openfilm)[\\/]|\.[^\\/]+$)/i.test(target)) throw new Error();
+      return target;
+    }
+    return file;
+  } catch { throw new Error('Unapproved link or inaccessible timeline file: ' + rel); }
+}
+
+/** Resolve again at copy time. Never expose a linked file's absolute path in an error.
+ * @param {string} root @param {string} rel @returns {Promise<string>} */
+export async function timelineFilePath(root, rel) {
+  const file = await timelineSource(root, rel);
+  if (!file || !(await stat(file).catch(() => null))?.isFile()) throw new Error('Missing timeline file: ' + rel);
+  return file;
+}
+
+/** The resources loaded by one timeline, relative to the source project. The folder is empty for
+ * the main film. Only an actual reference to another film includes that film and its editor state.
+ * @param {string} root @param {string} folder @returns {Promise<Set<string>>} */
+export async function timelineFiles(root, folder) {
+  if (typeof folder !== 'string' || folder !== '' && !/^timelines\/[^./][^/]*$/.test(folder)) throw new Error('Invalid timeline folder.');
+  const first = posix.join(folder, FILM_FILE);
+  const files = new Set(), read = new Set(), listed = new Map();
+  /** @type {{path:string, page:string, imports:Record<string,string>}[]} */
+  const queue = [{ path: first, page: first, imports: {} }];
+  for (const item of queue) {
+    const { path, page } = item, ext = extOf(path), here = posix.dirname(path), pageDir = posix.dirname(page);
+    const key = path + '\n' + (['js', 'mjs', 'cjs'].includes(ext) ? page : '');
+    if (read.has(key)) continue;
+    read.add(key);
+    const file = await timelineFilePath(root, path);
+    files.add(path);
+    if (VIDEO.has(ext) || AUDIO.has(ext)) {
+      const stem = posix.basename(path, posix.extname(path));
+      if (!listed.has(here)) {
+        const dir = here === '.' ? root : await timelineSource(root, here);
+        const names = dir ? await readdir(dir).catch(() => []) : [];
+        for (const ref of await localReferences(root)) if (!ref.directory && posix.dirname(ref.name) === here) names.push(posix.basename(ref.name));
+        listed.set(here, names);
+      }
+      for (const name of listed.get(here)) if (name.startsWith(stem) && /^(\.[\w-]+)?\.(vtt|srt)$/i.test(name.slice(stem.length))) {
+        queue.push({ ...item, path: posix.join(here, name) });
+      }
+    }
+    if (!READ.has(ext)) continue;
+    if (((await stat(file).catch(() => null))?.size ?? Infinity) > READ_MAX) throw new Error('Timeline document too large to inspect: ' + path);
+    const text = await readFile(file, 'utf8').catch(() => { throw new Error('Cannot read timeline file: ' + path); });
+    const html = ['html', 'htm', 'svg'].includes(ext);
+    const found = html ? htmlRefs(text, true) : null;
+    const imports = { ...item.imports, ...found?.imports };
+    const add = (/** @type {string} */ raw, base = here) => {
+      const value = raw.trim();
+      if (!value || /^(?:#|data:|about:blank$)/i.test(value)) return;
+      let name = value.replace(/[?#].*$/, '');
+      name = name.replace(/(?:%[0-9a-f]{2})+/gi, m => { try { return decodeURIComponent(m); } catch { return m; } });
+      if (/^(?:\/|\.\/)?__film\/[\w./-]+$/.test(name) && !name.split('/').includes('..')) return;
+      if (/^(?:\/|[a-z][\w+.-]*:)/i.test(name) || /[\\\0]/.test(name)) throw new Error('Unsupported absolute, remote or dynamic resource in ' + path);
+      if (name.split('/').some(part => part.startsWith('.') && part !== '.' && part !== '..')) throw new Error('Private timeline resource in ' + path);
+      const target = posix.join(base, name);
+      if (target === '..' || target.startsWith('../')) throw new Error('Timeline resource leaves the project in ' + path);
+      const isPage = /\.html?$/i.test(target);
+      queue.push({ path: target, page: isPage ? target : page, imports: isPage ? {} : imports });
+    };
+    const css = (/** @type {string} */ value, base = here) => {
+      const clean = value.replace(/\/\*[\s\S]*?\*\//g, '');
+      if (/--of-cutout-track\s*:/.test(clean)) throw new Error('Remove the unsupported tracked cutout before copying this timeline.');
+      for (const match of clean.matchAll(/(?:url\(\s*|@import\s+(?=["']))(?:"([^"]*)"|'([^']*)'|([^'"\s)]+))/gi)) {
+        add(match[1] ?? match[2] ?? match[3], base);
+      }
+    };
+    if (posix.basename(path) === FILM_FILE) {
+      for (const state of STUDIO_STATE) {
+        const rel = posix.join(here, state);
+        if (await timelineSource(root, rel)) { await timelineFilePath(root, rel); files.add(rel); }
+      }
+      const { value } = readFilmFile(text);
+      if (!value) throw new Error('Invalid film: ' + path);
+      for (const track of value.tracks ?? []) for (const clip of track.clips ?? []) {
+        const repair = audioRepairOf(clip);
+        if (repair) {
+          const rel = posix.join(here, repair.src);
+          if (!rel.startsWith('../') && await timelineSource(root, rel)) add(srcHref(repair.src));
+        }
+        for (const override of clip.overrides ?? []) for (const style of Object.values(override.style ?? {})) {
+          if (typeof style === 'string') css(style, posix.dirname(posix.join(here, clip.src)));
+        }
+      }
+    }
+    for (const raw of found?.refs ?? []) add(raw);
+    for (const style of found?.css ?? []) css(style);
+    if (ext === 'css') css(text);
+    for (const script of found?.scripts ?? (ext === 'css' ? [] : [text])) {
+      // Inspect load sites, not all strings in a script. Mask comments and literal contents so a
+      // filename printed as a label (or arbitrary text resembling code) cannot pull in another file.
+      /** @type {string[]} */
+      const literals = [];
+      const code = script.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60/g,
+        token => token[0] === '/' ? ' ' : '@' + (literals.push(token.slice(1, -1)) - 1) + '@');
+      if (ext === 'json') {
+        for (const raw of literals) if (isMediaFile(raw) || FONT.has(extOf(raw)) || READ.has(extOf(raw))) add(raw);
+        continue;
+      }
+      const loads = /\b(?:from|import)\s*(?=@)|\b(?:fetch|import|new\s+(?:URL|Worker|Audio))\s*\(\s*|\.(src|srcset|poster|href)\s*=(?!=)\s*|\.setAttribute\s*\(\s*@(\d+)@\s*,\s*/g;
+      for (const hit of code.matchAll(loads)) {
+        const attr = hit[1] ?? literals[Number(hit[2])];
+        if (hit[2] && !/^(?:src|srcset|poster|href)$/i.test(attr)) continue;
+        const tail = code.slice(hit.index + hit[0].length);
+        if (/^(?:new\s+URL|URL\.createObjectURL)\s*\(/.test(tail)) continue;
+        const literal = /^@(\d+)@/.exec(tail);
+        const raw = literal && literals[Number(literal[1])];
+        if (!literal || raw == null || raw.includes('$' + '{') || /^\s*(?:\+|\.)/.test(tail.slice(literal[0].length)))
+          throw new Error('Use a fixed local resource path instead of a dynamic URL in ' + path);
+        if (/^srcset$/i.test(attr)) {
+          for (const image of raw.matchAll(SRCSET)) add(image[1], pageDir);
+        } else if (/^(?:from|import)/.test(hit[0])) {
+          const prefix = Object.keys(imports).filter(k => k === raw || (k.endsWith('/') && raw.startsWith(k))).sort((a, b) => b.length - a.length)[0];
+          if (prefix) add(imports[prefix] + raw.slice(prefix.length), pageDir);
+          else add(raw);
+        } else if (/^new\s+URL/.test(hit[0])) {
+          if (!/^data:/i.test(raw) && !/^\s*,\s*import\.meta\.url\s*\)/.test(tail.slice(literal[0].length)))
+            throw new Error('Unsupported URL base in ' + path);
+          add(raw);
+        } else add(raw, pageDir);
+      }
+    }
+  }
+  return files;
 }
 
 /* ── the folder as it is ─────────────────────────────────────────────────── */

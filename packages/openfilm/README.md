@@ -29,10 +29,24 @@ openfilm media get    [what]            # voice-over, music, sound effects, tran
 openfilm doctor                   # what this computer has for OpenFilm, to paste into an issue
 ```
 
+A long render that stops (a crash, a full memory, the computer switched off) goes on from the parts it finished when you
+run the same command again: they are kept in `.openfilm/cache/render` in the project. On Windows a virus scanner or a
+backup can hold files there for a while; the render waits for them or works around them. If it still slows your renders
+down, that folder is the one to leave out of its scan: it holds only what OpenFilm makes itself, and can be deleted at
+any time.
+
 `SYSTEM_PROMPT.md` (in this package) is what `openfilm` tells your agent, and `SPEC.md` is the film format, for anyone
 building a player, renderer or editor. Settings, how it works and the source:
 [github.com/openfilm/openfilm](https://github.com/openfilm/openfilm).
 
 ## License
 
-[MIT](LICENSE). The OpenFilm name and logo are trademarks: see [TRADEMARK.md](TRADEMARK.md).
+OpenFilm's own code is under the [MIT licence](LICENSE). The OpenFilm name and logo are trademarks
+([TRADEMARK.md](TRADEMARK.md)).
+
+In the installed `openfilm` package, see `THIRD_PARTY_NOTICES.md` and the bundled editor's
+`studio/ui/dist/THIRD_PARTY_LICENSES.txt`. In a running Studio, open `/THIRD_PARTY_LICENSES.txt` on
+the same local host and port to read the editor licenses in your browser. See also the
+[repository notices](https://github.com/openfilm/openfilm/blob/main/THIRD_PARTY_NOTICES.md) and
+[design references and media credits](https://github.com/openfilm/openfilm/blob/main/docs/provenance.md).
+Check each asset's licence and your project's `CREDITS.md` before publishing a film.

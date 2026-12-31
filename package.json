@@ -13,10 +13,14 @@
     "dev:desktop": "pnpm --filter @openfilm/desktop start",
     "build": "pnpm --filter openfilm build:ui && pnpm --filter @openfilm/desktop build:shell",
     "test": "pnpm -r --workspace-concurrency=1 --if-present test",
+    "test:quick": "pnpm --filter @openfilm/shared test && node scripts/ci-quick.mjs",
     "typecheck": "pnpm -r --if-present typecheck && node packages/openfilm/node_modules/typescript/bin/tsc -p plugins",
     "audit:public": "node scripts/audit-public.mjs",
+    "sources:prepare": "node scripts/release-sources.mjs --prepare",
+    "sources:check": "node scripts/release-sources.mjs",
+    "check:notices": "node --test scripts/historical-notices.test.mjs scripts/third-party.test.mjs scripts/ui-notices.check.mjs apps/desktop/scripts/upload-release.test.mjs scripts/check-editor-sources.test.mjs scripts/browser-inputs.test.mjs scripts/ffmpeg-inputs.test.mjs scripts/release-sources.test.mjs scripts/desktop-workflow.test.mjs apps/desktop/scripts/*licenses.test.mjs apps/desktop/scripts/media-notices.test.mjs apps/desktop/src/ffmpeg-runtime.test.mjs && node scripts/check-notices.mjs",
     "check:pack": "node scripts/check-pack.mjs",
-    "check:local": "node --test scripts/pr.test.mjs && pnpm typecheck && pnpm test && pnpm audit:public && gitleaks git --log-opts=HEAD --config .gitleaks.toml --redact --no-banner . && pnpm check:pack",
+    "check:local": "node --test scripts/*.test.mjs && pnpm typecheck && pnpm test && pnpm audit:public && gitleaks git --log-opts=HEAD --config .gitleaks.toml --redact --no-banner . && pnpm check:pack",
     "pr": "node scripts/pr.mjs",
     "changeset": "changeset"
   },
@@ -33,6 +37,7 @@
       "ws@>=8 <8.23.0": "^8.23.1",
       "tar@>=7 <8.0.2": "^8.1.4",
       "@electron/asar@>=3 <4": "^4.3.4",
+      "plist@>=3 <5.0.1": "^5.2.2",
       "semver@>=5 <5.7.3": "^5.7.3",
       "semver@>=6 <6.3.2": "^6.3.2",
       "semver@>=7 <7.8.6": "^7.8.6"

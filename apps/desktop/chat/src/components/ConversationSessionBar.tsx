@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Archive, ArchiveRestore, History, ChevronRight, GitFork, Inbox, MessageCircle, MessageSquareDot, MoreHorizontal, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, History, ChevronRight, GitFork, MessageCircle, MessageSquareDot, MoreHorizontal, PanelLeft, PanelLeftClose, PanelLeftOpen, PanelRight, PanelRightClose, PanelRightOpen, Pencil, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react';
 import { limitTitleWidth, SESSION_TITLE_MAX_WIDTH } from '@openfilm/shared';
 import { Popover, keepFocus } from './Popover';
 import { Tooltip } from './Tooltip';
@@ -10,6 +10,8 @@ import type { ProjectSessionItem } from '@/lib/project-sessions';
 import type { ChatPlacement } from '@/app-bridge';
 import { useClickOpen } from 'openfilm/studio-ui/lib/click-open.ts';
 import { keyedLine } from 'openfilm/studio-ui/lib/menu-keys.ts';
+import { useNameInPlace } from 'openfilm/studio-ui/lib/name-in-place.ts';
+import { LibraryIcon } from 'openfilm/studio-ui/components/LibraryIcon.tsx';
 import { ConfirmDialog } from 'openfilm/studio-ui/components/ConfirmDialog.tsx';
 import menu from 'openfilm/studio-ui/components/WorkspaceMenu.module.css';
 
@@ -27,24 +29,26 @@ function TitleInput({ initial, placeholder, className, onDone }: {
   const t = useT();
   const [draft, setDraft] = React.useState(initial);
   const done = React.useRef(false);
+  const field = React.useRef<HTMLInputElement>(null);
   const finish = (title: string | null, restoreFocus = false) => {
     if (done.current) return;
     done.current = true;
     const clean = title?.replace(/\s+/g, ' ').trim();
     onDone(clean && clean !== initial ? clean : null, restoreFocus);
   };
+  useNameInPlace(field, () => finish(draft));
+  React.useLayoutEffect(() => { field.current?.focus(); field.current?.select(); }, []);
   return (
     <input
-      autoFocus
+      ref={field}
+      data-name-in-place=""
       aria-label={t('projectMenu.rename')}
       value={draft}
-      onFocus={(event) => event.currentTarget.select()}
       onChange={(event) => {
         const next = event.target.value;
         setDraft((event.nativeEvent as InputEvent).isComposing ? next : limitTitleWidth(next, SESSION_TITLE_MAX_WIDTH));
       }}
       onCompositionEnd={(event) => setDraft(limitTitleWidth(event.currentTarget.value, SESSION_TITLE_MAX_WIDTH))}
-      onBlur={() => finish(draft)}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === 'Enter' || event.key === 'Escape') {
@@ -53,7 +57,7 @@ function TitleInput({ initial, placeholder, className, onDone }: {
         }
       }}
       placeholder={placeholder}
-      className={className}
+      className={`of-rename ${className}`}
     />
   );
 }
@@ -62,10 +66,6 @@ const TITLE_TEXT = 'min-w-0 truncate text-[13px] font-medium';
 /* a menu line's words, cut short when too long */
 const LABEL = 'min-w-0 flex-1 truncate';
 
-/** The icon for the conversation's assets panel. */
-export function AssetsIcon({ size = 16 }: { size?: number }) {
-  return <Inbox size={size} strokeWidth={1.75} aria-hidden />;
-}
 /** A new conversation: a plus, as the sidebar's, the same wherever one is begun. */
 export const NewChatIcon = Plus;
 
@@ -75,7 +75,7 @@ export const NewChatIcon = Plus;
  * of the window, and the assets over the chat or above it: the app's, the same for every editor, so an editor's Layout
  * menu places its own panels only).
  */
-export function ConversationTitle({ sessionId, title, pinned, unread, archived = false, running, onRename, onPin, onUnread, onFork, onArchive, onDelete, onNew, placement, onPlace, editorHidden, onToggleEditor }: {
+export function ConversationTitle({ sessionId, title, pinned, unread, archived = false, running, onRename, onPin, onUnread, onFork, onArchive, onDelete, onNew, history, placement, onPlace, editorHidden, onToggleEditor }: {
   sessionId: string; title: string; pinned: boolean; unread: boolean; running: boolean;
   /** archived: its menu puts it back */
   archived?: boolean;
@@ -90,6 +90,8 @@ export function ConversationTitle({ sessionId, title, pinned, unread, archived =
   onDelete?: (id: string) => void;
   /** a new conversation in its place */
   onNew?: () => void;
+  /** Chat lists projects in its sidebar, with their conversations available here. */
+  history?: { sessions: ProjectSessionItem[]; running: ReadonlySet<string>; onSelectSession: (id: string) => void };
   /** where this column is, and the way to move it (`openAssets`: the assets opened where they now go) */
   placement?: ChatPlacement;
   onPlace?: (next: ChatPlacement, openAssets?: boolean) => void;
@@ -99,20 +101,24 @@ export function ConversationTitle({ sessionId, title, pinned, unread, archived =
   const t = useT();
   const [editing, setEditing] = React.useState(false);
   const button = React.useRef<HTMLButtonElement>(null);
-  const more = useClickOpen();
+  const [popup, setPopup] = React.useState<'menu' | 'history' | null>(null);
+  const showingHistory = popup === 'history' && history != null;
   const moreButton = React.useRef<HTMLButtonElement>(null);
   const menuId = React.useId();
   const placeholder = t('project.untitledSession');
-  const act = (fn: () => void) => () => { more.dismiss(); fn(); };
+  const act = (fn: () => void) => () => { setPopup(null); fn(); };
   /* Delete waits on the person's answer (Studio's ConfirmDialog, as the sidebar's) */
   const [deleting, setDeleting] = React.useState(false);
   /* opened, it takes the keys (its letters, Esc): the button keeps no focus of its own when pressed */
   const menuRef = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => {
-    if (!more.open) return;
-    const frame = requestAnimationFrame(() => menuRef.current?.focus({ preventScroll: true }));
+    if (!popup) return;
+    const frame = requestAnimationFrame(() => {
+      const target = showingHistory ? menuRef.current?.querySelector('input') : menuRef.current;
+      target?.focus({ preventScroll: true });
+    });
     return () => cancelAnimationFrame(frame);
-  }, [more.open]);
+  }, [popup, showingHistory]);
   /* where the column is: its side, and the assets over the chat (only the composer showing) or above it, the column
      split in two */
   const above = placement ? placement.libraryDock !== 'chat' : false;
@@ -120,7 +126,7 @@ export function ConversationTitle({ sessionId, title, pinned, unread, archived =
     { id: 'side', icon: placement.side === 'left' ? <PanelRight aria-hidden /> : <PanelLeft aria-hidden />,
       label: t(placement.side === 'left' ? 'projectMenu.chatRight' : 'projectMenu.chatLeft'), shortcut: 'M', before: true,
       run: () => onPlace({ side: placement.side === 'left' ? 'right' : 'left', libraryDock: above ? 'top' : 'chat' }) },
-    { id: 'assets', icon: <AssetsIcon />, label: t(above ? 'projectMenu.assetsInChat' : 'projectMenu.assetsTop'), shortcut: 'S',
+    { id: 'assets', icon: <LibraryIcon />, label: t(above ? 'projectMenu.assetsInChat' : 'projectMenu.assetsTop'), shortcut: 'S',
       run: () => onPlace({ side: placement.side, libraryDock: above ? 'chat' : 'top' }, !above) },
   ] : [];
   const EditorIcon = placement?.side === 'right'
@@ -129,6 +135,7 @@ export function ConversationTitle({ sessionId, title, pinned, unread, archived =
   /* what is done with this conversation, as the sidebar's … has it (its pin, name, unread, a fork), where the column
      is, then put away or deleted; each with the letter that runs it while the menu is open, the sidebar's */
   const lines: { id: string; icon: React.ReactNode; label: string; shortcut: string; run: () => void; before?: boolean; danger?: boolean; disabled?: boolean; title?: string }[] = [
+    ...(history ? [{ id: 'history', icon: <History aria-hidden />, label: t('project.sessionHistory'), shortcut: 'L', run: () => setPopup('history') }] : []),
     ...(onPin ? [{ id: 'pin', icon: pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />, label: t(pinned ? 'projectMenu.unpin' : 'projectMenu.pin'), shortcut: 'P', run: () => onPin(sessionId, !pinned) }] : []),
     { id: 'rename', icon: <Pencil aria-hidden />, label: t('projectMenu.rename'), shortcut: 'R', run: () => setEditing(true) },
     ...(onUnread ? [{ id: 'unread', icon: <MessageSquareDot aria-hidden />, label: t(unread ? 'projectMenu.markRead' : 'projectMenu.markUnread'), shortcut: 'U', run: () => onUnread(sessionId, !unread) }] : []),
@@ -172,27 +179,34 @@ export function ConversationTitle({ sessionId, title, pinned, unread, archived =
             <NewChatIcon size={16} aria-hidden />
           </button>
         </Tooltip> : null}
-        <Popover bare align="end" open={more.open} onOpenChange={more.setOpen} trigger={
-          <button ref={moreButton} type="button" data-conversation-more aria-haspopup="menu" aria-expanded={more.open}
-            aria-controls={more.open ? menuId : undefined} aria-label={t('projectMenu.more')} title={t('projectMenu.more')}
+        <Popover bare align="end" open={popup != null} onOpenChange={open => setPopup(open ? 'menu' : null)} trigger={
+          <button ref={moreButton} type="button" data-conversation-more aria-haspopup={showingHistory ? 'dialog' : 'menu'} aria-expanded={popup != null}
+            aria-controls={popup ? menuId : undefined} aria-label={t('projectMenu.more')} title={t('projectMenu.more')}
             className="grid h-[26px] w-[26px] place-items-center rounded-md text-[var(--text-muted)] outline-none hover:bg-[var(--bg-hover)] hover:text-[var(--text)] focus-visible:shadow-[inset_0_0_0_1px_var(--accent)]">
             <MoreHorizontal size={16} aria-hidden />
           </button>}>
           {/* what is done with this conversation: a new one, its name, its place in the list, its files, put away;
               the popup menu (globals.css .of-menu) */}
-          <div id={menuId} ref={menuRef} role="menu" tabIndex={-1} aria-label={t('projectMenu.more')} className={menu.chatMenu}
+          <div id={menuId} ref={menuRef} role={showingHistory ? 'dialog' : 'menu'} tabIndex={-1}
+            data-conversation-menu={showingHistory ? '' : undefined}
+            aria-label={t(showingHistory ? 'project.sessionHistory' : 'projectMenu.more')} className={showingHistory ? menu.historyMenu : menu.chatMenu}
             onKeyDown={event => {
               if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-                event.preventDefault(); event.stopPropagation(); more.dismiss(); moreButton.current?.focus();
+                event.preventDefault(); event.stopPropagation(); setPopup(null); moreButton.current?.focus();
                 return;
               }
+              if (showingHistory) return;
               /* the letter at a line's right runs it (lib/menu-keys) */
               const keyed = keyedLine(lines, { key: event.key, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, isComposing: event.nativeEvent.isComposing });
               if (keyed) { event.preventDefault(); event.stopPropagation(); act(keyed.run)(); }
             }}>
-            {lines.map(line => <React.Fragment key={line.id}>
+            {showingHistory ? <SessionHistory sessions={history.sessions} currentSessionId={sessionId} running={history.running}
+              onSelectSession={id => { setPopup(null); history.onSelectSession(id); }}
+              onRenameSession={onRename} onPinSession={onPin} onArchiveSession={onArchive} />
+            : lines.map(line => <React.Fragment key={line.id}>
               {line.before ? <div role="separator" className="of-menu-sep" /> : null}
               <button type="button" role="menuitem" className="of-menu-item" aria-keyshortcuts={line.shortcut} disabled={line.disabled} title={line.title}
+                aria-haspopup={line.id === 'history' ? 'dialog' : undefined}
                 data-danger={line.danger ? '' : undefined} onClick={act(line.run)}>
                 <span className="of-menu-icon">{line.icon}</span><span className={LABEL}>{line.label}</span>
                 <span className="of-menu-hint" aria-hidden>{line.shortcut}</span>

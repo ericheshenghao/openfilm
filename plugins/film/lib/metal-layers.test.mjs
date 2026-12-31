@@ -51,6 +51,15 @@ test('flat video layers use the film clock for placement and the source clock fo
       assert.deepEqual(await metalLayers(page, 4, 8, 1, 3), { frames: frames.slice(3, 7), overlay: true });
       assert.deepEqual(await state(), before);
 
+      // A tab that draws the pages as they are composed lays them out itself: any look but one that reads the footage.
+      for (const [css, blocked] of /** @type {const} */ ([['#mark { filter: contrast(.8); border-radius: 9px; box-shadow: 2px 2px red; animation: strobe 1s both; rotate: 3deg; left: 5px }', undefined],
+        ['#mark { mix-blend-mode: screen }', true], ['#mark { backdrop-filter: blur(5px) }', true]])) {
+        const sheet = await page.addStyleTag({ content: css });
+        assert.deepEqual((await metalWindows(page, 0, 8, 8, 1, false, false, false, true)).filter(w => w.kind === 'page').map(w => w.blocked), [blocked], css);
+        assert.equal((await metalWindows(page, 0, 8, 8, 1)).find(w => w.kind === 'page').blocked, true, css);
+        assert.deepEqual((await metalLayers(page, 8, 8, 1, 0, false, false, [], true))?.frames.map(f => f.length), blocked ? undefined : [1, 1, 2, 2, 2, 2, 1, 1], css);
+        await sheet.evaluate(el => el.remove());
+      }
       // Refuse the whole plan on an unsupported layer, even after reading earlier clips' animations.
       for (const css of ['#inset { object-fit: scale-down !important }', '#inset { mix-blend-mode: multiply !important }',
         '#mark { filter: contrast(.8) }', '#mark { mix-blend-mode: screen }', '#mark { backdrop-filter: blur(5px) }',
@@ -65,6 +74,26 @@ test('flat video layers use the film clock for placement and the source clock fo
       await page.evaluate(() => { document.body.style.borderRadius = '50%'; });
       assert.equal(await metalLayers(page, 8, 8, 1), null);
       assert.equal(await metalWindows(page, 0, 8, 8, 1), null);
+    } finally { await session.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Metal draws the incoming picture at a rounded cut and keeps its original source clock', ffmpeg, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-metal-cut-'));
+  try {
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=gray:s=160x90:r=30:d=2',
+      '-c:v', 'libx264', '-preset', 'ultrafast', join(dir, 'shot.mp4')]);
+    const timeline = filmHtml({ stage: { w: 160, h: 90 }, tracks: [
+      { clips: [{ id: 'tail', src: 'shot.mp4', time: [0, 32 / 30] }, { id: 'next', src: 'shot.mp4', time: [0.5, 1], at: 1.067 }] },
+    ] });
+    const session = await open(dir, { timeline });
+    try {
+      const { page, meta } = session.film;
+      const { frames } = await metalLayers(page, 2, 30, meta.duration, 31);
+      assert.deepEqual(frames.map(frame => frame.map(l => l.id)), [['tail'], ['next']]);
+      assert.equal(frames[1][0].time, 500000 + SEEK_NUDGE_SECONDS * 1e6);
+      const next = await metalLayers(page, 1, 30, meta.duration, 33);
+      assert.equal(next.frames[0][0].time, 533000 + SEEK_NUDGE_SECONDS * 1e6);
     } finally { await session.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -7,7 +7,7 @@ import { lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { _electron as electron } from 'playwright-core';
 import { filmHtml } from '../../../plugins/film/lib/film-doc.mjs';
-import { DESKTOP, buildShell, benchDir, prepare } from './app.mjs';
+import { DESKTOP, buildShell, benchDir, inStudio, prepare } from './app.mjs';
 import { launcherEnvironment, loginShellEnvironment } from '../src/environment.mjs';
 
 if (!process.argv.includes('--no-build')) buildShell();
@@ -45,6 +45,7 @@ try {
   assert.ok(response.ok);
   const id = (await response.json()).project.id;
   const home = await windowAt(run.origin);
+  await inStudio(app.context(), run.origin);
   await home.waitForFunction(() => window.openfilmNative?.tabs);
   await home.evaluate(id => {
     localStorage.setItem('openfilm.language', 'zh-CN');
@@ -65,19 +66,19 @@ try {
   });
   const menu = page.getByRole('menu').first();
   const prompt = page.locator('[data-prompt-shell]');
-  await prompt.getByText('描述你的影片，/ 选技能，@ 引用', { exact: true }).waitFor();
+  await prompt.getByText('描述你的影片，@ 引用资产，/ 选工具', { exact: true }).waitFor();
   await prompt.getByRole('button', { name: '添加', exact: true }).click();
-  await menu.getByText('引用到对话', { exact: true }).waitFor();
+  await menu.getByText('添加文件或图片', { exact: true }).waitFor();
+  await menu.getByText('添加文件夹', { exact: true }).waitFor();
+  assert.equal(await menu.getByRole('menuitem').count(), 2);
   await menu.screenshot({ path: join(dir, 'chat-references.png'), animations: 'disabled' });
-  const local = join(dir, '外拍素材');
-  mkdirSync(local);
-  writeFileSync(join(local, 'one.txt'), 'local');
-  await app.evaluate((_, path) => { globalThis.mediaMenuPath = path; }, local);
-  await menu.getByText('本机文件夹…', { exact: true }).click();
-  const folderPill = prompt.locator('[data-pill-kind="file"]');
-  await folderPill.locator('.lucide-folder-open').waitFor();
-  assert.equal(await folderPill.textContent(), '外拍素材');
-  await app.evaluate(() => { globalThis.mediaMenuPath = null; globalThis.mediaMenuPicks = []; });
+  await page.keyboard.press('Escape');
+  await prompt.locator('[data-prompt-editor]').click();
+  await page.keyboard.type('@');
+  await page.locator('[data-prompt-menu]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Backspace');
+  await page.locator('.openfilm-composer-tool[aria-label="资产"]').waitFor();
   const blankItems = ['ctxmenu-new-folder', 'ctxmenu-import-copy', 'ctxmenu-import-link'];
   const expectBlank = async (target, options = {}) => {
     await target.click({ button: 'right', ...options });
@@ -90,13 +91,14 @@ try {
   };
   const empty = page.getByText('还没有媒体', { exact: true });
   await page.evaluate(() => {
-    window.openfilmDesktop.setPlacement({ side: 'left', libraryDock: 'left' });
+    window.openfilmDesktop.setPlacement({ side: 'left', libraryDock: 'top' });
     window.openfilmDesktop.setAssetsOpen(true);
   });
   await empty.waitFor();
   const placeholder = empty.locator('..');
   // Both the full-size placeholder and its nested text/icon must behave like blank space.
-  for (const target of [placeholder, empty, placeholder.locator('p'), placeholder.locator('svg').first()]) {
+  const icon = placeholder.locator('svg').first();
+  for (const target of [placeholder, empty, placeholder.locator('p'), ...await icon.isVisible() ? [icon] : []]) {
     await expectBlank(target, target === placeholder ? { position: { x: 10, y: 10 } } : {});
     await closeMenu();
   }
@@ -186,14 +188,88 @@ try {
       }
     }
   }
-  await page.getByRole('button', { name: '收藏', exact: true }).click();
-  /* Favorites lists what the person starred, nothing kept there (f886439e6): no folder to make, nothing to import or
-     link into it, so its blank space has no menu */
-  await page.getByText('暂无收藏', { exact: true }).click({ button: 'right' });
-  await wait(600);
-  assert.equal(await menu.count(), 0, 'Favorites offers nothing to put in it');
+  // The film drawer browses existing assets. Its expand button opens the import controls.
+  const drawer = page.locator('[data-film-library][data-shown]');
+  const files = drawer.locator('[data-film-kind="files"]');
+  assert.equal(await files.innerText(), '文件库');
+  await files.click();
+  await drawer.locator('[data-film-kind="files"][aria-current="page"]').waitFor();
+  assert.equal(await drawer.locator('[data-library-add]').count(), 0);
+  await page.locator('[data-film-whole]').click();
+  const library = page.locator('[data-library-desk][data-library-kind-shown="files"]');
+  await library.locator('[data-library-part="folders"]').waitFor();
+  await library.locator('[data-library-part="boards"]').waitFor();
+  for (const spot of ['recent', 'starred']) await library.locator(`[data-place="${spot}"]`).waitFor();
+  for (const spot of ['projects', 'cat:media']) {
+    assert.equal(await library.locator(`[data-place="${spot}"]`).count(), 0, `Files excludes ${spot}`);
+  }
+  const emptyGrid = library.locator('[data-library-hello]');
+  await emptyGrid.waitFor();
+  assert.ok(await emptyGrid.evaluate(el => el.scrollHeight <= el.clientHeight + 1), 'all import choices fit without scrolling');
+  assert.equal(await emptyGrid.locator('[data-import-mode]').count(), 0);
+  assert.equal(await emptyGrid.getByRole('button').count(), 3);
+  await emptyGrid.locator('[data-library-samples]').waitFor();
+  const source = join(dir, 'library-only.svg');
+  writeFileSync(source, '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="18"><rect width="32" height="18" fill="#678"/></svg>');
+  await app.evaluate((_, path) => { globalThis.mediaMenuPath = path; }, source);
+  const [imported] = await Promise.all([
+    page.waitForResponse('**/api/saved/files/bring'),
+    emptyGrid.locator('[data-first-from="files"]').click(),
+  ]);
+  assert.ok(imported.ok(), await imported.text());
+  assert.equal(imported.request().postDataJSON().mode, 'own');
+  const saved = library.locator('[data-library-body] [data-thing$="/library-only.svg"]');
+  await saved.waitFor();
+  await library.locator('[data-library-add]').first().click();
+  for (const action of ['files', 'folder', 'new', 'board']) await menu.locator(`#ctxmenu-${action}`).waitFor();
+  const linkedFolder = join(dir, 'library-folder');
+  mkdirSync(linkedFolder);
+  writeFileSync(join(linkedFolder, 'child.svg'), readFileSync(source));
+  await app.evaluate((_, path) => { globalThis.mediaMenuPath = path; }, linkedFolder);
+  const [added] = await Promise.all([
+    page.waitForResponse('**/api/saved/files/bring'),
+    menu.locator('#ctxmenu-folder').click(),
+  ]);
+  assert.ok(added.ok(), await added.text());
+  assert.equal(added.request().postDataJSON().mode, 'link');
+  await menu.waitFor({ state: 'hidden' });
+  await saved.click({ button: 'right' });
+  for (const action of ['name', 'star', 'move', 'put']) await menu.locator(`#ctxmenu-${action}`).waitFor();
+  assert.equal(await menu.locator('#ctxmenu-asset').count(), 0);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Control+BracketLeft');
+  await drawer.waitFor();
+  await page.evaluate(() => window.openfilmDesktop.setAssetsOpen(false));
+  const local = join(dir, '外拍素材');
+  mkdirSync(local);
+  writeFileSync(join(local, 'one.txt'), 'local');
+  await app.evaluate((_, path) => { globalThis.mediaMenuPath = path; }, local);
+  await prompt.locator('[data-composer-add]').click();
+  const [linked] = await Promise.all([
+    page.waitForResponse('**/files/bring'),
+    menu.getByText('添加文件夹', { exact: true }).click(),
+  ]);
+  assert.ok(linked.ok(), await linked.text());
+  assert.equal(linked.request().postDataJSON().mode, 'link');
+  assert.deepEqual((await linked.json()).landed, ['assets/外拍素材']);
+  const heldFolder = prompt.locator('[data-held-file="外拍素材"][data-state="ready"]');
+  await heldFolder.locator('.lucide-folder-open').waitFor();
+  assert.equal((await heldFolder.textContent()).trim(), '外拍素材');
+  await prompt.locator('[data-composer-add]').click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    menu.getByText('添加文件或图片', { exact: true }).click(),
+  ]);
+  const [uploaded] = await Promise.all([
+    page.waitForResponse('**/files/bring'),
+    chooser.setFiles(join(local, 'one.txt')),
+  ]);
+  assert.ok(uploaded.ok(), await uploaded.text());
+  assert.equal(uploaded.request().postDataJSON().mode, 'link', 'no picture: by its address');
+  assert.equal(readFileSync(join(film, 'assets', 'one.txt'), 'utf8'), 'local');
   assert.deepEqual(errors, []);
-  console.log('Media menus passed: empty background/text/icon, file and folder pickers, new-folder input, file/folder menus, populated background, list header, empty folder, no search results, and Favorites with nothing to add.');
+  console.log('Media menus passed: project files and folders, blank areas, search, global file navigation, import, file actions and chat attachments.');
   console.log(`Media menu artifacts: ${dir}`);
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({ path: join(dir, 'failed.png') }).catch(() => {});

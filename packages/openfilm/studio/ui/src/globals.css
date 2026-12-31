@@ -34,8 +34,8 @@
   --radius-lg: 16px;
   --bg-topbar-popover: var(--bg-raised);
 
-  /* Popup menus: a menu, a context menu, a dropdown's list, everywhere one size, measured off the Claude app's menus
-     (a 2x screenshot, pixel for pixel): the system's own type (SF Pro on a Mac), a card a step lighter than what it
+  /* Popup menus: a menu, a context menu, a dropdown's list, everywhere one size:
+     the system's own type (SF Pro on a Mac), a card a step lighter than what it
      opens over with a hairline edge, 28 px rows whose content starts 15 px in, an icon in a 20 px box (16 px of ink,
      a 1.3 px line) 8 px before the words, lines inset as far as the content. The .of-menu classes below draw it; the
      colors per theme. */
@@ -71,10 +71,16 @@
   --overlay-line: var(--border-strong);
   --dialog-side: var(--bg-panel);
   --dialog-main: var(--bg-raised);
+  /* Settings' window: one sheet, its side a breath darker, a hairline between two rows (apps/desktop/src/account/style.css
+     has the line again, for the account's own frame) */
+  --settings-side: #fafafa;
+  --settings-page: #ffffff;
+  --settings-line: rgb(0 0 0 / 0.07);
+  --segment-on: #ffffff;
   /* every dialog, large or small, Studio's or the Community's: the shade over the page under it, then its surface
      (--dialog-bg, which a side page or the Community's frame does not change as they do --dialog-main) with this edge
      and this shadow (River, 2026-12-05: dialogs' backdrops and colours were all different) */
-  --dialog-shade: rgb(0 0 0 / 0.5);
+  --dialog-shade: rgb(0 0 0 / 0.6);
   --dialog-bg: var(--bg-raised);
   --dialog-line: var(--border);
   --dialog-shadow: 0 24px 64px -12px rgb(0 0 0 / 0.5), 0 4px 16px rgb(0 0 0 / 0.14);
@@ -101,6 +107,7 @@
 
   --accent: #006b73;
   --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --text-marked: color-mix(in srgb, var(--text) 12%, transparent);
   --on-accent: #ffffff;
   --switch-on: #007d85;
   --bg-picked: var(--bg-selected);
@@ -109,6 +116,8 @@
   --ok: #176a3b;
   --warn: #914d05;
   --err: #b92d28;
+  /* a like that is on, wherever a heart is */
+  --like: #e0294a;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05), 0 1px 3px rgba(0, 0, 0, 0.05);
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.12), 0 4px 8px rgba(0, 0, 0, 0.055);
@@ -195,7 +204,11 @@
   /* large windows use the panel color for the sidebar and the raised color for the page */
   --dialog-side: var(--bg-panel);
   --dialog-main: var(--bg-raised);
-  --dialog-shade: rgb(0 0 0 / 0.5);
+  --settings-side: #1d1d1d;
+  --settings-page: #202020;
+  --settings-line: rgb(255 255 255 / 0.065);
+  --segment-on: #4a4a4c;
+  --dialog-shade: rgb(0 0 0 / 0.76);
   --dialog-bg: var(--bg-raised);
   --dialog-line: var(--border);
   --dialog-shadow: 0 24px 64px -12px rgb(0 0 0 / 0.5), 0 4px 16px rgb(0 0 0 / 0.14);
@@ -224,6 +237,7 @@
   /* what is picked: words in this cyan, plainly apart from the others' white */
   --accent: #00bec8;
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --text-marked: color-mix(in srgb, var(--text) 20%, transparent);
   --on-accent: #00262a;
   --switch-on: #009aa4;
   --bg-picked: var(--bg-selected);
@@ -232,6 +246,7 @@
   --ok: #4cc27a;
   --warn: #f0b03c;
   --err: #f2665f;
+  --like: #ff4560;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.3);
   --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.5), 0 4px 10px rgba(0, 0, 0, 0.3);
@@ -248,7 +263,7 @@
   --menu-badge: #3b3b3b;
   --menu-switch-off: #595959;
   --menu-segment: #4b4b4b;
-  /* as the Claude app's sidebar draws them (rgb 49 51 52, 66 67 68, 79 81 82; its … pressed 105 106 107) */
+  /* the sidebar's own (rgb 49 51 52, 66 67 68, 79 81 82; its … pressed 105 106 107) */
   --nav-hover: rgb(49, 51, 52);
   --nav-selected: rgb(66, 67, 68);
   --nav-selected-hover: rgb(79, 81, 82);
@@ -341,6 +356,12 @@ body {
   }
 }
 
+/* A name being changed where it is read, wherever that is: no box and no ring round it. The words taken in hand are lit,
+   and what it is the name of keeps the ground it has when it is pointed at. */
+:root { --name-lit: light-dark(#b3d7ff, #3f638b); }
+.of-rename { outline: none; box-shadow: none; user-select: text; }
+.of-rename::selection { background: var(--name-lit); text-shadow: none; }
+
 ::-webkit-scrollbar {
   width: 9px;
   height: 9px;
@@ -358,6 +379,14 @@ body {
   background: var(--text-faint);
   background-clip: padding-box;
 }
+/* a page that asks for the bar that lies over it (ScrollThumb): its own is put away with `scrollbar-width: none`. What
+   scrolls inside such a page asks for itself */
+@property --page-bar { syntax: '<integer>'; inherits: false; initial-value: 0; }
+/* a page's bar that is there while the pointer is on the page, and thinner */
+.quiet-scroll::-webkit-scrollbar { width: 12px }
+.quiet-scroll::-webkit-scrollbar-thumb { border-width: 4px; background-color: transparent }
+.quiet-scroll:hover::-webkit-scrollbar-thumb { background-color: var(--border-strong) }
+.quiet-scroll::-webkit-scrollbar-thumb:hover { background-color: var(--text-faint) }
 
 /* ── keyframes ── */
 /* the desktop dialog's drawn window: its playhead walks the timeline */
@@ -452,6 +481,8 @@ html[data-focus-nav='tab'] :where(a, button, [role='button'], select, summary):f
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
+  /* a motion stopped on its way, for its picture (a card of the library's): nothing moves, so it stays where it is */
+  [data-posed] { animation-duration: var(--posed) !important; }
 }
 
 .skeleton {
@@ -497,7 +528,7 @@ html[data-focus-nav='tab'] :where(a, button, [role='button'], select, summary):f
  * Split mode's cursor: a slanted razor blade (pressing cuts, and the hand should say so). Measured, keep as is:
  * 28px (at 24 it reads as a white dot), slanted 32° (upright it is a white bar), hotspot (9,11) on the cutting
  * edge, white body with black outline and slot so it shows on every block color.
- * Before .tl-playhead-hot: on the playhead's ±4px the press scrubs, so that cursor must win.
+ * Before [data-tl-playhead-hot]: on the playhead's ±4px the press scrubs, so that cursor must win.
  */
 .tl-blade,
 .tl-blade * {
@@ -507,13 +538,20 @@ html[data-focus-nav='tab'] :where(a, button, [role='button'], select, summary):f
     crosshair !important;
 }
 
-/* Blocks carry their own cursor inline, so near the playhead and while scrubbing the whole subtree is held. */
-.tl-playhead-hot,
-.tl-playhead-hot *,
-body.tl-scrubbing,
-body.tl-scrubbing * {
-  cursor: col-resize !important;
+/* A clip that has just gone in from the Library: lit for a moment where it lies. */
+.tl-placed { animation: tl-placed 900ms ease-out both; }
+@keyframes tl-placed { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
+
+/* A single hit surface keeps the scrub cursor across clips and iframes. Changing the cursor on
+   every descendant of the page forces a full style pass twice per ruler click on large edits. */
+body[data-tl-scrubbing]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  cursor: col-resize;
 }
+body [data-tl-playhead-hot] { cursor: col-resize !important; }
 
 /* Keep the reference-selection cursor while dragging beyond the ruler. */
 body.tl-pinning, body.tl-pinning * { cursor: crosshair !important; }
@@ -661,6 +699,10 @@ body.tl-pinning, body.tl-pinning * { cursor: crosshair !important; }
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
+
+/* a name being edited where it stands (lib/name-in-place): an empty place of a title bar is elsewhere too, and one that
+   drags the window would hear no press */
+:root[data-host-titlebar]:has([data-name-in-place]) :is(*, *::before, *::after) { -webkit-app-region: no-drag !important; app-region: no-drag !important; }
 
 /* while a file from the computer is dragged over Studio (ProjectView), pictures drawn in frames let it through: dropped
    on a frame, the browser would open the file in it instead of Studio importing it */
@@ -885,6 +927,7 @@ html[data-file-drag] iframe { pointer-events: none; }
    there draws a selection box and what is in it is reached as anywhere else */
 .openfilm-canvas .react-flow__node-frame { pointer-events: none !important; }
 .openfilm-canvas .react-flow__node-frame .cv-group-head,
+.openfilm-canvas .react-flow__node-frame .react-flow__handle.source,
 .openfilm-canvas .react-flow__node-frame .react-flow__resize-control { pointer-events: auto; }
 .openfilm-canvas .react-flow__edge-textbg { rx: 6; }
 
@@ -984,7 +1027,7 @@ html[data-file-drag] iframe { pointer-events: none; }
   gap: var(--menu-gap);
   width: 100%;
   min-height: var(--menu-row-h);
-  /* a pixel under the words: they sit half a pixel above the line's middle, as Claude's do */
+  /* a pixel under the words: they sit half a pixel above the line's middle */
   padding: 0 var(--menu-row-px) 1px;
   border-radius: var(--menu-row-radius);
   color: var(--menu-text);

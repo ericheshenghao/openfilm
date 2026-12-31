@@ -4,12 +4,15 @@
  * plugins'. The film's are the film library's (plugins/film/src/lib/film-references.test.ts), a board's node the
  * canvas's.
  */
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lookup } from '../i18n/index.ts';
 import { commandOfOwn, factsOf, OWN_KIND_OWNER, referenceOf, studioRefOf } from './own-references.ts';
 import { clock, readReference, referenceIntoPart, referenceOutOfPart } from './references.ts';
 import type { StudioRef } from './host.ts';
+
+// These card snapshots use English regardless of the OS language.
+beforeEach(t => { if (typeof navigator !== 'undefined') t.mock.getter(navigator, 'languages', () => ['en']); });
 
 
 const file: StudioRef = { kind: 'file', path: 'assets/image/logo.png', fileKind: 'image', w: 1200, h: 400 };
@@ -25,6 +28,8 @@ test('a file: its link, what the agent is told of it, its pill and its card', ()
   assert.equal(studioRefOf({ ...r, owner: 'local/grade' }), null);
   /* the chat's own pill of a file of the project is that file */
   assert.deepEqual(studioRefOf({ owner: '', kind: 'file', link: 'assets/a.png' }), { kind: 'file', path: 'assets/a.png', fileKind: '' });
+  assert.deepEqual(studioRefOf({ owner: 'library', kind: 'file', link: 'assets/a.png', data: { kind: 'file', path: '../../assets/a.png', fileKind: 'image' } }),
+    { kind: 'file', path: 'assets/a.png', fileKind: 'image' }, 'one pointed at in a timeline, shown in the project itself');
   /* in each of Studio's languages */
   for (const [language, title] of [['zh-CN', '文件'], ['ja', 'ファイル'], ['ko', '파일'], ['es', 'Archivo']]) {
     assert.equal(lookup('references.title.file', language as 'zh-CN'), title);

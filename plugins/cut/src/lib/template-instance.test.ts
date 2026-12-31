@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filledTemplate, fillFor, filmLength, filmTemplate, isSlotSrc, markedClips, placeFrame, retimedTemplate, schemeColor, templateFolderOf, templateMark, templateMarks, templateOf, templateOfFolder, templateSlots, TEMPLATE_ATTR, withPlaceFrame } from './template-instance.ts';
+import { filmLength } from '@openfilm/film/page';
+import { filledTemplate, fillFor, filmTemplate, isSlotSrc, markedClips, placeFrame, retimedTemplate, schemeColor, templateFolderOf, templateMark, templateMarks, templateOf, templateOfFolder, templateSlots, TEMPLATE_ATTR, withPlaceFrame } from './template-instance.ts';
 
 const mark = (m: string, extra: Record<string, string> = {}) => ({ [TEMPLATE_ATTR]: m, ...extra });
 const tracks = [
@@ -155,4 +156,7 @@ test('a color in a scheme', () => {
   assert.equal(schemeColor('mono', 'rgb(255, 0, 0)'), '#808080');
   assert.equal(schemeColor('warm', 'not a color'), null);
   assert.match(schemeColor('cool', '#ff9a3c')!, /^#[0-9a-f]{6}$/);
+  assert.equal(schemeColor('mono', 'rgba(255, 0, 0, 50%)'), '#80808080', 'a percentage alpha is a fraction');
+  assert.equal(schemeColor('mono', 'rgb(255 0 0 / 50%)'), '#80808080', 'in the space syntax too');
+  assert.equal(schemeColor('mono', 'rgb(300, 0, 0)'), '#808080', 'channels clamp to 255');
 });

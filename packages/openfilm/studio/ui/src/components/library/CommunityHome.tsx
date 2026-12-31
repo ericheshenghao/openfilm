@@ -1,16 +1,17 @@
-/** The Community home, tutorials and creator profiles. */
+/** Community articles and creator profiles. */
 import * as React from 'react';
-import { ArrowLeft, ArrowRight, ArrowUpDown, ArrowUpRight, BadgeCheck, Bookmark, Building2, CalendarDays, ChevronRight, Clapperboard, Copy, Ellipsis, Flag, Globe, Heart, Info, Link2, MapPin, MessageCircle, Paintbrush, Pause, Play, Plus, Upload, UserRound, X, type LucideIcon } from 'lucide-react';
+import { ArrowUpDown, BadgeCheck, Building2, CalendarDays, ChevronRight, Clapperboard, Copy, Ellipsis, Flag, Globe, Heart, Info, Link2, MapPin, MessageCircle, Paintbrush, Plus, UserRound, X, type LucideIcon } from 'lucide-react';
 import { ARTICLE_ICON, AssetsIcon, FILM_ICON, PLUGIN_ICON, SKILL_ICON } from '../feature-kinds';
 import { WEBSITE, contactId, linkWords, platformName, platformOf, type SocialPlatform } from '@/lib/social-links';
 import { Toast, useToast } from '../Toast';
 import { SocialIcons, SocialMark, useLeave } from './SocialLinks';
 import { useLanguage, useT } from '@/i18n';
 import type { CommunityTutorial } from '@/lib/community-tutorials';
-import { orderedHomeSections, type HeroSlide } from '@/lib/community-featured';
+import { sideHistory } from '@/lib/side-history';
 import { ArticlePage } from './ArticlePage';
 import { ShareButton } from '../ShareButton';
 import { ArticlesPage, ArticleTile, PostColumn } from './ArticlesPage';
+import { CreatorBadges } from './CreatorBadges';
 import { ProfileSettings } from './ProfileSettings';
 import { makerName, byOpenFilm } from '@/lib/library';
 import { askPublishKind, nameTyped, shareApi, type CommunityPerson, type CommunityProfile, type CommunityProfileWords } from '@/lib/community-share';
@@ -20,28 +21,17 @@ import { useSocial } from '@/lib/community-social';
 import { usePublicMaker } from '@/lib/community-profiles';
 import { askedToSignIn, requireAccount } from '@/lib/sign-in-gate';
 import { cached, readCached, setCached } from '@/lib/community-cache';
-import { useSeen } from '@/lib/community-views';
-import { CardPicture } from './CardPicture';
-import { HERO_SLIDE_MS, slideClock } from '@/lib/slide-clock';
 import { ContextMenu } from '../ContextMenu';
-import { backgroundCss, backgroundOf } from '@/lib/profile-backgrounds';
+import { backgroundOf } from '@/lib/profile-backgrounds';
 import { BackgroundView } from './ProfileBackgrounds';
-import { SidePageMenuButton, useSidePageLead } from '../SidePage';
-import { CommunityPageHead } from '../CommunityFrame';
-import { Shelf, ShelfCards, ShelfSkeleton, SHELF_MOST } from './CommunityShelf';
+import { SidePageMenuButton } from '../SidePage';
 import { MakerPicture, WorkCount } from './WorkPage';
-import { BenchmarkPanel } from './ModelBenchmark';
 import { ReportButton, ReportDialog } from './ReportDialog';
 import { FilmCard as CommunityFilmCard } from './FilmCard';
 import { CollectionGrid } from './FilmCollections';
 import { useCollections } from '@/lib/film-collections';
-import type { FilmExample, PictureLook } from '@/lib/film-pages';
+import type { FilmExample } from '@/lib/film-pages';
 import styles from './CommunityHome.module.css';
-
-export interface HeroTile {
-  key: string; kind: 'film' | 'post' | 'plugin' | 'skill' | 'pack' | 'asset'; title: string; description: string; owner?: string; length?: string | null;
-  src?: string | null; direct?: string; look?: PictureLook; picture?: () => React.ReactNode; mark?: (size: number) => React.ReactNode; onOpen: () => void;
-}
 
 /** A colour of someone's own, the same every time: a hue from their name. */
 const hueOf = (name: string): number => {
@@ -75,146 +65,6 @@ export function Byline({ owner }: { owner?: string | undefined }) {
   );
 }
 
-const HERO_KINDS = {
-  film: { icon: FILM_ICON, label: 'communityHome.heroFilm', action: 'film.watch' },
-  post: { icon: ARTICLE_ICON, label: 'communityHome.heroPost', action: 'communityHome.heroRead' },
-  plugin: { icon: PLUGIN_ICON, label: 'communityHome.heroPlugin', action: 'communityHome.heroDetails' },
-  skill: { icon: SKILL_ICON, label: 'communityHome.heroSkill', action: 'communityHome.heroDetails' },
-  pack: { icon: AssetsIcon, label: 'communityHome.heroPack', action: 'communityHome.heroViewPack' },
-  asset: { icon: AssetsIcon, label: 'communityHome.heroAsset', action: 'communityHome.heroDetails' },
-} as const;
-
-/** Use the cover's colours behind narrow artwork and the icon's own light for tools. */
-function HeroArtwork({ tile, lead = false }: { tile: HeroTile; lead?: boolean }) {
-  const [failed, setFailed] = React.useState<string | null>(null);
-  const Icon = HERO_KINDS[tile.kind].icon;
-  const src = failed === tile.src ? null : tile.src;
-  const contain = tile.kind !== 'film' || (tile.look?.shape ?? 1) < 1;
-  return (
-    <span className={styles.heroArtwork} data-contain={contain || undefined} aria-hidden>
-      {tile.picture ? tile.picture() : src ? (
-        <>
-          <img className={styles.heroBlur} src={tile.look?.lqip ?? tile.direct ?? src} loading={lead ? 'eager' : 'lazy'} alt="" draggable={false} />
-          <CardPicture src={src} direct={tile.direct} look={tile.look} lazy={!lead} onFailed={() => setFailed(src)} />
-        </>
-      ) : (
-        <span className={styles.heroMark}>
-          {tile.mark && <span className={styles.heroGlow}>{tile.mark(112)}</span>}
-          {tile.mark ? tile.mark(lead ? 86 : 68) : <Icon size={lead ? 50 : 32} />}
-        </span>
-      )}
-    </span>
-  );
-}
-
-function HeroByline({ tile }: { tile: HeroTile }) {
-  return (
-    <span className={styles.heroByline}>
-      <Byline owner={tile.owner} />
-      {tile.length && <span>{tile.length}</span>}
-    </span>
-  );
-}
-
-function HeroPicture({ tile, lead = false }: { tile: HeroTile; lead?: boolean }) {
-  const seen = useSeen(tile.kind === 'post' ? tile.key : null);
-  return (
-    <button ref={seen} type="button" className={styles.heroFrame} aria-label={tile.title}
-      data-hero-picture={tile.key} data-hero-kind={tile.kind} onClick={tile.onOpen}>
-      <HeroArtwork tile={tile} lead={lead} />
-      {!lead && <span className={styles.heroCaption}>
-        <span className={styles.ellipsis}>{tile.title}</span>
-        <HeroByline tile={tile} />
-      </span>}
-    </button>
-  );
-}
-
-/** One slide per category, with other works from the same category. The same clock drives turns at every width, even without animations. */
-function Hero({ slides }: { slides: readonly HeroSlide<HeroTile>[] }) {
-  const t = useT();
-  /* Keep the current category when another shelf finishes loading. */
-  const [selected, select] = React.useState<HeroSlide<HeroTile>['section'] | null>(null);
-  const total = slides.length;
-  const index = Math.max(0, slides.findIndex(slide => slide.section === selected));
-  const step = React.useCallback((by: number) => select(slides[(index + by + total) % total]!.section), [slides, index, total]);
-  const { section, lead: tile, preview } = slides[index]!;
-  const [paused, setPaused] = React.useState(() => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const [hidden, setHidden] = React.useState(() => document.hidden);
-  const [held, setHeld] = React.useState(false);
-  const [focused, setFocused] = React.useState(false);
-  const [visible, setVisible] = React.useState(true);
-  const box = React.useRef<HTMLElement>(null);
-  const heading = React.useRef<HTMLButtonElement>(null);
-  React.useEffect(() => {
-    const update = () => setHidden(document.hidden);
-    document.addEventListener('visibilitychange', update);
-    const watch = new IntersectionObserver(([entry]) => setVisible(Boolean(entry?.isIntersecting)));
-    if (box.current) watch.observe(box.current);
-    return () => { watch.disconnect(); document.removeEventListener('visibilitychange', update); };
-  }, []);
-
-  const clock = React.useMemo(() => slideClock(), [tile.key]);
-  const running = total > 1 && !paused && !hidden && visible && !held && !focused;
-  React.useEffect(() => {
-    if (!running) return;
-    clock.run(performance.now());
-    const timer = window.setTimeout(() => step(1), clock.left(performance.now()));
-    return () => { window.clearTimeout(timer); clock.stop(performance.now()); };
-  }, [running, clock, step]);
-
-  const { icon: Icon, label: kind, action } = HERO_KINDS[tile.kind];
-  const showSummary = tile.kind !== 'film' && tile.kind !== 'post' && !!tile.description;
-  const frames = [tile, ...preview];
-  const iconsOnly = frames.every(item => item.mark && !item.src);
-  const layout = iconsOnly ? 'icons' : (section === 'posts' || section === 'skills') ? 'print' : 'stills';
-  const toggle = t(paused ? 'communityHome.heroPlay' : 'communityHome.heroPause');
-  return (
-    <section ref={box} className={styles.hero} aria-label={t('communityHome.heroEyebrow')} data-community-hero={tile.key} data-hero-section={section}
-      onFocus={e => setFocused(e.target.matches(':focus-visible'))} onBlur={() => setFocused(false)}
-      onKeyDown={e => {
-        if (total < 2 || e.altKey || e.metaKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
-        e.preventDefault();
-        // The pictures are replaced on each turn. Keep keyboard focus in the banner.
-        if (e.target instanceof HTMLElement && e.target.hasAttribute('data-hero-picture')) heading.current?.focus({ preventScroll: true });
-        step(e.key === 'ArrowLeft' ? -1 : 1);
-      }}>
-      {tile.look && <span className={styles.heroBackdrop} aria-hidden style={{ backgroundImage: `url("${tile.look.lqip}")` }} />}
-      <div className={styles.heroStory} aria-live={paused || focused ? 'polite' : 'off'}>
-        <div className={styles.heroMeta}>
-          <Icon size={15} aria-hidden />{t(kind)}
-          {showSummary && tile.owner && <span className={styles.ellipsis}>@{tile.owner}</span>}
-        </div>
-        <h1><button ref={heading} type="button" onClick={tile.onOpen} title={tile.title}>{tile.title}</button></h1>
-        {showSummary ? <p>{tile.description}</p> : <HeroByline tile={tile} />}
-      </div>
-      <div className={styles.heroActions}>
-        {total > 1 && <div className={styles.heroSteps}>
-          <button type="button" aria-label={t('communityHome.heroPrev')} title={t('communityHome.heroPrev')} onClick={() => step(-1)}><ArrowLeft size={15} aria-hidden /></button>
-          <button type="button" aria-label={t('communityHome.heroNext')} title={t('communityHome.heroNext')} onClick={() => step(1)}><ArrowRight size={15} aria-hidden /></button>
-          <button type="button" aria-label={toggle} title={toggle} onClick={() => {
-            if (paused) { setHeld(false); setFocused(false); }
-            setPaused(!paused);
-          }}>
-            <svg viewBox="0 0 32 32" className={styles.heroProgress} aria-hidden>
-              <circle key={tile.key} cx="16" cy="16" r="15" pathLength="1"
-                style={{ animationDuration: `${HERO_SLIDE_MS}ms`, animationPlayState: running ? 'running' : 'paused' }} />
-            </svg>
-            {paused ? <Play size={13} fill="currentColor" aria-hidden /> : <Pause size={14} aria-hidden />}
-          </button>
-        </div>}
-        <button type="button" className={styles.heroOpen} onClick={tile.onOpen}>
-          {t(action)}<ArrowUpRight size={15} aria-hidden />
-        </button>
-      </div>
-      <div className={styles.heroArt} data-layout={layout}
-        onPointerEnter={e => { if (e.pointerType === 'mouse') setHeld(true); }} onPointerLeave={() => setHeld(false)}>
-        {frames.map(item => <HeroPicture key={item.key} tile={item} lead={item === tile} />)}
-      </div>
-    </section>
-  );
-}
-
 export function CreatorSearchCaption({ name }: { name: string }) {
   const t = useT();
   const language = useLanguage();
@@ -238,102 +88,6 @@ export function CreatorCard({ name, identity, onOpen }: { name: string; identity
   );
 }
 
-/** The homepage recommendation shows a creator's public identity and catalog totals. */
-function FeaturedCreatorCard({ name, count }: { name: string; count: number }) {
-  const t = useT();
-  const language = useLanguage();
-  const profile = usePublicMaker(name);
-  const handle = profile?.name ?? name;
-  const followers = profile?.followers;
-  return (
-    <button type="button" className={`${styles.creator} ${styles.featuredCreator}`} data-community-creator={handle}
-      onClick={() => showPluginsLine(`author:${handle}`)}>
-      <span className={styles.creatorBanner} style={backgroundCss(backgroundOf(handle, profile?.banner))} aria-hidden />
-      <span className={styles.creatorAvatar}>
-        <MakerPicture name={handle} size={50} avatar={profile?.avatar ?? null} fallback={<MakerMark name={handle} size={50} />} />
-      </span>
-      <span className={`${styles.creatorName} ${styles.ellipsis}`}>{profile?.displayName || makerName(handle)}</span>
-      <span className={styles.creatorStats}>
-        <span>{t(followers === 1 ? 'communityHome.followersOne' : 'communityHome.followersMany').replace('{n}', followers == null ? '—' : compact(followers, language))}</span>
-        <span aria-hidden>·</span>
-        <span>{t(count === 1 ? 'communityHome.searchWorksOne' : 'communityHome.creatorWorks').replace('{n}', compact(count, language))}</span>
-      </span>
-    </button>
-  );
-}
-
-/** The way to publish, at the page's foot. */
-function PublishBand({ onPublish }: { onPublish: () => void }) {
-  const t = useT();
-  return (
-    <section className={styles.publish}>
-      <span className={styles.publishMark}><Upload size={18} strokeWidth={1.8} aria-hidden /></span>
-      <span className={styles.publishText}><b>{t('communityHome.publishTitle')}</b><small>{t('communityHome.publishText')}</small></span>
-      <button type="button" className={styles.primary} onClick={onPublish}>{t('communityHome.publish')}</button>
-    </section>
-  );
-}
-
-export function CommunityHome({ status, waiting = false, heroSlides, films, plugins, skills, assets, makers, homeOrder, posts }: {
-  status: React.ReactNode; heroSlides: readonly HeroSlide<HeroTile>[]; films: readonly React.ReactNode[];
-  /** what orders the shelves is still read (the first time ever, a moment at most): their places, not cards that would move */
-  waiting?: boolean;
-  plugins: readonly React.ReactNode[]; skills: readonly React.ReactNode[];
-  /** packs, as every place lists them (library/CommunityAssets PackCard) */
-  assets: readonly React.ReactNode[];
-  makers: ReadonlyArray<{ name: string; count: number }>;
-  homeOrder?: readonly string[] | undefined;
-  posts: readonly CommunityTutorial[];
-}) {
-  const t = useT();
-  const lead = useSidePageLead();
-  if (waiting) {
-    return (
-      <div className={styles.page} data-community-scroll="" data-community-home="">
-        {/* the banner's place kept, so nothing moves down as it comes (River, 2026-12-05: on each start the page jumped) */}
-        <div className={styles.column}><div className={styles.hero} aria-busy="true" />{lead}{status}<ShelfSkeleton /></div>
-      </div>
-    );
-  }
-  const sections: Record<string, React.ReactNode> = {
-    hero: heroSlides.length ? <Hero slides={heroSlides} /> : null,
-    films: <Shelf title={t('communityHome.films')} all={() => showPluginsLine('examples')}>
-      <ShelfCards grid={styles.gridFilms} cards={films} scroll />
-    </Shelf>,
-    posts: posts.length ? (
-      <Shelf title={t('communityHome.featuredPosts')} all={() => showPluginsLine('tutorials')}>
-        <ShelfCards grid={styles.gridPosts} cards={posts.map(a => <ArticleTile key={`${a.owner}/${a.name}`} article={a} />)} scroll />
-      </Shelf>
-    ) : null,
-    plugins: <Shelf title={t('assetDrawer.tab_plugins')} all={() => showPluginsLine('plugins')}>
-      <ShelfCards grid={styles.gridRows} cards={plugins} scroll />
-    </Shelf>,
-    skills: <Shelf title={t('assetDrawer.tab_skills')} all={() => showPluginsLine('skills')}>
-      <ShelfCards grid={styles.gridRows} cards={skills} scroll />
-    </Shelf>,
-    assets: <Shelf title={t('communityHome.assets')} all={() => showPluginsLine('assets')}>
-      <ShelfCards grid={styles.gridFilms} cards={assets} scroll />
-    </Shelf>,
-    creators: <Shelf title={t('communityHome.creators')} all={() => showPluginsLine('creators')}>
-      <ShelfCards grid={styles.gridCreators} cards={makers.slice(0, SHELF_MOST).map(m => <FeaturedCreatorCard key={m.name} {...m} />)} scroll />
-    </Shelf>,
-    benchmark: <BenchmarkPanel top={6} onAll={() => showPluginsLine('benchmark')} />,
-  };
-  const order = orderedHomeSections(Object.keys(sections), homeOrder);
-  const heroFirst = order[0] === 'hero';
-  return (
-    <div className={styles.page} data-community-scroll="" data-community-home="">
-      <div className={styles.column}>
-        {heroFirst ? sections.hero : null}
-        {lead}
-        {status}
-        {order.slice(heroFirst ? 1 : 0).map((id) => <React.Fragment key={id}>{sections[id]}</React.Fragment>)}
-        <PublishBand onPublish={() => showPluginsLine('publish')} />
-      </div>
-    </div>
-  );
-}
-
 /**
  * The Articles place: every article the Community lists (library/ArticlesPage); one of them by its owner and name
  * (`<owner>/<name>`, its sub-level: a card, a link, 作品管理's "See in the Community") read (library/ArticlePage).
@@ -344,18 +98,6 @@ export function TutorialsPage() {
   const [owner, name] = sub?.split('/') ?? [];
   if (owner && name) return <ArticlePage key={sub} owner={owner} name={name} />;
   return <ArticlesPage />;
-}
-
-export function CreatorsPage({ makers, onMaker }: { makers: ReadonlyArray<{ name: string; count: number }>; onMaker: (name: string) => void }) {
-  const t = useT();
-  return (
-    <div className={styles.page} data-community-scroll="" data-community-creators="">
-      <div className={styles.column}>
-        <CommunityPageHead title={t('communityHome.creators')} note={t('communityHome.creatorsNote')} />
-        <div className={styles.gridCreators}>{makers.map(m => <CreatorCard key={m.name} name={m.name} onOpen={() => onMaker(m.name)} />)}</div>
-      </div>
-    </div>
-  );
 }
 
 /** One thing a maker shared, as their page shows it: its picture, its name, what it is, how many added it, and what opens it. */
@@ -374,7 +116,7 @@ export interface CreatorResource {
   users?: number | null;
   /** it as the Community names it (its likes are counted under it); none: not the Community's */
   entry?: string | null;
-  /** a plugin's or a skill's mark, its row's (they are rows, as Figma lists plugins), and what it does in a line */
+  /** a plugin's or a skill's mark, its row's (they are rows), and what it does in a line */
   icon?: React.ReactNode;
   /** a post: drawn as its card in All (library/ArticlesPage ArticleTile), as the timeline shows it in its tab */
   article?: CommunityTutorial;
@@ -393,7 +135,7 @@ type MakerWords = CommunityProfileWords;
 
 export { SocialMark };
 
-/** An organisation as GitHub shows a company: an @name in it is that maker's page here. */
+/** An organisation: an @name in it is that maker's page here. */
 function companyWords(company: string): React.ReactNode {
   return company.split(/(@[a-z0-9_]{3,30})/g).map((part, i) => (part.startsWith('@')
     ? <button key={i} type="button" className={styles.mention} onClick={() => showPluginsLine(`author:${part.slice(1)}`)}>{part}</button>
@@ -425,7 +167,7 @@ function SocialLink({ href, platform, onCopied, onVisit, wide = false }: { href:
 }
 
 /**
- * The tick of an account OpenFilm vouches for, as X's is: pointed at, what it means in a word; pressed, a card saying
+ * The tick of an account OpenFilm vouches for: pointed at, what it means in a word; pressed, a card saying
  * who it is and why it has it (Esc or a press elsewhere puts it away). OpenFilm's own accounts are the only kind yet.
  */
 export function VerifiedTick({ size = 16, className }: { size?: number; className?: string }) {
@@ -456,7 +198,7 @@ export function VerifiedTick({ size = 16, className }: { size?: number; classNam
   );
 }
 
-/* each sort's mark, at its card's foot (Figma's cards say their kind so) */
+/* each sort's mark, at its card's foot */
 /* as Publish and the Community's chips mark them (feature-kinds) */
 const KIND_MARK: Record<CreatorKind, React.ComponentType<{ size?: number; strokeWidth?: number }>> = { films: FILM_ICON, articles: ARTICLE_ICON, plugins: PLUGIN_ICON, skills: SKILL_ICON, assets: AssetsIcon };
 
@@ -484,7 +226,7 @@ function WorkStats({ resource }: { resource: CreatorResource }) {
 }
 
 /**
- * A film or assets, as Figma's file cards are: its picture (a film plays while pointed at; its length, or how many
+ * A film or assets, a card: its picture (a film plays while pointed at; its length, or how many
  * things, in its corner), then at its foot its kind's mark, its name, its numbers.
  */
 function VisualCard({ resource }: { resource: CreatorResource }) {
@@ -507,7 +249,7 @@ function VisualCard({ resource }: { resource: CreatorResource }) {
   );
 }
 
-/** A plugin or a skill, as Figma lists plugins and skills: its mark in a tile, its name, its numbers, what it does in a line. */
+/** A plugin or a skill, a row: its mark in a tile, its name, its numbers, what it does in a line. */
 function RowCard({ resource }: { resource: CreatorResource }) {
   return (
     <button type="button" className={styles.rcard} onClick={resource.onOpen} data-creator-resource={resource.key}>
@@ -526,8 +268,8 @@ const compact = (n: number, language: string) => new Intl.NumberFormat(language,
 
 
 /**
- * A maker's page, laid out as X lays out a profile: their background across the top (one OpenFilm draws; 3:1, as X's
- * header), their picture over its lower edge at the left, and in the row beside it, at the right, what one does there
+ * A maker's page, laid out as a profile: their background across the top (one OpenFilm draws; 3:1),
+ * their picture over its lower edge at the left, and in the row beside it, at the right, what one does there
  * (another's: More and Follow; one's own: More, Edit profile and the creator studio). Under it, who they are: their name
  * and tick, `@name`, their signature, their words (three lines, "more" for About), where they are and their accounts
  * elsewhere in one quiet line, then how many they follow, follow them and the likes their works have, the counts that
@@ -536,12 +278,11 @@ const compact = (n: number, language: string) => new Intl.NumberFormat(language,
  * sort's tab, that sort alone. A pack is one work. One who has none: one's own page says what to publish first, another's
  * that there is nothing yet.
  */
-export function CreatorPage({ name, resources: given, saved = [], liked = [], profile, account = profile ? true : null, own, signedIn, following, onEdit, onFollow, onPictured, onFollowsChanged }: {
+export function CreatorPage({ name, resources: given, liked = [], profile, account = profile ? true : null, own, signedIn, following, onEdit, onFollow, onPictured, onFollowsChanged }: {
   name: string; resources: CreatorResource[];
-  /** one's own page: what they bookmarked and what they liked (the newest first), each a view of the page beside their
-     works, as X and YouTube keep one's likes and saves on one's own profile; they are the person's alone, so another's
-     page has neither */
-  saved?: CreatorResource[]; liked?: CreatorResource[];
+  /** one's own page: what they liked (the newest first), a view of the page beside their works; it is the person's
+     alone, so another's page has none */
+  liked?: CreatorResource[];
   profile: MakerProfile | null;
   /** whether the name has an account in the Community (null: not known yet, its page being read or not reached, Follow
      shown): one with none is no one, its page saying the account does not exist */
@@ -561,10 +302,10 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
   const t = useT();
   const language = useLanguage();
   const social = useSocial();
-  /* the page's view: their works, or (one's own page) what they bookmarked, or what they liked */
-  const [view, setView] = React.useState<'home' | 'saved' | 'liked'>('home');
+  /* the page's view: their works, or (one's own page) what they liked */
+  const [view, setView] = React.useState<'home' | 'liked'>('home');
   const viewing = own ? view : 'home';
-  const resources = viewing === 'saved' ? saved : viewing === 'liked' ? liked : given;
+  const resources = viewing === 'liked' ? liked : given;
   const kinds = CREATOR_KINDS.filter((k) => resources.some((r) => r.kind === k));
   /* their collections of their films (library/FilmCollections): a tab after their films, in their works' view */
   const everyones = useCollections();
@@ -604,7 +345,7 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
   const follow = () => { if (signedIn || requireAccount('follow', () => change(true), { name: shownName })) change(!following); };
   const links = (profile?.links ?? []).map((href) => ({ href, platform: platformOf(href) }));
   const bio = profile?.bio || (official ? t('communityHome.officialBio') : '');
-  /* their organisation (kept in the profile's headline, ProfileSettings), an @name in it their page, as GitHub's company */
+  /* their organisation (kept in the profile's headline, ProfileSettings), an @name in it their page */
   const company = profile?.headline?.trim() ?? '';
   const background = backgroundOf(name, profile?.banner);
   /* the tab shown: one gone (its last work taken down) is All again */
@@ -626,7 +367,7 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
     </button>
   );
   /* a name with no account in the Community is no one: everything there is an account's (River: "现在我们一切都需要账号的"),
-     so its page says the account does not exist, as X's does, with the way back; OpenFilm's own always is */
+     so its page says the account does not exist, with the way back; OpenFilm's own always is */
   if (account === false && !official && !own) {
     return (
       <div className={styles.page} data-community-scroll="" data-creator-page={name} data-creator-missing="">
@@ -642,7 +383,7 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
             <p className={styles.makerBio}>{t('communityHome.noAccountTitle')}</p>
             <p className={styles.profileHandle}>{t('communityHome.noAccountNote')}</p>
             <div className={`${styles.makerActions} mt-4`}>
-              <button type="button" className={styles.makerEdit} onClick={() => showPluginsLine('featured')} data-creator-missing-back="">{t('communityHome.pageFailedBack')}</button>
+              <button type="button" className={styles.makerEdit} onClick={sideHistory.backToHome} data-creator-missing-back="">{t('communityHome.pageFailedBack')}</button>
             </div>
           </header>
         </div>
@@ -704,6 +445,7 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
               {likes ? <span data-creator-stat="likes"><b>{compact(likes, language)}</b> {t('studio.statLikes')}</span> : null}
             </p>
           ) : null}
+          {signedIn && profile ? <CreatorBadges name={profile.name} own={own} /> : null}
         </header>
         {resources.length || (own && profile) ? (
           <div className={styles.profileTabs}>
@@ -724,7 +466,7 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
             ) : null}
             {own && profile ? (
               <div className={styles.profileSort} role="radiogroup" aria-label={t('communityHome.profileViews')}>
-                {(['home', 'saved', 'liked'] as const).map((v) => (
+                {(['home', 'liked'] as const).map((v) => (
                   <button key={v} type="button" role="radio" aria-checked={viewing === v} onClick={() => { setView(v); setTab('all'); }} data-creator-view={v}>{t(`communityHome.profileView_${v}`)}</button>
                 ))}
               </div>
@@ -734,8 +476,8 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
         <div className={styles.profileBody}>
           {!resources.length && viewing !== 'home' ? (
             <div className={styles.profileEmpty} data-creator-empty={viewing}>
-              <span className={styles.profileEmptyMark} aria-hidden>{viewing === 'saved' ? <Bookmark size={22} strokeWidth={1.6} /> : <Heart size={22} strokeWidth={1.6} />}</span>
-              <p>{t(viewing === 'saved' ? 'communityHome.profileSavedNone' : 'communityHome.profileLikedNone')}</p>
+              <span className={styles.profileEmptyMark} aria-hidden><Heart size={22} strokeWidth={1.6} /></span>
+              <p>{t('communityHome.profileLikedNone')}</p>
             </div>
           ) : !resources.length ? (
             own ? (
@@ -756,7 +498,7 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
               </div>
             )
           ) : (
-            /* All: each sort its own section, in the tabs' order, its first few in its own cards (Figma's Community home);
+            /* All: each sort its own section, in the tabs' order, its first few in its own cards;
                a sort's tab, all of it */
             at === 'all' && tabs.length > 1 ? tabs.map((k) => {
               if (k === 'collections') {
@@ -803,7 +545,7 @@ export function CreatorPage({ name, resources: given, saved = [], liked = [], pr
 }
 
 /**
- * About a maker, as YouTube's About is: all their words, every account elsewhere, then the page's facts (its address
+ * About a maker: all their words, every account elsewhere, then the page's facts (its address
  * to copy, followers, works, likes, where they are, when they joined), and sharing or reporting it.
  */
 function AboutDialog({ name, shownName, profile, bio, links, works, likes, official, own, onClose, link, onSaid }: {

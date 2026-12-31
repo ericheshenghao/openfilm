@@ -1,0 +1,153 @@
+/* The buttons at the page's corner and the card each opens (`--beside`: how far from the corner a button is), a sheet of
+   glass that floats over the page and moves nothing on it. The card on which one chooses how Chat's home looks (HomeStyle,
+   HomeLooks) is drawn here, what OpenSource has on its own in its own style. Its parts are tabs; in each, what is seen is picked
+   by a picture of it, and what is set stands in boxes, a line each. */
+/* On Windows both actions share the native caption buttons' 36px row. */
+.corner, .card { --button-top: 12px; --button-size: 34px; }
+:global([data-host-titlebar-right]) :is(.corner, .card) { --button-top: 3px; --button-size: 30px; }
+:global([data-host-titlebar-right]) .corner button svg { width: 16px; height: 16px; }
+:global([data-host-titlebar-right]) .corner:has([data-home-customize])::after {
+  content: ''; position: absolute; right: -15px; top: 8px; width: 1px; height: 14px;
+  background: color-mix(in srgb, var(--ink, var(--text)) 18%, transparent); pointer-events: none;
+}
+.corner { position: absolute; z-index: 5; top: var(--button-top); right: calc(18px + var(--beside, 0px) + var(--titlebar-right-x, 0px)); -webkit-app-region: no-drag; app-region: no-drag; }
+.corner button { display: grid; place-items: center; width: var(--button-size); height: var(--button-size); border-radius: 50%; color: color-mix(in srgb, var(--text) 70%, transparent); transition: background-color .15s, color .15s, scale .15s; }
+.corner button:is(:hover, [aria-expanded='true']) { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+.corner button:active { scale: .94; }
+/* over a wall it is on glass of its own */
+.corner[data-walled] { --ink: #1b1e25; }
+.corner[data-walled][data-tone='dark'] { --ink: #fff; }
+.corner[data-walled] button { background: color-mix(in srgb, var(--ink) 14%, transparent); color: var(--ink); backdrop-filter: blur(20px) saturate(1.6); }
+.corner[data-walled] button:is(:hover, [aria-expanded='true']) { background: color-mix(in srgb, var(--ink) 25%, transparent); }
+
+.card { --card-top: calc(var(--button-top) + var(--button-size) + 8px); --quiet: color-mix(in srgb, var(--text) 6%, transparent); --line: color-mix(in srgb, var(--text) 9%, transparent); position: absolute; z-index: 6; top: var(--card-top); right: 14px; display: flex; flex-direction: column; width: 360px; max-width: calc(100% - 28px); max-height: calc(100% - var(--card-top) - 14px); overflow: hidden; border-radius: 22px; background: color-mix(in srgb, var(--bg-raised) 82%, transparent); box-shadow: inset 0 0 0 .5px color-mix(in srgb, #fff 60%, transparent), 0 0 0 .5px rgb(0 0 0 / .14), 0 28px 70px -14px rgb(0 0 0 / .36), 0 6px 18px rgb(0 0 0 / .08); color: var(--text); outline: none; transform-origin: calc(100% - 4px - var(--button-size) / 2 - var(--beside, 0px) - var(--titlebar-right-x, 0px)) -14px; animation: unfold .32s cubic-bezier(.32, .72, 0, 1); backdrop-filter: blur(50px) saturate(1.8); -webkit-app-region: no-drag; app-region: no-drag; }
+:global([data-theme='dark']) .card { background: rgb(32 34 37 / .8); box-shadow: inset 0 0 0 .5px rgb(255 255 255 / .2), 0 0 0 .5px rgb(0 0 0 / .5), 0 28px 70px -14px rgb(0 0 0 / .66); }
+.card[data-leaving] { animation: fold .18s cubic-bezier(.4, 0, 1, 1) both; pointer-events: none; }
+@keyframes unfold { from { opacity: 0; transform: scale(.82); } }
+@keyframes fold { to { opacity: 0; transform: scale(.88); } }
+.card > header { display: flex; flex: none; align-items: center; gap: 6px; height: 54px; padding: 4px 14px 0 20px; }
+.card > header > h2 { flex: 1; margin: 0; font-size: 15px; line-height: 24px; font-weight: 600; }
+.card > header > button:not(.reset) { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text-muted); transition: background .14s ease, color .14s ease, opacity .14s ease; }
+.card > header > button:not(.reset):enabled:hover { background: color-mix(in srgb, var(--text) 14%, transparent); color: var(--text); }
+.card > header > button:disabled { opacity: .4; }
+.reset { height: 28px; padding: 0 10px; border-radius: 14px; color: var(--text-muted); font-size: 12.5px; transition: background .14s ease, color .14s ease; }
+.reset:hover { background: var(--quiet); color: var(--text); }
+.inside { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.inside[data-over]::after { content: ''; position: absolute; z-index: 5; inset: 6px; border-radius: 17px; background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 2px var(--accent); pointer-events: none; }
+
+/* one of a few, side by side in a groove: the tabs, and what is chosen in a line of a box */
+.parts, .few > div { display: flex; padding: 2px; border-radius: 16px; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.parts { flex: none; margin: 0 16px 6px; }
+:is(.parts, .few > div) > button { flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 8px; overflow: hidden; border-radius: 14px; color: var(--text); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; transition: background .16s ease, opacity .12s ease; }
+:is(.parts, .few > div) > button:not([aria-selected='true'], [aria-checked='true']):hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+:is(.parts, .few > div) > :is([aria-selected='true'], [aria-checked='true']) { background: var(--menu-segment, var(--bg-raised)); box-shadow: 0 0 0 .5px rgb(0 0 0 / .05), 0 2px 6px rgb(0 0 0 / .14); font-weight: 600; }
+:global([data-theme='dark']) :is(.parts, .few > div) > :is([aria-selected='true'], [aria-checked='true']) { background: rgb(255 255 255 / .2); }
+
+.looks { --page-bar: 1; display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden auto; padding: 12px 16px 20px; scrollbar-width: none; overscroll-behavior: contain; animation: come .22s ease; mask-image: linear-gradient(transparent, #000 7px, #000 calc(100% - 18px), transparent); }
+@keyframes come { from { opacity: 0; } }
+.looks::-webkit-scrollbar { display: none; }
+.looks > * { flex: none; }
+.looks > h3 { display: flex; justify-content: space-between; margin: 22px 4px 8px; color: var(--text-muted); font-size: 12.5px; line-height: 18px; font-weight: 500; }
+.looks > h3 > button { color: var(--text-muted); transition: color .14s ease; }
+.looks > h3 > button:hover { color: var(--text); }
+.looks > h3:first-child { margin-top: 0; }
+.looks > h3 + .colours { margin-top: 4px; }
+.looks > p { margin: 10px 4px 0; color: var(--err); font-size: 12.5px; line-height: 18px; }
+
+/* the home as it comes, small (HomeAir) */
+.comes { display: block; background: radial-gradient(ellipse 46% 60% at 58% 0, color-mix(in srgb, #43b0b9 26%, transparent), transparent), radial-gradient(ellipse 30% 44% at 76% 0, rgb(255 190 140 / .22), transparent), var(--bg-panel); }
+:global([data-theme='dark']) .comes { background: radial-gradient(ellipse 50% 66% at 55% -4%, color-mix(in srgb, #0f7ba2 52%, transparent), transparent), radial-gradient(ellipse 34% 40% at 72% -4%, rgb(60 90 150 / .4), transparent), #111; }
+.plain { display: block; background: var(--bg-panel); }
+:global([data-theme='dark']) .plain { background: #111; }
+/* the faces a title can be written in */
+.drawn strong[data-of='serif'] { font-family: ui-serif, 'New York', Georgia, 'Songti SC', 'Noto Serif CJK SC', SimSun, 'Hiragino Mincho ProN', 'Yu Mincho', AppleMyungjo, serif; }
+.drawn strong[data-of='kai'] { font-family: 'Bradley Hand', 'Segoe Print', 'Ink Free', cursive; }
+.drawn strong[data-of='kai']:lang(zh) { font-family: 'Kaiti SC', STKaiti, KaiTi, 'Songti SC', serif; }
+.drawn strong[data-of='kai']:lang(ja) { font-family: 'YuKyokasho Yoko', 'UD Digi Kyokasho N-R', 'Hiragino Mincho ProN', 'Yu Mincho', serif; }
+.drawn strong[data-of='kai']:lang(ko) { font-family: GungSeo, Gungsuh, AppleMyungjo, Batang, serif; }
+
+.gone { position: absolute; z-index: 4; right: -6px; top: -6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: rgb(60 62 70 / .92); color: #fff; box-shadow: 0 2px 7px rgb(0 0 0 / .3); opacity: 0; transition: opacity .12s ease, background .12s ease; }
+.walls > span:is(:hover, :focus-within) > .gone { opacity: 1; }
+.gone:hover { background: #e0353f; }
+/* ── what stands behind it ── */
+.walls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.walls[data-four] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.walls > span { position: relative; display: grid; }
+.walls button:not(.gone) { position: relative; display: grid; place-items: center; overflow: hidden; aspect-ratio: 16 / 10; border-radius: 13px; background: var(--quiet); color: var(--text-muted); outline: 2.5px solid transparent; outline-offset: 2px; transition: outline-color .14s ease, filter .14s ease, background .14s ease; }
+.walls[data-four] > button { aspect-ratio: 4 / 3; }
+.walls > label { display: grid; gap: 6px; justify-items: stretch; color: var(--text-muted); font-size: 12px; line-height: 16px; text-align: center; cursor: default; }
+.walls > label:has([aria-checked='true']) { color: var(--text); font-weight: 500; }
+.walls > label > button { aspect-ratio: 4 / 3; }
+.walls button > svg:not(:only-child) { position: absolute; z-index: 1; left: 7px; bottom: 6px; color: #fff; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .6)); }
+.walls button:not(.gone):hover { filter: brightness(1.05); color: var(--text); }
+.walls button:not(.gone):active { filter: brightness(.9); }
+.walls button:not(.gone) > :is(img, b, span) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.walls button:not(.gone)::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--text) 22%, transparent); }
+.walls [aria-checked='true'] { outline-color: var(--accent) !important; }
+/* as small as this, by night, four deep lights are one: they are lit up to be told apart */
+:global([data-theme='dark']) .walls button > [data-light] { filter: brightness(1.22) saturate(1.12); }
+/* nothing of one's own is there yet */
+.bring { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px; padding: 12px 18px; border-radius: 14px; background: var(--quiet); color: var(--text-muted); font-size: 12.5px; line-height: 18px; text-align: left; transition: background .14s ease; }
+.bring:hover { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.bring > svg { flex: none; color: var(--text); }
+.bring b { display: block; color: var(--text); font-size: 13.5px; font-weight: 500; line-height: 20px; }
+.colours { display: flex; justify-content: space-between; margin: 14px 4px 0; animation: come .2s ease; }
+.colours button { position: relative; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; box-shadow: inset 0 0 0 .5px color-mix(in srgb, var(--text) 34%, transparent); cursor: pointer; outline: 2.5px solid transparent; outline-offset: 2px; }
+.colours :is([aria-checked='true'], [data-on]) { outline-color: var(--accent); }
+.colours [data-none] { background: radial-gradient(circle at 68% 62%, #a8edf9, transparent 62%), radial-gradient(circle at 24% 40%, #ffd3b0, transparent 60%), #f6fafb; }
+.colours [aria-haspopup] { background: var(--bg-field); color: var(--text-muted); }
+.colours [aria-haspopup][data-on] { color: #fff; filter: none; }
+.colours [data-on] > svg { filter: drop-shadow(0 0 1.5px rgb(0 0 0 / .7)); }
+.colours [aria-haspopup]:is(:hover, [aria-expanded='true']) { color: var(--text); }
+
+/* ── picked by its drawing ── */
+.drawn { display: flex; gap: 10px; }
+.drawn > button { flex: 1 1 0; min-width: 0; color: var(--text); font-size: 12.5px; line-height: 18px; }
+.drawn > button > i { position: relative; display: grid; place-items: center; overflow: hidden; height: 64px; margin-bottom: 7px; border-radius: 13px; background: var(--quiet); font-style: normal; outline: 2.5px solid transparent; outline-offset: 2px; transition: background .14s ease, outline-color .14s ease; }
+.drawn > button:hover > i { background: color-mix(in srgb, var(--text) 10%, transparent); }
+.drawn > [aria-checked='true'] { font-weight: 600; }
+.drawn > [aria-checked='true'] > i { outline-color: var(--accent); }
+.drawn strong { overflow: hidden; max-width: 100%; padding: 0 8px; font-size: 21px; line-height: 32px; font-weight: 500; white-space: nowrap; }
+/* what the surfaces are made of, over a little of a landscape */
+.drawn > [data-glass] > i { background: linear-gradient(#7fa9cf, #c9dbe6 46%, #6f8f78 47%, #3f5f50); }
+.drawn u { width: 72%; height: 26px; border-radius: 9px; box-shadow: 0 4px 10px -3px rgb(0 0 0 / .4); }
+.drawn > [data-glass='glass'] u { background: rgb(255 255 255 / .58); backdrop-filter: blur(6px); }
+.drawn > [data-glass='clear'] u { background: rgb(255 255 255 / .14); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .75); }
+.drawn > [data-glass='solid'] u { background: #fff; }
+:global([data-theme='dark']) .drawn > [data-glass='glass'] u { background: rgb(24 27 32 / .55); }
+:global([data-theme='dark']) .drawn > [data-glass='solid'] u { background: #1c1f21; }
+
+/* ── what is set: a box, a line each, with a hair between two ── */
+.box { border-radius: 14px; background: var(--quiet); }
+.box > * { position: relative; }
+.box > * + *::before { content: ''; position: absolute; left: 14px; right: 0; top: 0; height: 1px; background: var(--line); scale: 1 .5; }
+.slide, .switch, .few { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 0 12px 0 14px; font-size: 13.5px; }
+.slide > span { flex: none; width: 78px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slide > output { flex: none; min-width: 46px; color: var(--text-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.slide > input { flex: 1; min-width: 0; height: 24px; appearance: none; background: none; cursor: pointer; }
+.slide > input::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) var(--at), color-mix(in srgb, var(--text) 16%, transparent) var(--at)); }
+/* one that goes both ways is filled from its middle */
+.slide > input[data-both]::-webkit-slider-runnable-track { background: linear-gradient(90deg, transparent min(var(--at), var(--from)), var(--accent) min(var(--at), var(--from)), var(--accent) max(var(--at), var(--from)), transparent max(var(--at), var(--from))), color-mix(in srgb, var(--text) 16%, transparent); }
+.slide > input::-webkit-slider-thumb { appearance: none; width: 20px; height: 20px; margin-top: -8px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 .5px rgb(0 0 0 / .12), 0 2px 6px rgb(0 0 0 / .28); }
+.switch { justify-content: space-between; }
+.few { justify-content: space-between; }
+.few > span { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.few > div { flex: 0 1 auto; min-width: 0; margin-right: -4px; border-radius: 15px; }
+.few > div > button { height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12.5px; }
+.few[data-alone] { padding: 7px; }
+.few[data-alone] > span { display: none; }
+.few[data-alone] > div { flex: 1; margin: 0; }
+.few[data-alone] button { padding: 0 6px; }
+.said { width: 100%; height: 44px; padding: 0 14px; background: none; color: var(--text); font-size: 14px; outline: none; user-select: text; }
+.box:has(.said:focus) { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.said::placeholder { color: var(--text-faint); }
+/* a box cannot have a hair drawn on a field: its line is over it */
+.box > .said { border-top: 1px solid var(--line); }
+
+.card :is(header > button, .looks > h3 > button, .bring, .parts > button, .few button, .colours button, .walls button, .drawn button, input[type='range']):focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; }
+.parts > button:focus-visible, .few button:focus-visible { outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .card, .looks, .colours { animation: none; }
+  .corner button { transition: none; }
+  .card[data-leaving] { display: none; }
+}

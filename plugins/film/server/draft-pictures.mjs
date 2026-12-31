@@ -203,8 +203,15 @@ export function samplePicturePage({ id, times, vision, look = { filter: 'none', 
     const effects = Object.fromEntries(vision.map((k) => [k, first.getPropertyValue(k).trim()]));
     const held = el.getAnimations();
     /* what its animations change: where it is and how much shows are read frame by frame; what the host draws from it
-       (its vision effects, its grade) is drawn once, still */
-    if (held.some((a) => a.effect instanceof KeyframeEffect && a.effect.getKeyframes().some((k) => Object.keys(k).some((p) => p.startsWith('--'))))) return { reason: 'an animated effect' };
+       (its vision effects, its finish, its grade) is drawn once, still. A number of its own that keyframes move is not
+       in what the browser says of them (getKeyframes), so their rules are read */
+    const numbers = new Set();
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = sheet.cssRules; } catch { continue; }
+      for (const rule of rules) if (rule instanceof CSSKeyframesRule) { if (/--[\w-]+\s*:/.test(rule.cssText)) numbers.add(rule.name); else numbers.delete(rule.name); }
+    }
+    if (c.color || held.some((a) => numbers.has(/** @type {CSSAnimation} */ (a).animationName))) return { reason: 'an animated effect' };
     const r6 = (/** @type {number} */ n) => { const r = Math.round(n * 1e6) / 1e6; return Object.is(r, -0) ? 0 : r; };
     /** @type {PictureFrame[]} */
     const frames = [];
@@ -651,11 +658,11 @@ export async function draftPictureMotion(film, clip) {
   if (look.clipPath !== 'none' && !rectangle) return { reason: 'a clip path' };
   /* the clip alone while it is read and compared: what is under or over it is no part of it */
   await film.page.evaluate(isolatePage, { shown: clip.id, settle: false });
-  try {
-    return await motionOf(film, clip, { look, opacity, rectangle });
-  } finally {
-    await film.page.evaluate(isolatePage, { shown: null, restore: true, settle: false });
-  }
+  const others = () => film.page.evaluate(isolatePage, { shown: null, restore: true, settle: false });
+  /* a page that is gone can't show them: what ended the reading is what is said */
+  const motion = await motionOf(film, clip, { look, opacity, rectangle }).catch(async (error) => { await others().catch(() => {}); throw error; });
+  await others();
+  return motion;
 }
 
 /** draftPictureMotion, every other clip hidden. @param {ProbeFilm} film @param {MotionAsk} clip

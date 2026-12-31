@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { crc32, deflateSync } from 'node:zlib';
-import { blocksEveryRun, composeFrames, COMPOSE_INPUTS, paintedBox, backdropConflicts, composable, compose, composeFilm, composeGraph, composeInputs, composeLayers, composeParts, composePlan, composeRuns, composeWindow, continuousFootage, hasCompositionWindow, linesOf, movedPiece, nv12Footage, p010Turn, pageStates, placed, positionOf, sparseRecording, uprightRaster } from './compose.mjs';
+import { amfCamera, blocksEveryRun, composeFrames, COMPOSE_INPUTS, paintedBox, backdropConflicts, composable, compose, composeFilm, composeGraph, composeInputs, composeLayers, composeParts, composePlan, composeRuns, composeWindow, continuousFootage, hasCompositionWindow, linesOf, movedPiece, nv12Footage, p010Turn, pageStates, placed, positionOf, sparseRecording, uprightRaster } from './compose.mjs';
 import { FootageDecodeError } from './encoder-wait.mjs';
 import { straight } from './direct.mjs';
 import { lookFilter, lookKind, looksDir } from './browser-color.mjs';
@@ -229,7 +229,7 @@ test('moving pages over footage stop planning only after the grid is too expensi
       getAnimations: () => moving ? [{ effect: { getComputedTiming: () => ({ progress: 0 }) } }] : [],
       documentElement: { get outerHTML() { markup++; return f >= 66 && f !== 89 ? 'B' : 'A'; } },
     };
-    const clip = { ...title, el: { style: { visibility: 'visible' }, getAttribute: () => '' }, win: { document: doc } };
+    const clip = { ...title, el: { style: { visibility: 'visible' }, getAttribute: () => '', getAnimations: () => [] }, win: { document: doc } };
     const window = {
       __filmEditor: { stage: { clips: () => [clip] } },
       film: { frame(t) {
@@ -270,7 +270,7 @@ test('new DOM poses can rule out a grid but reuse across planning batches still 
   const read = async (plan) => {
     const calls = [];
     const doc = { querySelector: () => null, documentElement: { outerHTML: '' } };
-    const clip = { ...title, el: { style: { visibility: 'visible' }, getAttribute: () => '' }, win: { document: doc } };
+    const clip = { ...title, el: { style: { visibility: 'visible' }, getAttribute: () => '', getAnimations: () => [] }, win: { document: doc } };
     const window = {
       __filmEditor: { stage: { clips: () => [clip] } },
       film: { frame(t) {
@@ -313,6 +313,31 @@ test('caption motion changes the FFmpeg overlay even while the cue markup stays 
   assert.equal(await opacity(), '1');
   assert.equal(new Set(states.slice(0, 5)).size, 5);
   assert.equal(new Set(states.slice(4)).size, 1, 'the finished fade can still be held');
+});
+
+test('a page clip coming in and going out by its own animation is a new overlay at each frame it moves', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-page-clip-motion-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'sticker.html'), '<!doctype html><body style="margin:0;background:transparent"><div style="width:80px;height:40px;background:#f0c"></div>'
+    + '<script>window.film={duration:2,width:80,height:40,frame(){}}</script></body>');
+  /* as Cut's Animation writes them (clip-motion withPreset): its In filling backwards, its Out timed from its end */
+  const style = 'left: 120px; top: 70px; width: 80px; height: 40px; animation: motion-in-zoom 0.5s linear backwards, '
+    + 'motion-out-fade 0.5s linear calc(var(--clip-length) - 0.5s) forwards';
+  const timeline = filmHtml({ stage: { w: 320, h: 180 }, keyframes: {
+    'motion-in-zoom': 'from { scale: .3; opacity: 0 }', 'motion-out-fade': 'to { opacity: 0 }',
+  }, tracks: [{ clips: [{ id: 'sticker', src: 'sticker.html', at: 1, time: [0, 2], style }] }] });
+  const source = await open(dir, { timeline });
+  t.after(() => source.close());
+  /* four frames a second: off [0, 1), coming in at 1 and 1.25, resting [1.5, 2.5), going out at 2.5 and 2.75 */
+  const states = await pageStates(source.film, 0, 12, 4, 3);
+  const opacity = async (s) => {
+    await source.film.seek(s);
+    return Number(await source.film.page.locator('iframe').evaluate((el) => getComputedStyle(el).opacity));
+  };
+  assert.ok(await opacity(1) < 0.01 && await opacity(2) > 0.99 && await opacity(2.75) < 0.6, 'the clip itself comes in and goes out');
+  const rest = states[6];
+  assert.deepEqual([...states.slice(6, 10)], [rest, rest, rest, rest], 'the pose it rests in is drawn once');
+  assert.equal(new Set([states[4], states[5], rest, states[10], states[11]]).size, 5, `each frame of its way in and out is its own picture: ${[...states]}`);
 });
 
 test('FFmpeg never flattens a caption over a cut in front of its track', ffmpeg, async (t) => {
@@ -514,6 +539,17 @@ test('Upright and inverted Main10 use display axes, exact 2:1 scaling and a post
   }
 });
 
+test('AMF camera selection preserves existing UHD and calibrated non-AVC paths', () => {
+  const shot = layer({ own: { w: 1920, h: 1080 }, regularAVC: true, pixelSizeVerified: true, look: { kind: { codec: 'h264' } } });
+  assert.equal(amfCamera(shot, 'h264_amf', 'win32'), true);
+  assert.equal(amfCamera(shot, 'h264_amf', 'linux'), false);
+  for (const encoder of ['h264_nvenc', 'hevc_amf', 'libx264', 'h264_qsv']) assert.equal(amfCamera(shot, encoder, 'win32'), false);
+  for (const diff of [{ motion: {} }, { nv12: true }, { regularAVC: false }, { pixelSizeVerified: false },
+    { own: { w: 1919, h: 1080 } }, { look: null }, { look: { kind: { codec: 'hevc' } } }]) {
+    assert.equal(amfCamera({ ...shot, ...diff }, 'h264_amf', 'win32'), false);
+  }
+});
+
 test('Windows selects UHD pictures on CUDA or D3D11 before downloading, then shares only identical full-stage downscales', () => {
   const own = { w: 3840, h: 2160 }, size = { w: 1920, h: 1080 };
   const stream = { codec_name: 'hevc', width: own.w, height: own.h, pix_fmt: 'yuv420p', field_order: 'progressive',
@@ -626,9 +662,13 @@ test('dense cuts split by input count and preserve the source frame and repeatin
     assert.deepEqual(frames, Array.from({ length: end - from }, (_, i) => from + i));
     const settings = { size: film.stage, scale: 1, rate: { fps, num: fps, den: 1 }, pictures: new Map() };
     if (count > COMPOSE_INPUTS) assert.throws(() => composeGraph(composePlan(film, new Int32Array(end - from), from, from, end, fps, duration), film, settings), /inputs, the limit/);
-    const { inputs } = composeGraph(plain[0].plan, film, settings);
+    const { inputs, graph } = composeGraph(plain[0].plan, film, settings);
     assert.ok(inputs.includes('-filter_complex_threads'));
     assert.equal(inputs.filter((a) => a === '-threads:v').length, inputs.filter((a) => a === '-i').length);
+    // Where the memory holds its threads, the same graph runs with as many as it likes.
+    const free = composeGraph(plain[0].plan, film, { ...settings, roomy: true });
+    assert.equal(free.graph, graph);
+    assert.deepEqual(free.inputs, inputs.filter((a, i) => !/^-(filter_complex_threads|threads:v)$/.test(a) && !/^-(filter_complex_threads|threads:v)$/.test(inputs[i - 1])));
   }
 });
 
@@ -639,7 +679,34 @@ test('excess simultaneous layers are drawn between otherwise composable interval
     [{ a: 0, b: 30, composed: true }, { a: 30, b: 60, composed: false }, { a: 60, b: 90, composed: true }]);
 });
 
-test('a dense cut and an uncut reference deliver the same decoded frames, exact timestamps and audio', ffmpeg, async () => {
+// Exercise real process cancellation without putting shell wrappers ahead of every media tool.
+// A busy machine can time out before the wrapper has even written its PID.
+const rawDecoder = args => args.slice(-7).join(' ') === '-threads:v 1 -f rawvideo -pix_fmt gbrp pipe:1';
+function interceptMedia(t, route) {
+  const active = new Set();
+  for (const [method, tool] of [['spawn', 'ffmpeg'], ['execFile', 'ffprobe']]) {
+    const start = child[method];
+    const mock = t.mock.method(child, method, (command, args, ...rest) => {
+      const replacement = command === tool && Array.isArray(args) && route(command, args);
+      if (!replacement) return start(command, args, ...rest);
+      const { record, program = 'sleep', argv = ['60'] } = replacement;
+      const proc = start(program, argv, ...rest);
+      record.push(proc);
+      active.add(proc);
+      proc.once('close', () => active.delete(proc));
+      return proc;
+    });
+    t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  }
+  syncBuiltinESMExports();
+  t.after(() => { for (const proc of active) proc.kill(); });
+}
+function gone(proc) {
+  assert.ok(proc?.pid, 'the expected child started');
+  assert.throws(() => process.kill(proc.pid, 0), { code: 'ESRCH' });
+}
+
+test('a dense cut and an uncut reference deliver the same decoded frames, exact timestamps and audio', ffmpeg, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'of-dense-cuts-'));
   try {
     const run = (/** @type {string[]} */ args) => execFileSync('ffmpeg', ['-v', 'error', '-nostdin', '-y', ...args], { cwd: dir });
@@ -691,30 +758,19 @@ test('a dense cut and an uncut reference deliver the same decoded frames, exact 
       assert.equal((await draw('target-dense.mp4', 13, 5, true))[1], target[1]);
       assert.ok(Math.min(...psnrFrames(dir, 'target-reference.mp4', 'target-dense.mp4')) > 38);
       const enlarged = await draw('enlarged-reference.mp4', 1, 5, true, 39, 60_000, true);
-      // The second subgraph never produces a frame. The inactivity deadline stops it, then the browser redraws the whole window.
-      const bin = join(dir, 'bin');
-      mkdirSync(bin);
-      writeFileSync(join(bin, 'ffmpeg'), `#!/bin/sh
-case "$*" in
-  *'-threads:v 1 -f rawvideo -pix_fmt gbrp pipe:1')
-    if [ -f "$0.first" ]; then
-      case "$*" in *concat=n=*) touch "$0.joined";; esac
-      echo "$$" > "$0.failed"; exec sleep 30
-    fi
-    touch "$0.first";;
-esac
-PATH=\${PATH#*:} exec ffmpeg "$@"
-`, { mode: 0o755 });
-      const before = process.env.PATH;
-      process.env.PATH = bin + ':' + before;
-      try {
-        assert.equal((await draw('target-recovered.mp4', 13, 5, true, 0, 2500, true))[1], enlarged[1]);
-        assert.ok(existsSync(join(bin, 'ffmpeg.joined')), 'a joined full-stage subgraph took the injected failure path');
-        assert.throws(() => process.kill(Number(readFileSync(join(bin, 'ffmpeg.failed'), 'utf8')), 0), { code: 'ESRCH' });
-        assert.ok(Math.min(...psnrFrames(dir, 'enlarged-reference.mp4', 'target-recovered.mp4')) > 32);
-      } finally {
-        process.env.PATH = before;
-      }
+      // The second joined decoder stalls. Wait for the real first graph on a busy host.
+      const stalled = [];
+      let decoders = 0;
+      interceptMedia(t, (tool, args) => {
+        if (tool === 'ffmpeg' && rawDecoder(args) && ++decoders === 2 && args.some(arg => arg.includes('concat=n='))) {
+          return { record: stalled };
+        }
+      });
+      assert.equal((await draw('target-recovered.mp4', 13, 5, true, 0, 8000, true))[1], enlarged[1]);
+      assert.equal(stalled.length, 1, 'the second joined subgraph took the injected failure path');
+      assert.ok(stalled[0].signalCode, 'the inactivity deadline stopped the blocked decoder');
+      gone(stalled[0]);
+      assert.ok(Math.min(...psnrFrames(dir, 'enlarged-reference.mp4', 'target-recovered.mp4')) > 32);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -817,6 +873,14 @@ test('the memory of a composed part: its readers, its frames and each picture ov
   assert.equal(composeMemory(plan([camera, photo], 8), size), (56 + 80) * px + decoderMemory(size) + 1000 * 800 * 8);
   /* a 4K part with eight captions comes to about 1.2 GB: three of them at once do not fit beside two 4K browsers on 16 GB */
   assert.ok(composeMemory(plan([camera], 8), size) > 1.1 * 2 ** 30 && composeMemory(plan([camera], 8), size) < 1.3 * 2 ** 30);
+  const cut = plan([camera, camera, photo], 8);
+  cut.pieces[0].frames = 15;
+  Object.assign(cut.pieces[1], { first: 15, frames: 15 });
+  const graph = composeMemory(cut, size);
+  assert.equal(composeMemory(cut, size, true), graph - decoderMemory(size), 'Main 10 releases the previous decoder at the cut');
+  cut.pieces[0].frames++;
+  assert.equal(composeMemory(cut, size, true), graph, 'even a single frame of overlap needs both decoders');
+  assert.equal(composeMemory(cut, size), graph, 'the FFmpeg graph keeps both readers');
 });
 
 test('only a confirmed untransformed square raster selects the upscaling graph', () => {
@@ -881,38 +945,37 @@ test('full-stage cuts in one bitrate window keep each visible source frame and c
 
 test('a stalled window encoder and a cancelled packet count release every subprocess', {
   ...ffmpeg, skip: ffmpeg.skip || process.platform !== 'darwin',
-}, async () => {
+}, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'of-window-stop-'));
-  const before = process.env.PATH;
-  const bin = join(dir, 'bin');
-  const ff = join(bin, 'ffmpeg'), probe = join(bin, 'ffprobe');
   const size = { w: 320, h: 180 };
   const film = { stage: size, ground: '0x000000', layers: [] };
   const plan = { frames: 30, pieces: [], pictures: [] };
   const format = { video: ['-c:v', 'libx264', '-threads:v', '1', '-qp', '0'], pix: 'format=yuv420p' };
   const how = { size, rate: { fps: 30, num: 30, den: 1 }, scale: 1, format, pictures: new Map() };
-  const gone = (/** @type {string} */ marker) => assert.throws(() => process.kill(Number(readFileSync(marker, 'utf8')), 0), { code: 'ESRCH' });
+  const encoder = [], producer = [], stopped = [], counts = [];
+  const stalledFile = join(dir, 'stalled-route.mp4');
+  let stop;
+  interceptMedia(t, (tool, args) => {
+    if (tool === 'ffprobe') {
+      if (stop && args.includes('-count_packets')) {
+        queueMicrotask(() => stop.abort());
+        return { record: counts };
+      }
+    } else if (args.at(-1) === stalledFile) {
+      return { record: stopped, program: process.execPath, argv: ['-e', "setInterval(() => console.log('frame=1'), 40)"] };
+    } else if (!stop && args.includes('-pixel_format') && args.includes('gbrp')) {
+      return { record: encoder };
+    } else if (!stop && rawDecoder(args)) {
+      return { record: producer, program: tool, argv: args };
+    }
+  });
   try {
-    mkdirSync(bin);
     mkdirSync(looksDir(), { recursive: true });
-    process.env.PATH = bin + ':' + before;
-    writeFileSync(ff, `#!/bin/sh
-case "$*" in
-  *'-pixel_format gbrp -video_size '*) echo "$$" > "$0.encoder"; exec sleep 30;;
-  *'-threads:v 1 -f rawvideo -pix_fmt gbrp pipe:1') echo "$$" > "$0.producer";;
-esac
-PATH=\${PATH#*:} exec ffmpeg "$@"
-`, { mode: 0o755 });
     await assert.rejects(composeWindow([{ plan }], film, join(dir, 'stuck.mp4'), {
       ...how, signal: AbortSignal.timeout(10_000), encoderTimeoutMs: 2500,
     }), { code: 'ENCODER_STALLED' });
-    gone(ff + '.encoder');
-    gone(ff + '.producer');
-    rmSync(ff);
-    writeFileSync(probe, `#!/bin/sh
-case "$*" in *'-count_packets '*) echo "$$" > "$0.count"; exec sleep 30;; esac
-PATH=\${PATH#*:} exec ffprobe "$@"
-`, { mode: 0o755 });
+    gone(encoder[0]);
+    gone(producer[0]);
     const source = join(dir, 'footage.mp4');
     execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30:duration=1', '-c:v', 'libx264', source]);
     /** @type {import('./direct.mjs').Plan} */
@@ -926,38 +989,19 @@ PATH=\${PATH#*:} exec ffprobe "$@"
       (out, signal) => composeWindow([{ plan }], film, out, { ...how, signal }),
     ];
     // Both file-to-file routes must reap an encoder even if it keeps reporting the same frame.
-    writeFileSync(ff, `#!/bin/sh
-case "$*" in *'/stalled-route.mp4')
-  echo "$$" >> "$0.pids"
-  exec "${process.execPath}" -e "setInterval(() => console.log('frame=1'), 40)"
-  ;;
-esac
-PATH=\${PATH#*:} exec ffmpeg "$@"
-`, { mode: 0o755 });
     const noFrames = { ...how, encoderTimeoutMs: 650, signal: AbortSignal.timeout(10_000) };
-    const stalledFile = join(dir, 'stalled-route.mp4');
     await assert.rejects(compose(plan, film, stalledFile, noFrames), { code: 'ENCODER_STALLED' });
     await assert.rejects(straight(footage, stalledFile, { ...noFrames, ground: film.ground }), { code: 'ENCODER_STALLED' });
-    const stopped = readFileSync(ff + '.pids', 'utf8').trim().split('\n');
     assert.ok(stopped.length >= 2);
-    for (const pid of stopped) assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' });
-    rmSync(ff);
+    for (const proc of stopped) gone(proc);
     for (const [i, encode] of encodes.entries()) {
-      const stop = new AbortController();
+      stop = new AbortController();
       const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(10_000)]);
-      const count = setInterval(() => { if (existsSync(probe + '.count')) stop.abort(); }, 10);
-      try {
-        const file = join(dir, `encoded-${i}.mp4`);
-        await assert.rejects(encode(file, signal), /cancelled/);
-        assert.ok(stop.signal.aborted, 'the packet count was reached');
-        gone(probe + '.count');
-        rmSync(probe + '.count');
-      } finally {
-        clearInterval(count);
-      }
+      await assert.rejects(encode(join(dir, `encoded-${i}.mp4`), signal), /cancelled/);
+      assert.ok(stop.signal.aborted, 'the packet count was reached');
+      gone(counts[i]);
     }
   } finally {
-    process.env.PATH = before;
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -992,6 +1036,22 @@ test('a picture that moves is mapped by perspective from where its box is to whe
   assert.equal(linesOf([1, 1.5, 2, 2.5], 1 / 512), '1+0.5*in');
   assert.equal(linesOf([0, 1, 2, 2, 2], 1 / 512), 'if(lt(in,3),0+1*in,2)');
   assert.equal(linesOf([0, 1, 2, 2, 2], 1 / 512, 1), 'if(lt(in,4),(-1)+1*in,2)');
+});
+
+test('a photo pans by fractions of a pixel through both perspective and the integer overlay', ffmpeg, () => {
+  // A ramp of eight levels per pixel in each axis. At (15, 7) a quarter-pixel move changes each channel by two.
+  const own = { w: 32, h: 18 };
+  for (const [x, y] of [[0, 0], [15, 9]]) {
+    const runs = [-0.25, 0, 0.25].map((dx, i) => [i, i + 1, x + dx, y - dx, own.w, own.h, 1]);
+    const photo = layer({ kind: 'still', own, box: { x, y, ...own }, motion: { runs, fade: null, length: 1, duration: 1 } });
+    const pan = movedPiece({ layer: photo, first: 0, frames: 3, want: 0, frame: 0 }, 1, { w: 64, h: 36 }, 3, 0);
+    assert.ok(pan);
+    const graph = `[1:v]${pan.once},${pan.each}[photo];[0:v][photo]overlay=x=${pan.x}:y=${pan.y}:format=gbrp,crop=1:1:${x + 15}:${y + 7}`;
+    const pixels = execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x36:r=3:d=1,format=gbrp',
+      '-f', 'lavfi', '-i', 'nullsrc=s=32x18:r=3:d=1,format=gbrp,geq=r=8*X:g=8*Y:b=100',
+      '-filter_complex', graph, '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']);
+    assert.deepEqual([...pixels], [122, 54, 100, 120, 56, 100, 118, 58, 100]);
+  }
 });
 
 test('pictures that move, scale and fade are composed by ffmpeg as the page draws them; one that turns is drawn', ffmpeg, async () => {

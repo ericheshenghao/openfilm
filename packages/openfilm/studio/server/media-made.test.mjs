@@ -1,10 +1,12 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fingerprint } from '../../src/media-fingerprint.mjs';
-import { carryMade, madeAnywhere, madeFile, madeView, noteMade, readMade, wordsByFingerprint } from './media-made.mjs';
+import { carryMade, howMade, madeAnywhere, madeFile, madeView, noteMade, readMade, wordsByFingerprint } from './media-made.mjs';
 import { scanProject } from './media-index.mjs';
 import { createProject } from './projects.mjs';
 import { isOutputName } from './providers/common.mjs';
@@ -42,6 +44,10 @@ test('a file made says the words it was asked with, who made it and from what, u
   const record = readMade(root)[await fingerprint(join(root, 'assets/image/hero.png'))];
   assert.deepEqual(record.args, { ratio: '16:9', prompt: 'a fox in snow' });
   assert.deepEqual(record.refs, [{ as: 'ref', path: 'assets/ref/face.png', fp: await fingerprint(join(root, 'assets/ref/face.png')) }]);
+
+  /* and by its print alone, wherever it lies now; what no model made is not said to be made */
+  assert.deepEqual(await howMade(await fingerprint(join(root, 'assets/image/hero.png'))), { words: 'a fox in snow', by: 'fal.ai', model: 'flux-2' });
+  assert.equal(await howMade(await fingerprint(join(root, 'assets/ref/face.png'))), null);
 
   let view = await madeView(root);
   assert.deepEqual(Object.keys(view), ['assets/image/hero.png']);
@@ -166,4 +172,32 @@ test('a file brought in from another project keeps how it was made, under where 
   media(into.path, 'assets/own.png', 5);
   assert.equal(await carryMade(into.path, 'assets/own.png'), false);
   assert.equal(await carryMade(into.path, 'assets/nope.png'), false);
+});
+
+test('a picture made while another program holds the record: those noted before stay', async (t) => {
+  const { path: root } = await createProject('Held');
+  await picture(root, 'first', 1, { prompt: 'one' }, 1000);
+  const read = fs.readFile;
+  const held = (code) => {
+    let left = 1;
+    t.mock.method(fs, 'readFile', async (file, ...rest) => {
+      if (String(file) === madeFile(root) && (code === 'EIO' || left-- > 0)) throw Object.assign(new Error('the file is held'), { code });
+      return read(file, ...rest);
+    });
+    syncBuiltinESMExports();
+  };
+  const letGo = () => { t.mock.restoreAll(); syncBuiltinESMExports(); };
+  t.after(letGo);
+  const words = () => Object.values(readMade(root)).map((m) => m.args.prompt).sort();
+  if (process.platform === 'win32') {
+    held('EBUSY');
+    assert.equal(await picture(root, 'second', 2, { prompt: 'two' }, 2000), 1);
+    letGo();
+    assert.deepEqual(words(), ['one', 'two'], 'waited for');
+  }
+  const was = words();
+  held('EIO');
+  assert.equal(await picture(root, 'third', 3, { prompt: 'three' }, 3000), 0, 'not noted, and the run does not fail');
+  letGo();
+  assert.deepEqual(words(), was);
 });

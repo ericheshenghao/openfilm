@@ -1,0 +1,131 @@
+/* The lines, words and sizes are Settings' own (globals.css --settings-line, components/settings/ui): this document is a
+   frame of its own and cannot read them, so what changes there changes here. It is one column round its middle: the
+   person, their plan's light round their picture, five figures in one line, two months of use, and rows. */
+:root {
+  color-scheme: dark;
+  --ink: light-dark(#1c1c1e, #ececee);
+  --muted: light-dark(#525252, #a3a3a3);
+  --faint: light-dark(#666, #85858b);
+  --edge: light-dark(rgb(0 0 0 / .07), rgb(255 255 255 / .065));
+  --field: light-dark(rgb(0 0 0 / .045), rgb(255 255 255 / .06));
+  --hover: light-dark(rgb(0 0 0 / .03), rgb(255 255 255 / .035));
+  /* a day by how much it used: none, then four steps */
+  --l0: light-dark(#ededee, #2b2b2c);
+  --l1: light-dark(#cbcbcf, #4b4b4f);
+  --l2: light-dark(#97979d, #77777c);
+  --l3: light-dark(#5c5c62, #adadb2);
+  --l4: light-dark(#1d1d1f, #f0f0f2);
+  --focus: light-dark(#0a838b, #46c4cc);
+  font: 13px/1.5 system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme=light] { color-scheme: light }
+* { box-sizing: border-box }
+html, body, main, h2, p, dl, dd { margin: 0 }
+html, body { background: transparent }
+main { display: flow-root; padding: 0 12px; overflow-wrap: anywhere }
+h2 { font-size: 13.5px; font-weight: 500; line-height: 20px }
+p { font-size: 12.5px; line-height: 1.55; color: var(--muted); display: block }
+svg { width: 16px; height: 16px; flex-shrink: 0 }
+
+button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 30px; padding: 0 12px;
+  font: 400 13px/1 system-ui, sans-serif; color: var(--ink); background: none;
+  border: 0; border-radius: 8px; cursor: default; white-space: nowrap; transition: background-color .15s, color .15s;
+}
+button:disabled { opacity: .3 }
+button:enabled:hover { background: var(--field) }
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px }
+button.primary { font-weight: 500; background: var(--ink); color: light-dark(#fff, #17171a) }
+button.primary:enabled:hover { background: light-dark(#3a3a3d, #fff) }
+button.link { height: 24px; padding: 0 2px; font-weight: 400; font-size: 12.5px; color: var(--muted); background: none }
+button.link:enabled:hover { color: var(--ink); background: none }
+button.link svg { width: 14px; height: 14px }
+button.icon { width: 26px; height: 26px; padding: 0; border-radius: 7px; color: var(--muted); background: none }
+button.icon:enabled:hover { color: var(--ink); background: var(--field) }
+
+.between, .actions { display: flex; align-items: center; flex-wrap: wrap }
+.between { justify-content: space-between; gap: 8px 16px }
+.failed { color: var(--ink) }
+
+/* Studio's picture and name are behind this one: 26 to the picture, 104 across, 26 to the name, a line of 29
+   (components/settings/AccountGroup Person). The light goes half as far out again as the picture is wide. */
+header { position: relative; padding-top: 185px; text-align: center }
+.halo { position: absolute; left: 50%; top: 0; width: 156px; height: 156px; margin-left: -78px; pointer-events: none }
+.by { min-height: 21px; font-size: 13px; line-height: 21px; color: var(--faint) }
+.actions { justify-content: center; gap: 8px; margin-top: 18px }
+.actions button { height: 34px; padding: 0 15px; border-radius: 17px; background: var(--field) }
+.actions button:enabled:hover { background: light-dark(rgb(0 0 0 / .08), rgb(255 255 255 / .11)) }
+.actions button.primary { background: var(--ink) }
+.actions button.primary:enabled:hover { background: light-dark(#3a3a3d, #fff) }
+.notice { max-width: 480px; margin: 14px auto 0; font-size: 13px; text-align: center }
+.unknown .notice { margin-top: 18px }
+
+/* five figures side by side */
+.figures { display: flex; margin-top: 30px; padding: 12px 0; border: 1px solid var(--edge); border-radius: 15px }
+.figures div { position: relative; display: flex; flex: 1; flex-direction: column-reverse; min-width: 0; padding: 0 6px; text-align: center; line-height: 19px }
+.figures div + div { border-left: 1px solid var(--edge) }
+.figures dt { overflow: hidden; font-size: 13px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap }
+.figures dd { font-size: 13.5px; font-weight: 500 }
+.figures div:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 8px }
+
+/* two months, a square a day */
+.activity { margin-top: 38px }
+.ways { display: flex; align-items: center; gap: 6px }
+.stamp { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: var(--faint) }
+.stamp button.icon { width: 24px; height: 24px; color: var(--faint) }
+.stamp svg { width: 13px; height: 13px }
+.grid { position: relative; margin-top: 14px }
+.month { display: flex; align-items: center }
+.month + .month { margin-top: 4px }
+.month time { width: 44px; flex-shrink: 0; font-size: 12px; color: var(--faint) }
+.days { display: grid; flex: 1; grid-template-columns: repeat(31, 1fr); gap: 4px }
+.days > * { display: block; width: 100%; height: auto; min-width: 0; padding: 0; aspect-ratio: 1; border-radius: 4px; background: var(--l0) }
+.days > button:enabled:hover { background: var(--l0) }
+.days > i { opacity: .45 }
+.days > .l1, .days > .l1:enabled:hover { background: var(--l1) }
+.days > .l2, .days > .l2:enabled:hover { background: var(--l2) }
+.days > .l3, .days > .l3:enabled:hover { background: var(--l3) }
+.days > .l4, .days > .l4:enabled:hover { background: var(--l4) }
+.days > button:is(:hover, :focus-visible) { outline: 1.5px solid var(--faint); outline-offset: 1px }
+.tip {
+  position: absolute; z-index: 1; display: flex; gap: 8px; padding: 5px 10px; border-radius: 8px; pointer-events: none; opacity: 0;
+  font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--ink);
+  background: light-dark(#fff, #2e2e30); border: 1px solid var(--edge); box-shadow: 0 6px 20px light-dark(rgb(0 0 0 / .1), rgb(0 0 0 / .3));
+}
+.tip span { font-weight: 400; color: var(--muted) }
+.tip.on, .figures div:is(:hover, :focus-visible) .lots { opacity: 1 }
+/* when the credits run out: a word in the middle under the figure, or a line for each kind from the strip's left edge */
+.lots { z-index: 2; top: calc(100% + 19px); left: 50%; translate: -50% }
+.many { display: grid; left: 0; translate: none; grid-template-columns: repeat(3, auto); gap: 2px 12px; padding: 7px 11px; text-align: left }
+.many b { font-weight: 500; text-align: right }
+.line { margin-top: 10px }
+.line .actions { margin: 0 }
+.line .actions button { height: 30px; padding: 0 12px; font-size: 13px }
+/* the first answers are here in a moment, and the page opens whole */
+main.opening { visibility: hidden }
+
+/* pages of the website, a row each; Studio's own go on under them */
+.places { margin-top: 38px }
+.places h2 { margin-bottom: 8px }
+button.row { position: relative; isolation: isolate; display: flex; justify-content: space-between; width: 100%; height: 34px; padding: 0; border-radius: 0; background: none; color: var(--muted) }
+button.row:enabled:hover { color: var(--ink); background: none }
+button.row::after { content: ''; position: absolute; z-index: -1; inset: 0 -12px; border-radius: 8px; transition: background-color .12s }
+button.row:hover::after { background: var(--hover) }
+button.row > svg { width: 14px; height: 14px; color: var(--faint) }
+
+@media (max-width: 560px) {
+  .figures { flex-wrap: wrap; gap: 12px 0 }
+  .figures div { flex: 1 0 33% }
+  .figures div + div { border: 0 }
+  .month time { width: 34px }
+  .days { gap: 2px }
+  .days > * { border-radius: 2px }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tip { transition: opacity .12s }
+  .turning svg { animation: turn .8s linear infinite }
+}
+@keyframes turn { to { rotate: 1turn } }

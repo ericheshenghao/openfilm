@@ -8,29 +8,20 @@
  * its connection).
  */
 import React from 'react';
-import { Clapperboard, Image, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { AudioLines, Clapperboard, Image, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useT } from '@/i18n';
 import { useComfyUI, type ComfyRefusal, type ComfyWorkflow } from '@/lib/comfyui';
 import type { OwnProvider } from '@/lib/providers';
-import { Card } from './ProvidersSection';
+import { Card, type ServiceEntry } from './ProvidersSection';
 import { DialogIdentity } from './DialogIdentity';
 import { ProviderMark } from './ProviderMark';
 import { SettingsButton, SettingsField, settingsError } from './ui';
 
-const chipClass = 'inline-flex h-9 items-center gap-2 rounded-full border px-3.5 text-[14px] transition hover:border-[var(--border-strong)] hover:text-[var(--text)]';
 
-/** Its chip among the services': a dot while it is connected (it has a workflow that runs). */
-export function ComfyUIChip({ provider, onOpen }: { provider: OwnProvider | undefined; onOpen: () => void }) {
-  const t = useT();
+/** The person's ComfyUI among the services: connected while it has a workflow that runs. */
+export function comfyEntry(t: ReturnType<typeof useT>, provider: OwnProvider | undefined): ServiceEntry {
   const on = Boolean(provider?.source);
-  return (
-    <button type="button" onClick={onOpen} data-service-chip="comfyui"
-      className={`${chipClass} ${on ? 'border-[var(--border-strong)] text-[var(--text)]' : 'border-[var(--border)] text-[var(--text-muted)]'}`}>
-      <ProviderMark id="comfyui" size={15} />
-      ComfyUI
-      {on ? <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" aria-label={t('settings.providers.connected')} /> : null}
-    </button>
-  );
+  return { id: 'comfyui', mark: <ProviderMark id="comfyui" size={18} />, name: 'ComfyUI', on, about: (provider?.verbs ?? []).map((verb) => t(`settings.providers.verbs.${verb}`)).join(' · ') };
 }
 
 /** Why a workflow cannot be run, in the person's language when it is one of the usual two refusals. */
@@ -46,9 +37,9 @@ function about(w: Extract<ComfyWorkflow, { kind: string }>, t: (key: string) => 
     ? w.pictures === 0 ? t('settings.comfyui.fromText') : w.pictures === 1 ? t('settings.comfyui.fromFirst') : t('settings.comfyui.fromFrames')
     : w.pictures === 0 ? t('settings.comfyui.fromText') : t('settings.comfyui.fromPictures').replace('{n}', String(w.pictures));
   return [
-    t(w.kind === 'video' ? 'settings.comfyui.video' : 'settings.comfyui.image'),
-    takes,
-    ...(w.prompt ? [] : [t('settings.comfyui.noPrompt')]),
+    t(`settings.comfyui.${w.kind}`),
+    ...(w.prompt || w.pictures ? [takes] : []),
+    ...(w.prompt ? [] : [t(w.kind === 'image' || w.kind === 'video' ? 'settings.comfyui.noPrompt' : 'settings.comfyui.audioPrompt')]),
     ...(w.size ? [`${w.size.width}×${w.size.height}`] : []),
     ...(w.seconds ? [t('settings.comfyui.seconds').replace('{n}', String(w.seconds))] : []),
   ].join(' · ');
@@ -121,7 +112,7 @@ export function ComfyUIDialog({ onChanged, onClose }: { onChanged: () => void; o
         <h3 className="mb-1 mt-7 text-[13px] font-medium text-[var(--text-faint)]">{t('settings.comfyui.workflows')}</h3>
         <div className="flex flex-col divide-y divide-[var(--border)] border-y border-[var(--border)]" data-comfyui-workflows="">
           {state?.workflows.map((w) => {
-            const Icon = w.kind === 'video' ? Clapperboard : Image;
+            const Icon = w.kind === 'video' ? Clapperboard : w.kind === 'image' ? Image : AudioLines;
             return (
               <div key={w.id} data-comfyui-workflow={w.id} className="group flex items-center gap-3 py-3">
                 <Icon size={16} strokeWidth={1.75} className={`shrink-0 ${w.problem ? 'text-[var(--text-faint)]' : 'text-[var(--text-muted)]'}`} />

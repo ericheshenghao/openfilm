@@ -1,91 +1,116 @@
-/** Pinned local inference assets. Small models ship in the package; the general model downloads atomically. */
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
-import { mkdir, rename, rm, open } from 'node:fs/promises';
+/** Model weights are fetched on first use, verified and cached outside the application. */
+import { createReadStream, readFileSync, rmSync, statSync } from 'node:fs';
+import { rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { studioHomeDir } from './locations.mjs';
+import { downloadModel, libraryHost } from './model-download.mjs';
 import { VISION_MODELS } from './vision-models.mjs';
 const require = createRequire(import.meta.url);
 const runtime = dirname(require.resolve('@mediapipe/tasks-vision'));
 const ort = dirname(require.resolve('onnxruntime-web'));
-const bundled = fileURLToPath(new URL('../models/vision/', import.meta.url));
+export const visionCacheDir = (home = studioHomeDir()) => join(home, 'cache', 'vision', '1');
+const cacheFile = (name) => join(visionCacheDir(), name);
+/** Models no version uses any more, taken off the disk when the one in their place has come. */
+const REPLACED = { 'face-regions.tflite': ['face-parse.onnx'] };
+/** Where a model is fetched from, in turn: OpenFilm's own host, which people reach who cannot reach the publishers'
+    (Hugging Face and Google's storage are closed in mainland China), then its publisher. The same pinned bytes. */
+export function visionModelUrls(name) {
+  const own = process.env.OPENFILM_VISION_MODEL_BASE_URL?.replace(/\/+$/, '') || `${libraryHost()}/models/vision`;
+  return [`${own}/${VISION_MODELS[name].sha256}/${name}`, VISION_MODELS[name].url];
+}
 const loading = new Map(),
-  verified = new Set();
+  verified = new Map();
 const downloads = new Map();
 const controllers = new Map();
-/** Stop this home's optional model transfers when Studio closes; verified model files are kept. */
+/** Stop this home's optional model transfers when Studio closes; what came of them is kept, and gone on with next time. */
 export function stopVisionDownloads(home = studioHomeDir()) {
-  const prefix = join(home,'cache','vision','1') + sep;
+  const prefix = visionCacheDir(home) + sep;
   for (const [file,controller] of controllers) if (file.startsWith(prefix)) controller.abort();
 }
+// Recheck replaced or modified files, including models copied in for offline use.
+async function stamp(file) {
+  const info = await stat(file, { bigint: true });
+  return `${info.ino}:${info.size}:${info.ctimeNs}:${info.mtimeNs}`;
+}
 async function valid(file, expected) {
-  if (!existsSync(file)) return false;
-  if (verified.has(file)) return true;
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  if (hash.digest('hex') !== expected) return false;
-  verified.add(file);
-  return true;
+  try {
+    const current = await stamp(file);
+    if (verified.get(file) === current) return true;
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    if (hash.digest('hex') !== expected) return false;
+    verified.set(file, current);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
 }
 export function visionModelStatus() {
   return Object.fromEntries(
-    Object.entries(VISION_MODELS).map(([name, model]) => [
-      name,
-      {
+    Object.entries(VISION_MODELS).map(([name, model]) => {
+      const file = cacheFile(name);
+      const state = downloads.get(file);
+      // Listing checks file size only. Opening the model still verifies its checksum.
+      let ready = false;
+      try { ready = !state && statSync(file, { throwIfNoEntry: false })?.size === model.bytes; } catch { /* unavailable */ }
+      return [name, {
         bytes: model.bytes,
         bundled: model.bundled,
         license: model.license,
-        ready: existsSync(join(bundled, name)) || existsSync(join(studioHomeDir(), 'cache', 'vision', '1', name)),
-        ...(downloads.get(name) ?? {}),
-      },
-    ]),
+        ready,
+        // Keep removal disabled until the worker releases the file, including its final cleanup after rename.
+        ...(loading.has(file) && !state?.downloading ? { downloading: true, received: ready ? model.bytes : 0 } : state),
+      }];
+    }),
   );
+}
+/** Check the whole group first. The editor and store share transfers, so neither may interrupt the other. */
+export function removeVisionFiles(names) {
+  if (names.some(name => !Object.hasOwn(VISION_MODELS, name))) throw new Error('Unknown vision model');
+  const files = names.map(cacheFile);
+  if (files.some(file => loading.has(file))) return false;
+  for (const file of files) {
+    rmSync(file, { force: true });
+    rmSync(`${file}.part`, { force: true });
+    downloads.delete(file);
+    verified.delete(file);
+  }
+  return true;
 }
 export async function visionModel(name) {
   const model = Object.hasOwn(VISION_MODELS, name) ? VISION_MODELS[name] : null;
   if (!model) throw new Error('Unknown vision model');
-  const local = join(bundled, name);
-  if (model.bundled && (await valid(local, model.sha256))) return local;
-  const file = join(studioHomeDir(), 'cache', 'vision', '1', name);
-  if (await valid(file, model.sha256)) return file;
+  const file = cacheFile(name);
+  // Parallel render workers share both the initial integrity check and any download.
   if (!loading.has(file))
     loading.set(
       file,
       (async () => {
-        const controller = new AbortController(); controllers.set(file,controller);
-        downloads.set(name, { downloading: true, received: 0 });
-        const temporary = `${file}.${randomUUID()}.tmp`;
-        let handle;
+        const controller = new AbortController();
+        controllers.set(file, controller);
         try {
-          await mkdir(dirname(file), { recursive: true });
-          const res = await fetch(model.url, { signal: AbortSignal.any([controller.signal,AbortSignal.timeout(600000)]) });
-          if (!res.ok) throw new Error(`Could not download the vision model (${res.status})`);
-          handle = await open(temporary, 'wx');
-          const hash = createHash('sha256');
-          let size = 0;
-          for await (const chunk of res.body) {
-            size += chunk.length;
-            if (size > model.bytes + 1024) throw new Error('Vision model exceeds its download limit');
-            hash.update(chunk);
-            await handle.writeFile(chunk);
-            downloads.set(name, { downloading: true, received: size });
+          if (await valid(file, model.sha256)) {
+            downloads.delete(file);
+            return file;
           }
-          if (hash.digest('hex') !== model.sha256) throw new Error('The vision model download is invalid');
-          await handle.close();
-          handle = null;
-          await rename(temporary, file);
-          verified.add(file);
-          downloads.delete(name);
+          controller.signal.throwIfAborted();
+          downloads.set(file, { downloading: true, received: 0 });
+          await downloadModel({
+            urls: visionModelUrls(name), to: file, bytes: model.bytes, sha256: model.sha256, signal: controller.signal,
+            progress: (received) => downloads.set(file, { downloading: true, received }),
+          });
+          verified.set(file, await stamp(file));
+          for (const old of REPLACED[name] ?? []) await rm(cacheFile(old), { force: true });
+          downloads.delete(file);
           return file;
         } catch (error) {
-          downloads.set(name, { error: error.message });
+          downloads.set(file, { error: error.message });
           throw error;
         } finally {
           controllers.delete(file);
-          await handle?.close();
-          await rm(temporary, { force: true });
         }
       })().finally(() => loading.delete(file)),
     );
@@ -98,6 +123,7 @@ const scripts = new Set([
   'vision-config.mjs',
   'vision-models.mjs',
   'color/live-worker.mjs',
+  'color/draft.mjs',
   'color/ctf.mjs',
   'color/ops.mjs',
   'color/grading.mjs',
@@ -107,9 +133,22 @@ const scripts = new Set([
   /* a page's or a still's grade, drawn as an SVG filter (timeline.mjs), and the parts of a grade's files by their names */
   'color/page-grade.mjs',
   'color/chain.mjs',
+  /* a grade whose numbers move (the film's color-motion.mjs), and how each number is said in a grade's files */
+  'color/moving.mjs',
+  /* one some layers of which work in a part of the picture, or on some colors, alone */
+  'color/placed.mjs',
+  'color/key.mjs',
+  'color/adjust.mjs',
+  'color/edit.mjs',
   /* a style attribute's declarations, which a grade's chain reads */
   'css-declarations.mjs',
 ]);
+/* ordinary video into a grade's working space, and out of it to the screen: what a grade that moves goes through where
+   the project has no file of its own for it */
+const transforms = new Set(['color/transforms/in-rec709.ctf', 'color/transforms/out-rec709.ctf']);
+/* read as this starts, one set with the film's own modules (the film plugin's host.mjs), which ask them for names: never
+   some from before an update and some from after it */
+const texts = new Map([...scripts, ...transforms].map((name) => [name, readFileSync(new URL(name, import.meta.url))]));
 const files = new Set([
   'vision_bundle.mjs',
   'wasm/vision_wasm_module_internal.js',
@@ -128,7 +167,8 @@ export function serveVision(req, res, path, headers = {}) {
   const index = path.lastIndexOf('/__film/');
   if (index < 0) return false;
   const name = path.slice(index + 8);
-  if (!scripts.has(name) && !name.startsWith('vision/')) return false;
+  const text = texts.get(name);
+  if (!text && !name.startsWith('vision/')) return false;
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { allow: 'GET, HEAD' });
     res.end();
@@ -145,9 +185,9 @@ export function serveVision(req, res, path, headers = {}) {
       res.end();
     } else stream.pipe(res);
   };
-  if (scripts.has(name)) {
-    res.writeHead(200, { ...headers, 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(req.method === 'HEAD' ? undefined : readFileSync(new URL(name, import.meta.url)));
+  if (text) {
+    res.writeHead(200, { ...headers, 'content-type': scripts.has(name) ? 'text/javascript; charset=utf-8' : 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(req.method === 'HEAD' ? undefined : text);
     return true;
   }
   const asset = name.slice(7);
@@ -162,7 +202,13 @@ export function serveVision(req, res, path, headers = {}) {
     send(join(runtime, mp), mp.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8');
   else if (onnx && ortFiles.has(onnx))
     send(join(ort, onnx), onnx.endsWith('.wasm') ? 'application/wasm' : 'text/javascript; charset=utf-8');
-  else if (Object.hasOwn(VISION_MODELS, asset))
+  else if (Object.hasOwn(VISION_MODELS, asset)) {
+    // Probing a declared asset must never trigger a download.
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { ...headers, 'content-type': 'application/octet-stream', 'content-length': VISION_MODELS[asset].bytes, 'cache-control': 'no-store' });
+      res.end();
+      return true;
+    }
     void visionModel(asset)
       .then((file) => send(file, 'application/octet-stream'))
       .catch((error) => {
@@ -171,7 +217,7 @@ export function serveVision(req, res, path, headers = {}) {
           res.end(error.message);
         }
       });
-  else {
+  } else {
     res.writeHead(404);
     res.end();
   }

@@ -44,3 +44,18 @@
   border-inline: 1px solid var(--desktop-frame-line);
   pointer-events: none;
 }
+
+/* Passages with a comment (chat-quote-dom.ts): a thin line under those waiting in the composer, the grey of selected
+   words on the one whose comment is open, and a moment's colour on one gone back to. */
+::highlight(of-quote-draft) {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 65%, transparent);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 4px;
+}
+::highlight(of-quote-active) {
+  background-color: var(--text-marked);
+}
+::highlight(of-quote-flash) {
+  background-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}

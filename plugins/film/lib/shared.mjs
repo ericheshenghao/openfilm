@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { FilmPage, FrameError, launch, serve } from './host.mjs';
-import { FILM_FILE, readFilmFile } from './film-doc.mjs';
+import { FILM_FILE, kindOf, readFilmFile } from './film-doc.mjs';
 import { fileOf, readableFile } from 'openfilm/kernel/media-links';
 
 /* where an address the film asks for lives on disk (media-links.mjs), as what reads a film imports it from here */
@@ -12,12 +12,12 @@ import { outerProject, projectAround } from 'openfilm/kernel/project-folder';
 import { Bus, RATE, clipChain } from 'openfilm/kernel/sound-engine';
 import { renderSound } from 'openfilm/kernel/sound-render';
 import {
-  outDir, shown, fmt, hash, kill, renameWithRetry, ffmpeg, write, checkSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
+  outDir, shown, fmt, hash, kill, renameWithRetry, ffmpeg, write, checkSound, curvedSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
 } from 'openfilm/kernel/media-tools';
 
 /* the kernel's media tools (media-tools.mjs), as the film's code imports them from here */
 export {
-  outDir, shown, fmt, hash, kill, renameWithRetry, ffmpeg, write, checkSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
+  outDir, shown, fmt, hash, kill, renameWithRetry, ffmpeg, write, checkSound, curvedSound, audioClips, soundSources, soundIndex, audioChannels, knowAudioChannels, hasAudio, fadeFilter, mix, COMMAND_ROOM, audioDirection, mixGraph, filterScriptOption,
 };
 
 /**
@@ -99,7 +99,9 @@ export function parseTarget(args) {
  * Serve the film's folder, open it in Chromium, wait for window.film and `ready`. `playable`: its picture is wanted,
  * so footage this browser does not decode (ProRes; HEVC without a chip for it) is served as a copy it plays, made
  * before the film opens (seekable.mjs): the film's video clips (`true`), or these files. `browser`: one to open it in
- * (a render's, from a BrowserPool), which close() leaves open: only the film's tab is closed.
+ * (a render's, from a BrowserPool), which close() leaves open: only the film's tab is closed. `launch`: how one is
+ * started, or what starts it, given the edit's text (none for a page). `skipMissing`: a clip or a
+ * caption track whose file is not there is left out, its time kept, as an editor's preview does it.
  */
 export async function open(target, opts = {}) {
   const dir = resolve(target);
@@ -115,7 +117,10 @@ export async function open(target, opts = {}) {
   const own = opts.root !== undefined ? base : located.isFilm && outerProject(located.dir) !== resolve(located.dir) ? located.dir : located.root;
   const loc = { ...located, main: encodeURI(relative(located.root, join(own, FILM_FILE)).split(sep).join('/')) };
   let frozenTimeline = opts.timeline;
+  let shotStarts;
   let pageObserver = opts.pageObserver;
+  /** @type {string | undefined} the edit's text; a page has none */
+  let text;
   /* an edit is read before anything opens: its problems, every one, at once */
   if (loc.isFilm) {
     const file = join(loc.dir, FILM_FILE);
@@ -126,13 +131,16 @@ export async function open(target, opts = {}) {
     // Frozen responses bypass the file server's link check. Apply it before
     // reading a disk snapshot, never to an already submitted in-memory edit.
     if (freeze && !readableFile(loc.root, file)) throw new FrameError(`${FILM_FILE}: a link out of the film's folder`);
-    const text = (loc.entry === loc.main ? opts.timeline : undefined) ?? readFileSync(file, 'utf8');
-    const { problems } = readFilmFile(text);
+    text = (loc.entry === loc.main ? opts.timeline : undefined) ?? readFileSync(file, 'utf8');
+    const { problems, doc } = readFilmFile(text);
     if (problems.length) throw new FrameError(problems.length === 1 ? problems[0] : `${FILM_FILE} has ${problems.length} problems:\n  ${problems.join('\n  ')}`);
     if (freeze) frozenTimeline = text;
+    // A delivery review samples the edit opened for this render, never a later read of film.html.
+    if (opts.review) shotStarts = doc?.tracks.filter(t => !t.hidden).flatMap(t =>
+      t.clips.filter(c => !c.disabled && kindOf(c) !== 'sound').map(c => c.at ?? 0));
     const snapshot = loc.entry === loc.main && !opts.clipView && frozenTimeline === text
       ? { root: loc.root, entry: loc.entry } : undefined;
-    pageObserver = opts.onTimeline?.(text, snapshot)?.pageObserver ?? pageObserver;
+    pageObserver = opts.onTimeline?.(text, snapshot, snapshot ? doc?.stage : undefined)?.pageObserver ?? pageObserver;
   }
   /** @type {Map<string, string>} */
   const copies = new Map();
@@ -156,14 +164,14 @@ export async function open(target, opts = {}) {
     swap: (file, query, source, referer) => opts.swap?.(file, query, source, referer) ?? graded.get(query?.get('of-grade') ?? '') ?? copies.get(file)
       ?? (source && !query?.has('of-grade') ? matrix?.readyPreviewMatrix(source, loc.root) : null) ?? null,
     missed: opts.missed,
-    grade: opts.grade ?? ((file, luts, time, steady) => {
-      const range = keyOf?.range(time) ?? null, key = keyOf?.key(file, luts, false, range, steady ?? null);
+    grade: opts.grade ?? ((file, luts, time, treat) => {
+      const range = keyOf?.range(time) ?? null, key = keyOf?.key(file, luts, false, range, treat ?? null);
       return key && graded.has(key) ? { key, from: range?.from ?? 0 } : null;
     }),
   });
   const lent = opts.browser ?? null;
   let browser;
-  try { browser = lent ?? await launch(opts.launch); }
+  try { browser = lent ?? await (typeof opts.launch === 'function' ? opts.launch(text) : launch(opts.launch)); }
   catch (e) { await site.close(); throw e; }
   if (opts.playable) {
     try {
@@ -184,9 +192,9 @@ export async function open(target, opts = {}) {
   /** @type {FilmPage} */
   let film;
   const end = async () => { if (lent) await film?.close().catch(() => {}); else await browser.close(); await site.close(); };
-  try { film = await FilmPage.open(browser, site.url, loc.entry, { ...opts, pageObserver }); }
+  try { film = await FilmPage.open(browser, site.url, opts.skipMissing ? `${loc.entry}?film-missing=skip` : loc.entry, { ...opts, pageObserver }); }
   catch (e) { await end(); throw e; }
-  return { ...loc, site, browser, film, frozenTimeline, close: end };
+  return { ...loc, site, browser, film, frozenTimeline, ...(shotStarts ? { shotStarts } : {}), close: end };
 }
 
 /**
@@ -326,3 +334,25 @@ export function shuffled(list, seed) {
 
 /** Above this (0–255, after 8×8 averaging) two renders of the same t are different pictures. */
 export const SAME_LIMIT = 32;
+
+/** A timeline with explicit trims can be checked without opening any media.
+ * Playback also supplies ends known only after loading. Ignore up to 1 ms of rounding. */
+export function overlapWarning(spans) {
+  const byTrack = new Map();
+  for (const s of spans) {
+    if (!Number.isFinite(s.at)) continue;
+    if (!byTrack.has(s.track)) byTrack.set(s.track, []);
+    byTrack.get(s.track).push(s);
+  }
+  const found = [];
+  for (const [track, list] of byTrack) {
+    let before;
+    for (const clip of list.sort((a, b) => a.at - b.at)) {
+      if (before && clip.at < before.end - 0.001) {
+        found.push(`track ${track}: ${clip.id} starts at ${fmt(clip.at)}, before ${before.id} ends (${fmt(before.end)})`);
+      }
+      if (Number.isFinite(clip.end) && (!before || clip.end > before.end)) before = clip;
+    }
+  }
+  return found.length ? `clips overlap on a track (clips on one track follow each other; move one, or put it on a track of its own): ${found.slice(0, 5).join('; ')}${found.length > 5 ? ` and ${found.length - 5} more` : ''}` : null;
+}

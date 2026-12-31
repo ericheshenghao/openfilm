@@ -48,7 +48,7 @@
             "ko": "영상 확인",
             "es": "Mirar el vídeo"
           },
-          "description": "Check the film and draw it: what it looks like and what is wrong. A time (4.5): that frame, full size. Several (0.3 2.6 8.4-8.8): one sheet, a frame for each time and three across each stretch. A stretch alone (3-6): a sheet of twelve frames across it. No time: a contact sheet of the whole film, twelve frames, with its sound and loudness. Twelve frames take about twice as long as a few. Every look checks that the same t draws the same picture. What is looked at is the project's film unless a web page (.html) or a media file is named first. Writes pictures under the project's .openfilm/cache/look/ and says their paths: read them to see. A project Studio has not shown yet is shown first, so the person watches.",
+          "description": "Check the film and draw it: what it looks like and what is wrong. A time (4.5): one detailed frame, up to 1568 px on its long edge. Several (0.3 2.6 8.4-8.8): one sheet, a frame for each time and three across each stretch. A stretch alone (3-6): a sheet of twelve frames across it. No time: a contact sheet of the whole film, twelve frames, with its sound and loudness. Twelve frames take about twice as long as a few. Every look checks that the same t draws the same picture. What is looked at is the project's film unless a web page (.html) or a media file is named first. Prints frame times and paths under .openfilm/cache/look/. Reuse prior observations for an unchanged source sheet. A project Studio has not shown yet is shown first, so the person watches.",
           "effects": "read",
           "args": [
             "target"
@@ -57,20 +57,29 @@
             "type": "object",
             "properties": {
               "target": {
-                "description": "What and when: a web page or a media file first (the project's film without one), then times (4.5) and stretches (3-6).",
+                "description": "A web page or media file first (the project's film without one), then times (4.5) or stretches (3-6). Or give up to 48 media files for one numbered sheet (three frames per video by default) and audio file levels.",
                 "type": "array",
-                "maxItems": 24,
+                "maxItems": 48,
                 "items": {
+                  "format": "project-file",
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 400
                 }
               },
+              "check": {
+                "description": "Check film.html syntax and clip properties without opening Studio, drawing frames or changing the film. Use alone after edits.",
+                "type": "boolean"
+              },
               "count": {
-                "description": "Frames in a sheet (12), or across each stretch of several (3).",
+                "description": "Frames in a sheet (12), per video in a group (3), or per stretch of several (3). Up to 200 frames in total.",
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 200
+              },
+              "frames": {
+                "description": "Also keep individual pictures from a timeline or page sheet. Open only the details you need by number, without drawing them again.",
+                "type": "boolean"
               },
               "full": {
                 "description": "Watch every frame of the rendered film (what render wrote beside film.html), or of a video named: white flashes, frames unlike those on both sides, still pictures (6 s or more) and black, each with its time.",
@@ -119,9 +128,19 @@
               },
               "out": {
                 "description": "Another path for it; .webm or .mov with alpha.",
+                "format": "project-output",
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 400
+              },
+              "review": {
+                "description": "After rendering, run look --full on the delivered file. Return a timecoded contact sheet, decoded frame count, picture checks and, when present, integrated loudness and true peak. Reads the full video once without changing it.",
+                "type": "boolean"
+              },
+              "hdr": {
+                "description": "HEVC Main 10 HLG delivery for supported BT.2020 HLG originals on Windows with NVIDIA hardware. Fails if unavailable.",
+                "type": "string",
+                "enum": ["hlg"]
               },
               "fps": {
                 "description": "Frame rate, decimals too (29.97); 30 without it.",
@@ -179,6 +198,479 @@
             "additionalProperties": false
           },
           "run": "actions.mjs#render"
+        },
+        "export": {
+          "title": {
+            "en": "Export for elsewhere",
+            "zh-CN": "导出到别处",
+            "ja": "ほかのアプリ用に書き出す",
+            "ko": "다른 곳용으로 내보내기",
+            "es": "Exportar para otros programas"
+          },
+          "description": "Studio's Export, for whatever leaves OpenFilm: a video in another codec, shape or size (video), a GIF, the sound mixed or in stems (audio), frames (stills, poster), the subtitles as a file, slides, the timeline as an editing project for another editor (nle: Premiere Pro, DaVinci Resolve, Final Cut Pro, OpenTimelineIO, Jianying, CapCut), or the project itself. In an editing project clips and sounds stay cut and movable, and caption tracks editable where the format has them; a page written as code arrives as a video of it, its words no longer typed there (in Jianying and CapCut a line of words from OpenFilm's text library stays text). Goes to the person's exports folder, never over an earlier file, unless a folder is named; a Jianying or CapCut draft goes into that app's own drafts when it is on this computer. The person sees it in Export's list, and can stop it. Says where each file is.",
+          "effects": "write",
+          "args": [
+            "kind",
+            "format"
+          ],
+          "input": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "description": "What: video, gif, audio, stills, poster (one frame), subtitles, slides, nle (an editing project), project (OpenFilm's own, to hand on).",
+                "type": "string",
+                "enum": [
+                  "video",
+                  "gif",
+                  "audio",
+                  "stills",
+                  "poster",
+                  "subtitles",
+                  "slides",
+                  "nle",
+                  "project"
+                ]
+              },
+              "format": {
+                "description": "Of nle: xml (Premiere Pro, DaVinci Resolve), fcpxml, otio, jianying, capcut. Of audio: wav, m4a, mp3. Of subtitles: srt, vtt, txt. Of stills and poster: png, jpg. Of slides: pptx, pdf. The first of each without it.",
+                "type": "string",
+                "maxLength": 20
+              },
+              "folder": {
+                "description": "Where to, a full path or one from here; the person's exports folder without it.",
+                "format": "project-output",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "name": {
+                "description": "What the file is called; the project's name without it.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "range": {
+                "description": "Only this stretch, [from, to] in seconds (video, gif, audio, subtitles).",
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "ranges": {
+                "description": "Several stretches joined in this order, [[from, to], …].",
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "number",
+                    "minimum": 0
+                  }
+                }
+              },
+              "at": {
+                "description": "The seconds to take frames at, [3, 7.5] (stills, slides; the first one for a poster); without it, the middle of each picture clip.",
+                "type": "array",
+                "maxItems": 500,
+                "items": {
+                  "type": "number",
+                  "minimum": 0
+                }
+              },
+              "codec": {
+                "description": "Of a video; h264 without it. vp9, prores4444, hevc_alpha and png (a zipped sequence) keep transparency.",
+                "type": "string",
+                "enum": [
+                  "h264",
+                  "hevc",
+                  "vp9",
+                  "prores422hq",
+                  "prores4444",
+                  "hevc_alpha",
+                  "png"
+                ]
+              },
+              "frame": {
+                "description": "The shape it is delivered in, W:H (9:16, 4:5, 2.39:1); native without it.",
+                "type": "string",
+                "maxLength": 20
+              },
+              "fill": {
+                "description": "How the film sits in another shape: contain (whole, with bars) or cover (cropped to fill).",
+                "type": "string",
+                "enum": [
+                  "contain",
+                  "cover"
+                ]
+              },
+              "shortEdge": {
+                "description": "The picture's short side in pixels (1080, 2160).",
+                "type": "number",
+                "minimum": 64,
+                "maximum": 8192
+              },
+              "width": {
+                "description": "A GIF's long side in pixels; 640 without it.",
+                "type": "number",
+                "minimum": 64,
+                "maximum": 1920
+              },
+              "scale": {
+                "description": "A video's size as a factor of the film's own.",
+                "type": "number",
+                "minimum": 0.25,
+                "maximum": 4
+              },
+              "fps": {
+                "description": "Frames a second.",
+                "type": "number",
+                "minimum": 1,
+                "maximum": 120
+              },
+              "quality": {
+                "description": "Of a video, instead of a bitrate.",
+                "type": "string",
+                "enum": [
+                  "standard",
+                  "high",
+                  "master"
+                ]
+              },
+              "bitrate": {
+                "description": "A video's average bits a second (12000000), instead of a quality.",
+                "type": "number",
+                "minimum": 1
+              },
+              "maxrate": {
+                "description": "With a bitrate, its peaks: up to twice it.",
+                "type": "number",
+                "minimum": 1
+              },
+              "hdr": {
+                "description": "HLG delivery, with hevc, where this computer can.",
+                "type": "string",
+                "enum": [
+                  "hlg"
+                ]
+              },
+              "samples": {
+                "description": "Motion blur: pictures drawn for each frame.",
+                "type": "number",
+                "minimum": 1,
+                "maximum": 64
+              },
+              "shutter": {
+                "description": "Motion blur: how long the shutter is open, 0 to 1.",
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "clip": {
+                "description": "Only this clip of the film, by its id, as a video.",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "cover": {
+                "description": "A cover of the film as a video's first frame, covers/<name>.",
+                "type": "string",
+                "maxLength": 300
+              },
+              "captions": {
+                "description": "false leaves the film's caption tracks out of a video's picture.",
+                "type": "boolean"
+              },
+              "burnSubtitles": {
+                "description": "Draw a project's subtitles from before caption tracks into the picture.",
+                "type": "boolean"
+              },
+              "sidecar": {
+                "description": "The subtitles beside a video too, as a file.",
+                "type": "string",
+                "enum": [
+                  "srt",
+                  "vtt",
+                  "txt"
+                ]
+              },
+              "timecodes": {
+                "description": "Each line of a txt transcript after its time.",
+                "type": "boolean"
+              },
+              "loudness": {
+                "description": "The sound brought to this many LUFS (-14 for online video); as mixed without it.",
+                "type": "number",
+                "minimum": -70,
+                "maximum": -5
+              },
+              "audio": {
+                "description": "Of nle: clips (each sound its own clip) or stems (mixed by kind). Of a video: false leaves the sound out.",
+                "type": [
+                  "string",
+                  "boolean"
+                ]
+              },
+              "mix": {
+                "description": "Of audio: false leaves the whole mix out, for stems alone.",
+                "type": "boolean"
+              },
+              "stems": {
+                "description": "Of audio: voice, music, sound effects and the footage's own sound, each a file.",
+                "type": "boolean"
+              },
+              "media": {
+                "description": "Of nle: copy the media into it (without this), or link to where it is.",
+                "type": "string",
+                "enum": [
+                  "copy",
+                  "link"
+                ]
+              },
+              "footage": {
+                "description": "Of nle: source keeps every original, render bakes the effects in; without it, only what the other editor cannot show is baked.",
+                "type": "string",
+                "enum": [
+                  "source",
+                  "render"
+                ]
+              },
+              "alpha": {
+                "description": "Of nle: how web pages are drawn with transparency.",
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "png",
+                  "prores",
+                  "prores4444"
+                ]
+              },
+              "as": {
+                "description": "Of stills: files or zip. Of project: zip or folder.",
+                "type": "string",
+                "enum": [
+                  "files",
+                  "zip",
+                  "folder"
+                ]
+              },
+              "parts": {
+                "description": "Of project: what goes with its work.",
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "history",
+                    "chat",
+                    "logs"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "run": "actions.mjs#exportFilm"
+        },
+        "history": {
+          "title": {
+            "en": "Version history",
+            "zh-CN": "版本历史",
+            "ja": "バージョン履歴",
+            "ko": "버전 기록",
+            "es": "Historial de versiones"
+          },
+          "description": "The project's versions, as Studio's Version history has them. Alone, lists them, the newest first, each with its id. save keeps the project as it is now: before a change that may not be liked, or when the person is happy with it. restore puts the whole project, or only the files named, back as a version has it; what was there is kept as a version first, so nothing is lost.",
+          "effects": "write",
+          "args": [
+            "do",
+            "version"
+          ],
+          "input": {
+            "type": "object",
+            "properties": {
+              "do": {
+                "description": "list (without it), save or restore.",
+                "type": "string",
+                "enum": [
+                  "list",
+                  "save",
+                  "restore"
+                ]
+              },
+              "version": {
+                "description": "Of save: a name for it. Of restore: its id, or the start of it.",
+                "type": "string",
+                "maxLength": 200
+              },
+              "files": {
+                "description": "Of restore: only these files of the project.",
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "format": "project-file",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "run": "actions.mjs#history"
+        },
+        "track": {
+          "title": {
+            "en": "Track a cutout",
+            "zh-CN": "跟踪抠像",
+            "ja": "切り抜きを追跡",
+            "ko": "오려내기 추적",
+            "es": "Seguir un recorte"
+          },
+          "description": "Track a selected subject in a project video using local SAM 2.1. Downloads about 83 MB on first use. Writes a reusable mask and returns the CSS to add to the clip. The film stays unchanged until you apply that style.",
+          "effects": "write",
+          "args": [
+            "src"
+          ],
+          "input": {
+            "type": "object",
+            "properties": {
+              "src": {
+                "format": "project-file",
+                "type": "string",
+                "description": "Project-relative video file."
+              },
+              "from": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Source in point in seconds."
+              },
+              "to": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Exclusive source out point in seconds."
+              },
+              "fps": {
+                "type": "number",
+                "minimum": 0.001,
+                "maximum": 240,
+                "description": "Frames per second of source video."
+              },
+              "keys": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 512,
+                "description": "Selections at zero-based frames from the in point. Each replaces the selection going forward. Use normalized coordinates from the top left. Each frame needs a positive point or a box.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "frame": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "points": {
+                      "type": "array",
+                      "description": "Each [x, y, label] includes (1) or excludes (0) a point.",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "number"
+                        },
+                        "minItems": 3,
+                        "maxItems": 3
+                      },
+                      "maxItems": 64
+                    },
+                    "box": {
+                      "type": "array",
+                      "description": "[left, top, right, bottom].",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 4,
+                      "maxItems": 4
+                    }
+                  },
+                  "required": [
+                    "frame"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "src",
+              "from",
+              "to",
+              "fps",
+              "keys"
+            ],
+            "additionalProperties": false
+          },
+          "run": "actions.mjs#track"
+        },
+        "captions": {
+          "title": {
+            "en": "Captions of what is said",
+            "zh-CN": "把说的话配成字幕",
+            "ja": "話した言葉を字幕に",
+            "ko": "말한 내용을 자막으로",
+            "es": "Subtítulos de lo que se dice"
+          },
+          "description": "What is said in a recording as text to read, and the captions you write of it put on the film. With timeline: what the film says as it is cut now, only the words still in it, a breath a row, from when to when on the film. Without lines: prints what was heard, a breath a row, each with its time in the recording. With lines, a text file of one caption a line, words corrected and lines ending where you want them (no times needed), of all of it or of the parts you use: times every line by the words heard, leaves what no line is of for 20 seconds or more as it was heard, keeps it as the recording's transcript, and makes the film's caption track of it or writes that one again, its look kept. Says every word that differs from what was heard, and lines too long or too fast to read.",
+          "effects": "write",
+          "args": [
+            "src"
+          ],
+          "input": {
+            "type": "object",
+            "properties": {
+              "src": {
+                "format": "project-file",
+                "type": "string",
+                "description": "The recording, a sound or a video of the project; not needed when the film has one that speaks.",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "lines": {
+                "format": "project-file",
+                "type": "string",
+                "description": "A text file, one caption a line.",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "timeline": {
+                "type": "boolean",
+                "description": "Read what the film says at the film's own times, after its cuts, instead of a recording. Changes nothing."
+              }
+            },
+            "additionalProperties": false
+          },
+          "run": "actions.mjs#captions"
+        },
+        "markers": {
+          "title": {
+            "en": "Markers on the timeline",
+            "zh-CN": "时间线上的标记",
+            "ja": "タイムラインのマーカー",
+            "ko": "타임라인의 마커",
+            "es": "Marcadores de la línea de tiempo"
+          },
+          "description": "The markers the person set on Studio's timeline (M): each with its time on the film, color and name, the clips there with their ids and the second of its file each shows, and the words said just before and after it (split by |). In the project's folder, of every timeline that has some; in a timeline's folder, of that one. Read them when the person speaks of their markers or of a place they marked. Changes nothing.",
+          "effects": "read",
+          "input": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          },
+          "run": "actions.mjs#markers"
         }
       }
     }

@@ -1,0 +1,308 @@
+/* What is known of things, at the page's right: one quiet card, its parts told apart by the room between them alone. What
+   can be pressed in it shows that under the pointer. */
+.info { display: flex; grid-area: 2 / 3 / 4 / 4; flex-direction: column; overflow: hidden; width: 292px; min-height: 0; margin: 0 16px 16px 0; border-radius: 12px; background: var(--box); }
+.info > header { display: flex; flex: none; align-items: center; height: 44px; padding: 0 8px 0 16px; }
+.info > header b { flex: 1; color: var(--text-muted); font-weight: 500; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 16px 24px; scrollbar-width: none; }
+.info > header + .scroll { padding-top: 0; }
+
+.total { margin-top: 4px; color: var(--text-muted); font-size: 12px; }
+/* its picture, as large as the words under it leave room for */
+.view { position: relative; display: block; overflow: hidden; width: 100%; margin: 0 auto 12px; border-radius: 8px; background: var(--cell); color: var(--text); }
+.view > :is(img, video) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.view > div:not([class]) { position: absolute; inset: 0; }
+div.view > span { position: absolute; inset: 0; width: 100%; height: 100%; }
+.wave { position: absolute; inset: 0; padding: 12px 16px; color: color-mix(in srgb, var(--accent) 56%, var(--text)); background: color-mix(in srgb, var(--accent) 10%, var(--cell)); }
+.wave svg { width: 100%; height: 100%; }
+
+/* its name; what is written in here has no box until it is pressed */
+.title { margin: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; line-height: 22px; user-select: text; }
+.name, .note { display: block; width: calc(100% + 16px); margin: 0 -8px; padding: 2px 8px; border-radius: 6px; background: none; color: var(--text); font: inherit; outline: none; resize: none; overflow: hidden; overflow-wrap: anywhere; field-sizing: content; }
+.name { font-size: 15px; font-weight: 600; line-height: 22px; }
+.note { margin-top: 8px; padding-block: 5px; line-height: 20px; }
+:is(.name, .note):hover { background: var(--bg-hover); }
+.name:focus { background: none; }
+.note:focus { background: var(--bg-field); }
+.note::placeholder { color: var(--text-faint); opacity: 1; }
+.lines { color: var(--text-muted); font-size: 12px; line-height: 18px; }
+.lines p { font-variant-numeric: tabular-nums; }
+/* only a part of it is meant */
+.lines .taken { display: flex; align-items: center; gap: 2px; margin: 0; color: var(--text); }
+.taken button { display: grid; flex: none; place-items: center; width: 22px; height: 22px; margin: -2px 0; border-radius: 6px; color: var(--text-muted); }
+.taken button:hover { background: var(--bg-hover); color: var(--text); }
+.where { display: flex; align-items: center; margin: 6px -8px 0; font-size: 13px; line-height: 20px; }
+.where button { display: flex; flex: none; align-items: center; justify-content: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 6px; color: var(--text-muted); }
+.where button:first-child { flex: 0 1 auto; min-width: 0; color: var(--text); }
+.where button:last-child { width: 28px; margin-left: auto; padding: 0; }
+.where button:hover { background: var(--bg-hover); color: var(--text); }
+.where svg { flex: none; color: var(--text-muted); }
+.where span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.part { margin-top: 20px; }
+.part h4 { margin: 0 0 6px; color: var(--text-muted); font-size: 12px; font-weight: 400; line-height: 18px; }
+/* a line of it that leads somewhere */
+.row, .bar { display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); height: 32px; margin: 0 -8px; padding: 0 8px; border-radius: 6px; text-align: start; }
+:is(.row, .bar):hover { background: var(--bg-hover); }
+.row svg { flex: none; color: var(--text-muted); }
+.text { flex: 1; overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+:is(.row, .bar) small { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.idle { display: flex; align-items: center; gap: 8px; min-height: 24px; margin: 0; color: var(--text-muted); }
+.idle .copy { margin: 0 0 0 auto; }
+:is(.row, .bar) + :is(.row, .bar) { margin-top: 2px; }
+/* how much there is of each, beside the most there is */
+.bar { height: 28px; }
+.bar > span { flex: none; overflow: hidden; width: 84px; text-overflow: ellipsis; white-space: nowrap; }
+.bar > i { flex: 1; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--text) 7%, transparent); }
+.bar > i > b { display: block; min-width: 4px; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--text) 42%, transparent); }
+.bar > small { flex: none; min-width: 32px; text-align: end; }
+.bar[aria-pressed='true'] { background: var(--bg-pressed); font-weight: 500; }
+.bar[aria-pressed='true'] > i > b { background: var(--text); }
+
+/* what can be seen in it */
+.words { display: flex; flex-wrap: wrap; gap: 6px; }
+.words button { height: 28px; padding: 0 10px; border-radius: 6px; background: var(--bg-field); }
+.words button:hover { background: color-mix(in srgb, var(--text) 14%, transparent); }
+/* the colours it is made of, side by side in a ring of their own */
+.dots { display: flex; flex-wrap: wrap; gap: 6px; width: fit-content; min-height: 26px; padding: 6px 9px; border-radius: 13px; box-shadow: inset 0 0 0 1px var(--well-edge); }
+/* not known yet: their room is kept */
+.dots:empty { visibility: hidden; }
+.dots > * { flex: none; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 14%, transparent); transition: transform .1s; }
+.dots > button:hover { transform: scale(1.18); }
+.dots > button[aria-pressed='true'] { box-shadow: 0 0 0 1.5px var(--side), 0 0 0 3px var(--text); }
+/* words as they were said: the first of them, and the rest when asked for */
+.long { display: -webkit-box; overflow: hidden; margin: 0; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-height: 22px; overflow-wrap: anywhere; user-select: text; }
+.long[data-open] { display: block; }
+.long span { border-radius: 4px; cursor: default; }
+.long span:hover { background: var(--bg-pressed); box-shadow: 0 0 0 2px var(--bg-pressed); }
+/* the one being said, as it plays */
+.long span[data-now] { color: var(--accent); }
+.more { height: 24px; margin: 4px -8px 0; padding: 0 8px; border-radius: 6px; color: var(--text-muted); font-size: 12px; }
+.more:hover { background: var(--bg-hover); color: var(--text); }
+
+/* several: a small wall of them */
+.heap { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+.heap > div { display: flex; gap: 4px; }
+.heap > div > * { position: relative; flex: none; overflow: hidden; height: 100%; border-radius: 4px; }
+.heap > div > * > span { position: absolute; inset: 0; width: 100%; height: 100%; }
+.heap button > svg { position: absolute; inset: 0; margin: auto; opacity: 0; color: #fff; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .6)); }
+.heap button::after { position: absolute; inset: 0; background: rgba(12, 12, 14, .42); opacity: 0; content: ''; }
+.heap button:is(:hover, :focus-visible) > svg { z-index: 1; opacity: 1; }
+.heap button:is(:hover, :focus-visible)::after { opacity: 1; }
+.heap b { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(12, 12, 14, .56); color: #fff; font-weight: 500; font-variant-numeric: tabular-nums; }
+
+/* what is known of what is not one's own */
+.facts { display: grid; grid-template-columns: 86px minmax(0, 1fr); column-gap: 8px; row-gap: 3px; margin: 0; font-size: 12px; line-height: 20px; }
+.facts dt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts dd { min-width: 0; margin: 0; color: color-mix(in srgb, var(--text) 72%, transparent); overflow-wrap: anywhere; user-select: text; }
+.facts dd p { margin: 0 0 4px; color: var(--text-muted); line-height: 18px; }
+.facts .numbers { font-family: var(--figures); font-size: 11.5px; }
+.facts .link { margin: 0; padding: 0; color: inherit; }
+.facts .link:hover { background: none; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.about { margin: 8px 0 0; color: var(--text-muted); line-height: 20px; text-wrap: pretty; }
+.after { margin: 12px 0 0; color: var(--text-muted); line-height: 20px; }
+.numbers { font-variant-numeric: tabular-nums; }
+.link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin: 0 0 0 -8px; padding: 4px 8px; border-radius: 6px; color: var(--text); text-align: start; }
+.link:hover { background: var(--bg-hover); }
+.copy { display: inline-grid; flex: none; place-items: center; width: 24px; height: 24px; margin: -4px 0 -4px 4px; border-radius: 6px; color: var(--text-muted); vertical-align: middle; }
+.copy:hover { background: var(--bg-hover); color: var(--text); }
+.none { margin: 0; color: var(--text-faint); }
+.apart { margin-top: 14px; }
+@media (prefers-reduced-motion: reduce) { .dots > * { transition: none; } .dots > button:hover { transform: none; } }
+
+/* ── beside one's files: a column of its own, the whole height, always there ──
+   Its picture and its colours in the middle; its name and what one says of it, each in a well; then its parts, a line
+   between each and the next; and at the end what is done with it. */
+[data-library-desk] .info { grid-area: 1 / 3 / -1 / 4; width: var(--info-w, 264px); margin: 0; border-radius: 0; border-left: 1px solid var(--frame-line); background: var(--side); font-size: 13px; }
+/* it begins at the window's top, as far from it as from its sides; under the window's own buttons where they stand over it (Windows) */
+[data-library-desk] .info::before { content: ''; flex: none; height: 6px; -webkit-app-region: drag; app-region: drag; }
+:global(:root[style*='--titlebar-right-x']) [data-library-desk] .info::before { height: var(--file-top); }
+[data-library-desk] .info > .scroll { padding: 8px 15px 24px; }
+[data-library-desk] .info :is(.name, .note) { width: 100%; margin: 0; padding: 7px 10px; border-radius: 6px; background: var(--well); box-shadow: inset 0 0 0 1px var(--well-edge); font-size: 13px; font-weight: 400; line-height: 20px; }
+[data-library-desk] .info :is(.name, .note):hover { background: var(--well); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent); }
+[data-library-desk] .info :is(.name, .note):focus { background: var(--well); box-shadow: inset 0 0 0 1px var(--well-edge); }
+[data-library-desk] .info .note { margin-top: 10px; }
+[data-library-desk] .info .note::placeholder { color: var(--text-muted); }
+/* what one can not call something else has no well */
+[data-library-desk] .info .title { font-size: 13px; font-weight: 500; line-height: 20px; }
+[data-library-desk] .info .title + .lines { margin-top: 2px; }
+
+[data-library-desk] .info .part { margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--frame-line); }
+[data-library-desk] .info .part h4 { margin-bottom: 8px; color: var(--text-muted); font-size: 12px; font-weight: 500; line-height: 18px; }
+[data-library-desk] .info .bar { height: 26px; font-size: 12px; }
+[data-library-desk] .info .bar > span { flex: 1; }
+[data-library-desk] .info .bar > small { font: 400 11.5px / 18px var(--figures); }
+[data-library-desk] .info .row { height: 28px; font-size: 12px; }
+[data-library-desk] .info .words { gap: 5px; }
+[data-library-desk] .info .words button { height: 24px; padding: 0 8px; border-radius: 5px; background: var(--bg-hover); font-size: 12px; }
+[data-library-desk] .info .words button:hover { background: var(--bg-pressed); }
+[data-library-desk] .info .idle { font-size: 12px; }
+[data-library-desk] .info .long { font-size: 12px; line-height: 20px; }
+
+/* the picture alone, with room round it, and in its corner what kind of file it is; its colours under it */
+.look { display: grid; place-items: center; padding: 18px 12px 0; }
+.look > .view { margin: 0; }
+.look > .view :is(time, .ending) { position: absolute; padding: 0 5px; border-radius: 4px; background: rgba(0, 0, 0, .58); color: #fff; font-size: 11px; font-style: normal; font-variant-numeric: tabular-nums; line-height: 17px; }
+.look > .view time { right: 7px; bottom: 7px; }
+.look > .view .ending { top: 7px; left: 7px; font-size: 10px; font-weight: 500; letter-spacing: .02em; pointer-events: none; }
+.dots[data-library-info-colours] { justify-content: center; margin: 16px auto 0; }
+[data-library-desk] .info :is(.look, .sound, .dots, .runs) + .name { margin-top: 18px; }
+/* the page of the web it is of: a field as those over it, and the way there at its end */
+.web { position: relative; margin-top: 10px; }
+.web input { width: 100%; height: 34px; padding: 0 10px; border-radius: 6px; background: var(--well); box-shadow: inset 0 0 0 1px var(--well-edge); color: var(--text); font-size: 13px; text-overflow: ellipsis; outline: none; }
+.web input:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent); }
+.web input:focus { box-shadow: inset 0 0 0 1px var(--well-edge); }
+.web input::placeholder { color: var(--text-muted); opacity: 1; }
+.web:has(a) input { padding-right: 34px; }
+.web a { position: absolute; top: 5px; right: 5px; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 5px; color: var(--text-muted); }
+.web a:hover { background: var(--bg-hover); color: var(--text); }
+
+/* what is done with it, always in sight at the foot, the same for every kind: the one main thing, the rest as marks */
+.foot { position: relative; display: flex; flex: none; flex-direction: column; gap: 8px; padding: 6px 14px 14px; }
+.foot::before { content: ''; position: absolute; right: 0; bottom: 100%; left: 0; height: 20px; background: linear-gradient(transparent, var(--side)); pointer-events: none; }
+.acts { display: flex; gap: 6px; }
+.acts > :first-child:not(.act) { flex: 1; min-width: 0; height: 32px !important; padding: 0; border-radius: 7px; font-size: 13px; font-weight: 500; }
+.acts > :first-child > button:first-child { flex: 1; justify-content: center; min-width: 0; max-width: none; padding-inline: 10px 8px; border-radius: 7px; }
+.acts > :first-child > button:first-child:not(:last-child) { border-radius: 7px 0 0 7px; }
+.act { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 7px; background: var(--bg-hover); color: color-mix(in srgb, var(--text) 88%, transparent); }
+.act:is(:hover, [aria-expanded='true']) { background: var(--bg-pressed); color: var(--text); }
+.main, .out { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 32px; border-radius: 7px; font-size: 13px; }
+.main { background: var(--text); color: var(--bg-panel); font-weight: 500; }
+.main:hover { opacity: .9; }
+.out { background: var(--bg-hover); }
+.out:hover { background: var(--bg-pressed); }
+.out:disabled { opacity: .6; }
+.scroll > .out { margin-top: 20px; }
+.scroll > .hear { margin: 0 0 14px; }
+/* a clip from its beginning to its end; a recording, heard */
+.runs { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+.runs > span { flex: 1; min-width: 0; }
+.runs [data-library-strip] { display: block; width: 100%; min-width: 0; height: 40px; margin: 0; border-radius: 5px; }
+.runs > span:has([data-library-strip]) { display: block; }
+.runs > span > [data-library-strip] ~ small { display: none; }
+.runs > button { flex: none; }
+.runs > span:not(:has([data-library-strip])) { display: flex; align-items: center; gap: 10px; }
+/* a recording: its sound where a picture has its picture */
+.sound { gap: 0; height: 88px; margin-top: 12px; padding: 0 12px 0 6px; border-radius: 6px; background: var(--cell); }
+.sound > span:not(:has([data-library-strip])) > div { height: 40px; }
+
+/* what is known of it, a line each: what it is, and in figures of one width what it says */
+.inks { display: flex; overflow: hidden; height: 28px; border-radius: 5px; }
+.inks > button { flex: 1; min-width: 0; }
+.kv { display: grid; grid-template-columns: 86px minmax(0, 1fr); column-gap: 8px; margin: 0; font-size: 12px; line-height: 21px; }
+.kv dt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv dd { overflow: hidden; min-width: 0; margin: 0; color: color-mix(in srgb, var(--text) 72%, transparent); font-family: var(--figures); font-size: 11.5px; text-overflow: ellipsis; user-select: text; white-space: nowrap; }
+.kv dd[data-words] { font-family: inherit; font-size: 12px; }
+.kv .taken { display: flex; align-items: center; gap: 2px; }
+.kept { display: flex; align-items: center; gap: 6px; max-width: 100%; font: inherit; }
+.kept span { overflow: hidden; text-overflow: ellipsis; }
+.kept svg { flex: none; }
+.kept:hover { color: var(--text); }
+.stars { display: flex; height: 21px; margin-left: -2px; }
+.stars button { padding: 0 2px; color: var(--text-faint); }
+.stars button:is(:hover, [aria-pressed='true']) { color: var(--text); }
+/* small words, each with the × that takes it off: its tags, its folder; and at their end what adds one */
+.tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.tagged { display: flex; max-width: 100%; height: 26px; border-radius: 6px; background: var(--bg-hover); box-shadow: inset 0 0 0 1px var(--well-edge); color: color-mix(in srgb, var(--text) 88%, transparent); }
+.tagged button { display: flex; align-items: center; min-width: 0; padding: 0 9px; border-radius: 6px; }
+.tagged button:hover { background: var(--bg-pressed); color: var(--text); }
+.tagged button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tagged button > span > svg { display: inline-block; margin: -2px 6px 0 0; color: var(--text-muted); vertical-align: middle; }
+.tagged button[data-library-info-out] { flex: none; justify-content: center; width: 24px; padding: 0 3px 0 0; color: var(--text-muted); }
+.tagged button:has(+ [data-library-info-out]) { padding-right: 5px; }
+.other { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--text-muted); }
+.other:hover { background: var(--bg-hover); color: var(--text); }
+.tags label { display: flex; align-items: center; justify-content: center; min-width: 26px; max-width: 100%; height: 26px; border-radius: 6px; color: var(--text-muted); cursor: pointer; }
+.tags label:hover { background: var(--bg-hover); color: var(--text); }
+.tags label svg { flex: none; }
+.tags input { min-width: 1px; background: none; color: var(--text); font-size: 12px; outline: none; field-sizing: content; }
+.tags input::placeholder { color: var(--text-muted); opacity: 1; }
+.tags:not([data-none]) input:not(:focus):placeholder-shown { width: 1px; }
+.tags label:focus-within { gap: 5px; padding: 0 9px 0 6px; background: var(--well); box-shadow: inset 0 0 0 1px var(--well-edge); cursor: text; }
+.tags[data-none] label { gap: 8px; width: 100%; height: 32px; border-radius: 7px; background: var(--bg-hover); }
+.tags[data-none] label:hover:not(:focus-within) { background: var(--bg-pressed); }
+.tags[data-none] input { font-size: 13px; cursor: inherit; }
+.tags[data-none] input::placeholder { color: var(--text); }
+.tags[data-none] input:focus::placeholder { color: var(--text-muted); }
+/* File library. The tool row and project controls stay in place when the details scroll. */
+.files { --field-focus: color-mix(in srgb, var(--text) 38%, transparent); --label-width: min(28%, 68px); }
+[data-library-desk] .info > header { height: calc(var(--file-top) - 6px); padding: 0 var(--end) 6px 16px; gap: 2px; }
+[data-library-desk] .info > header b { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.files > header b { color: var(--text); font-weight: 600; }
+.files > header .act { width: 28px; height: 28px; background: none; color: color-mix(in srgb, var(--text) 80%, transparent); -webkit-app-region: no-drag; }
+.files > header .act:is(:hover, [aria-expanded='true']) { background: var(--bg-hover); color: var(--text); }
+.files > header [data-library-keep][aria-pressed='true'] { color: var(--like); }
+.toolDivider { width: 1px; height: 14px; margin: 0 4px; background: color-mix(in srgb, var(--text) 15%, transparent); }
+.actionsMenu:global(.of-menu) {
+  --menu-row-h: 32px; --menu-row-px: 9px; --menu-radius: 11px; --menu-pad: 5px;
+  --menu-gap: 9px; --menu-icon: 15px; --menu-icon-box: 16px; --menu-font: 13px;
+  --menu-sep-margin: 5px 8px; min-width: 202px; max-width: min(320px, 90vw);
+}
+.actionsMenu :global(.of-menu-item:not([data-danger]) .of-menu-icon) { color: color-mix(in srgb, var(--menu-text) 78%, transparent); }
+.actionsMenu :global(.of-menu-hint) { font-size: 11px; }
+.info.files > header + .scroll { padding-top: 6px; }
+
+/* Show the whole preview. The type, dimensions and size read as one caption under the editable name. */
+.files .look { padding: 0; }
+.files .look .view { border-radius: 7px; box-shadow: var(--shadow-sm); }
+.files .look .view::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--well-edge); pointer-events: none; }
+.expand, .files .look .view .ending { display: none; }
+.files .view:is(:hover, :focus-visible) .expand { display: block; position: absolute; top: 7px; right: 7px; box-sizing: content-box; padding: 5px; border-radius: 6px; background: rgba(0,0,0,.6); color: white; pointer-events: none; }
+.fileName { margin-top: 10px; }
+.files .fileName .name { padding: 3px 5px; background: none; box-shadow: none; font-size: 14px; font-weight: 600; line-height: 21px; text-align: center; }
+.files .fileName .name:hover { background: var(--bg-hover); box-shadow: none; }
+.files .fileName .name:focus { background: var(--well); box-shadow: inset 0 0 0 1px var(--field-focus); }
+.summary { margin: 1px 0 0; color: var(--text-muted); text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; line-height: 18px; user-select: text; }
+
+/* A shared reading edge for editable values and file properties. */
+.files :is(.editable, .kv) { display: grid; grid-template-columns: var(--label-width) minmax(0, 1fr); column-gap: 8px; align-items: center; font-size: 12px; }
+.editable, .editable + .kv { margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(--frame-line); }
+.editable { row-gap: 10px; }
+.files :is(.editable, .kv) dt { color: var(--text-muted); white-space: normal; line-height: 17px; overflow-wrap: anywhere; }
+.editable dt { align-self: start; padding-top: 5px; }
+.editable dd { min-width: 0; margin: 0; }
+.files .dots { align-items: center; margin: 0; padding: 0; gap: 8px; box-shadow: none; }
+.files .dots > * { width: 17px; height: 17px; }
+.files .stars { align-items: center; height: 26px; margin-left: -4px; }
+.files .stars button { display: grid; place-items: center; width: 25px; height: 100%; }
+.files .stars svg { width: 17px; height: 17px; }
+.files .stars button[aria-pressed='true'], .files .stars button:is(:hover, :has(~ button:hover)) { color: light-dark(#b26d07, var(--star)); }
+.files .stars button:hover ~ button { color: var(--text-faint); }
+.editable .tags { gap: 5px; }
+.editable .tags:not([data-none]) input:not(:focus)::placeholder { opacity: 0; }
+.editable .tagged { box-shadow: none; color: var(--text); }
+.editable .tags[data-none] label, .editable .out { gap: 4px; width: fit-content; height: 26px; padding-inline: 7px 9px; border-radius: 6px; font-size: 12px; }
+.editable .tags[data-none] input { font-size: inherit; }
+.editable .tags:has(.other) { flex-wrap: nowrap; }
+.editable .tags:has(.other) .tagged { min-width: 0; }
+.files .editable .note, .files .editable .web input { height: auto; padding: 5px 9px; margin: 0; box-shadow: inset 0 0 0 1px var(--well-edge); font: inherit; line-height: 19px; }
+.files .editable .note { max-height: 9em; overflow-y: auto; }
+.files .editable .web { margin: 0; }
+.files .editable .web:has(a) input { padding-right: 30px; }
+.files .editable .web a { top: 3px; right: 3px; }
+.files .editable .web input:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 16%, transparent); }
+.files .editable .web input:focus, .files .editable .note:focus, .editable .tags label:focus-within { box-shadow: inset 0 0 0 1px var(--field-focus); }
+.files .kv { line-height: 25px; }
+.files .kv dd { color: color-mix(in srgb, var(--text) 90%, transparent); font: inherit; font-variant-numeric: tabular-nums; }
+.files .kv .taken { white-space: normal; line-height: 18px; }
+.files .kept svg { color: var(--text-muted); }
+.files .kept:hover svg { color: var(--text); }
+.info.files .bar > span { flex: none; width: 38%; }
+.info.files .bar > small { color: var(--text); font: inherit; font-variant-numeric: tabular-nums; }
+.info.files .title + .lines { margin-top: 6px; line-height: 21px; }
+.files .scroll > .name { font-weight: 600; }
+
+/* The project list opens above the action, leaving the footer a single row. */
+.fileFoot { display: flex; flex: none; gap: 8px; padding: 12px 15px 14px; border-top: 1px solid var(--frame-line); }
+.fileFoot > button { min-width: 0; min-height: 34px; height: auto; gap: 6px; padding: 6px 8px; font-size: 13px; line-height: 18px; text-wrap: balance; }
+.fileFoot .out { flex: 1 1 0; }
+.fileFoot .main { flex: 1.7 1 0; }
+.fileFoot .main[aria-expanded='true'] { opacity: .88; }
+.fileFoot button svg { flex: none; }
+.fileFoot button:disabled { opacity: .6; }
+.projectMenu { min-inline-size: 202px; max-inline-size: min(320px, 90vw); max-block-size: min(380px, 100vh - 76px) !important; }
+@media (max-height: 720px) {
+  .files .fileName { margin-top: 5px; }
+  .editable, .editable + .kv { row-gap: 5px; margin-top: 10px; padding-top: 10px; }
+  .files .kv { row-gap: 0; line-height: 22px; }
+  .fileFoot { padding-block: 8px; }
+}

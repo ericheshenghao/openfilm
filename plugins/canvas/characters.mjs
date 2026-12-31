@@ -3,8 +3,10 @@
  * The person's subjects: a character, an object (a product, a prop) or a place (`kind`), each a name, a few words of
  * what it is and its pictures (a portrait or main view, the full body, expressions, a turnaround or sheet, any other),
  * kept to be put on any project's canvas and used as a reference (named with @ in a node's words), so the same one
- * looks the same in every picture and clip made of it. Kept in the shared Studio home (`canvas-characters/<id>/`), as
- * the canvas templates are: `character.json` and `files/`. One kept before kinds is a character.
+ * looks the same in every picture and clip made of it. Kept in the person's Assets, a folder each:
+ * `character.json` and `files/`. One kept before kinds is a character. The Library's 角色 are
+ * the same ones (studio/server roles.mjs), which says more of each (a voice, whether its pictures are photos of someone
+ * real): what is not known here is written back as it was.
  *
  * The canvas plugin's routes (server.mjs, in the plugin host), under `/api/plugins/canvas/`:
  *
@@ -20,7 +22,7 @@
 import { randomBytes } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, stat } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import { HttpError, inProject, json, readJson, recycle, sharedHome, writeAtomic } from 'openfilm/plugin-server';
+import { assetFolder, HttpError, inProject, json, readJson, recycle, writeAtomic } from 'openfilm/plugin-server';
 import { intoPart, intoProject } from './home.mjs';
 
 const NAME_MAX = 60;
@@ -35,7 +37,7 @@ export const KINDS = ['person', 'object', 'place'];
 const kindOf = (v) => (KINDS.includes(String(v)) ? String(v) : 'person');
 const TYPES = /** @type {Record<string, string>} */ ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' });
 
-export const charactersDir = () => join(sharedHome(), 'canvas-characters');
+export const charactersDir = () => assetFolder('subjects');
 
 /** @param {string} name */
 const slug = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'character';
@@ -51,7 +53,8 @@ async function readKept(id) {
     .then((text) => { try { return JSON.parse(text); } catch { return null; } }, () => null);
   if (!raw || typeof raw.name !== 'string') return null;
   const pictures = (Array.isArray(raw.pictures) ? raw.pictures : []).filter((/** @type {any} */ p) => p && ROLES.includes(p.role) && FILE.test(String(p.file)));
-  return { name: raw.name, kind: kindOf(raw.kind), ...(typeof raw.about === 'string' && raw.about ? { about: raw.about } : {}), created: Number(raw.created) || 0, pictures };
+  const { name, kind, about, created, pictures: _, ...more } = raw;
+  return { ...more, name, kind: kindOf(kind), ...(typeof about === 'string' && about ? { about } : {}), created: Number(created) || 0, pictures };
 }
 
 /** @param {string} id @param {Kept} kept */

@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { addToFilm, addedLines, STILL_SECONDS } from '../../plugins/cut/add.mjs';
+import { add, addToFilm, addedLines, STILL_SECONDS } from '../../plugins/cut/add.mjs';
+import { OWN_TOOLS } from '../../packages/openfilm/src/mcp-tools.mjs';
+import { holding } from '../../packages/openfilm/studio/server/atomic.mjs';
 
 /** A project folder with the files named (empty: only their names matter) and a film.html with `body`. */
 const project = (files, body = '') => {
@@ -54,6 +56,35 @@ test('edit add: a track whose end cannot be told gets a new track beside it; a l
   await assert.rejects(addToFilm(locked, ['a.mp4'], { facts }), /^Error: Track 1 is locked/);
   rmSync(root, { recursive: true, force: true });
   rmSync(locked, { recursive: true, force: true });
+});
+
+test('edit add: asked for, after everything the main track shows, a page too; a sound as ever', async () => {
+  const pages = '<section>\n  <iframe id="title" src="title.html#t=0,4"></iframe>\n</section>\n<section>\n  <audio id="bed" src="v.m4a" at="4"></audio>\n</section>\n';
+  const root = project(['a.mp4', 'b.mp4', 'v.m4a', 'title.html'], pages);
+  const added = await addToFilm(root, ['a.mp4#t=0.5,2', 'b.mp4', 'v.m4a'], { facts, end: true });
+  assert.deepEqual(added.map((c) => [c.id, c.at, c.track]), [['a', 4, 1], ['b', 5.5, 1], ['v', 7, 2]]);
+  assert.deepEqual(clipsOf(root).slice(0, 5), ['section', 'iframe id="title" src="title.html#t=0,4"', 'video id="a" src="a.mp4#t=0.5,2" at="4"', 'video id="b" src="b.mp4" at="5.5"', '/section']);
+  /* one there says its length itself, in a browser: after what is known, on a track beside it, so that nothing is lost */
+  const open = project(['a.mp4', 'title.html'], '<section>\n  <video id="x" src="a.mp4"></video>\n  <iframe id="title" src="title.html" at="2.5"></iframe>\n</section>\n');
+  assert.deepEqual((await addToFilm(open, ['a.mp4'], { facts, end: true })).map((c) => [c.id, c.at, c.track]), [['a', 2.5, 1]]);
+  rmSync(root, { recursive: true, force: true });
+  rmSync(open, { recursive: true, force: true });
+});
+
+test('edit add: only a part of a file is named by its seconds, as film.html writes it', async () => {
+  const root = project(['long.mp4', 'p.png', 'v.m4a']);
+  const added = await addToFilm(root, ['long.mp4#t=3,6.5', 'long.mp4#t=0,1.234', 'p.png#t=0,6', 'v.m4a#t=1,2.5'], { facts });
+  assert.deepEqual(added.map((c) => [c.link, c.at, c.length, c.track]), [['film.html#long', 0, 3.5, 1], ['film.html#long-2', 3.5, 1.234, 1], ['film.html#p', 4.734, 6, 1], ['film.html#v', 0, 1.5, 2]]);
+  assert.deepEqual(clipsOf(root), [
+    'section', 'video id="long" src="long.mp4#t=3,6.5"', 'video id="long-2" src="long.mp4#t=0,1.234" at="3.5"', 'img id="p" src="p.png#t=0,6" at="4.734"', '/section',
+    'section', 'audio id="v" src="v.m4a#t=1,2.5"', '/section',
+  ]);
+  const before = readFileSync(join(root, 'film.html'), 'utf8');
+  await assert.rejects(addToFilm(root, ['long.mp4#t=6,3'], { facts }), /has to end after it starts/);
+  await assert.rejects(addToFilm(root, ['long.mp4#t=8,12'], { facts }), /the file ends at 10 s/);
+  await assert.rejects(addToFilm(root, ['long.mp4#t=x'], { facts }), /there is no such file/);
+  assert.equal(readFileSync(join(root, 'film.html'), 'utf8'), before);
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('edit add: what cannot be a clip is said, and nothing is written', async () => {
@@ -109,4 +140,36 @@ test('edit add: a song .mp4 is told by ffprobe, its cover picture no picture', {
     'section', 'audio id="song"', 'audio id="covered"', '/section', 'section', 'video id="shot"', '/section',
   ]);
   rmSync(root, { recursive: true, force: true });
+});
+
+test('clips added while film.html is changed as text, all at once: every one is there', { timeout: 60_000 }, async () => {
+  const root = project(['p.png']);
+  const edit = OWN_TOOLS.find((t) => t.name === 'edit_file');
+  try {
+    /** @type {string[]} */
+    const links = [];
+    for (let round = 0; round < 5; round++) {
+      const said = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2
+        ? add({ files: ['p.png'], end: true }, { project: root, cwd: root })
+        : edit.run({ path: 'film.html', edits: [{ old: '</body>', new: `<!-- ${round}-${i} --></body>` }] }, { cwd: root, project: root }))));
+      assert.deepEqual(said.filter((a) => !a.ok), []);
+      links.push(...said.flatMap((a) => a.data?.added.map((/** @type {any} */ c) => `${c.link} at ${c.at}`) ?? []));
+    }
+    const text = readFileSync(join(root, 'film.html'), 'utf8');
+    assert.deepEqual([text.match(/<img /g).length, text.match(/<!-- \d-\d -->/g).length], [20, 20]);
+    /* the first ones too, into a film with no track: each by its own name, one after the other */
+    assert.deepEqual(links.sort(), Array.from({ length: 20 }, (_, i) => `film.html#p${i ? `-${i + 1}` : ''} at ${i * STILL_SECONDS}`).sort());
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a file held by a program that ended is let go of after a while, and nothing is left beside it', async () => {
+  const root = project([]), file = join(root, 'film.html'), held = `${file}.${'0'.repeat(12)}.tmp`;
+  try {
+    writeFileSync(held, '');
+    utimesSync(held, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    assert.equal(await holding(file, async () => existsSync(held)), true);
+    assert.equal(existsSync(held), false);
+    await assert.rejects(holding(file, async () => { throw new Error('not this time'); }), /not this time/);
+    assert.equal(existsSync(held), false, 'let go of when the work fails too');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,7 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accountOrg, missingActions, ownModelError, ownNetwork, switchOffer } from './agent-row.ts';
+import { accountOrg, maskedAgentEmail, missingActions, ownModelError, ownNetwork, switchOffer, welcomeAgentOrder } from './agent-row.ts';
 import { zhCN } from '../i18n/zh-CN.ts';
+
+test('welcome pins six assistants and leaves the rest in desktop order', () => {
+  const roster = ['cursor', 'deepseek', 'codex', 'kimi', 'byok', 'claude', 'copilot', 'openfilm', 'antigravity'] as const;
+  assert.deepEqual(roster.map(id => ({ id })).sort(welcomeAgentOrder).map(row => row.id),
+    ['openfilm', 'codex', 'claude', 'byok', 'antigravity', 'deepseek', 'cursor', 'kimi', 'copilot']);
+});
 
 test('an agent not found offers Locate and its installer, or its install page', () => {
   const host = { locate: true, install: true };
@@ -14,10 +20,19 @@ test("Claude Code setup avoids reinstalling the app and still lets an existing C
   assert.deepEqual(missingActions({ setupRequired: 'code-tab', install: 'https://example.test' }, { locate: true, install: true }), { locate: true, install: null });
 });
 
-test("an account's organization is named unless it only repeats the email, as a personal Claude account's does", () => {
+test('agent sign-ins mask short and long email addresses and ignore non-email credentials', () => {
+  assert.equal(maskedAgentEmail('alice@example.test'), 'a•••e@example.test');
+  assert.equal(maskedAgentEmail('bob@example.test'), 'b•••@example.test');
+  assert.equal(maskedAgentEmail('x@example.test'), '•••@example.test');
+  assert.equal(maskedAgentEmail('unexpected-token'), null);
+  assert.equal(maskedAgentEmail('a@example.test other@example.test'), null);
+  assert.equal(maskedAgentEmail(), null);
+});
+
+test('an organization name cannot reveal the full sign-in email', () => {
   assert.equal(accountOrg({ org: "me@example.test's Organization", email: 'me@example.test' }), null);
   assert.equal(accountOrg({ org: 'Acme Films', email: 'me@example.test' }), 'Acme Films');
-  assert.equal(accountOrg({ org: "me@example.test's Organization" }), "me@example.test's Organization");
+  assert.equal(accountOrg({ org: "me@example.test's Organization" }), null);
   assert.equal(accountOrg({ email: 'me@example.test' }), null);
 });
 

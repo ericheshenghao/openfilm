@@ -1,23 +1,24 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as netServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { filmCaptions, translateFilmSubtitles } from '../../../plugins/film/server/captions.mjs';
+import { madeView } from '../../../packages/openfilm/studio/server/media-made.mjs';
 import { readTranscript } from '../../../packages/openfilm/studio/server/transcripts.mjs';
 import { VERBS, WEB_VERBS, WHERE_TO_CONNECT, catalog, flagHelp, pendingRuns, recoverRuns, runGet, services, subtitleTranslator } from '../../../packages/openfilm/studio/server/get.mjs';
-import { wav } from '../../../packages/openfilm/studio/server/providers/common.mjs';
-import { changeSettings, kindOf, providersFile } from '../../../packages/openfilm/studio/server/keys.mjs';
+import { download, takenJob, wav } from '../../../packages/openfilm/studio/server/providers/common.mjs';
+import { changeSettings, readSettings, kindOf, providersFile } from '../../../packages/openfilm/studio/server/keys.mjs';
 import { listProviders } from '../../../packages/openfilm/studio/server/providers/index.mjs';
 import { startStudio } from '../../../packages/openfilm/studio/server/server.mjs';
 import { filmHtml, readFilmFile } from '../../../plugins/film/lib/film-doc.mjs';
 import { libraryGet, libraryVerbs } from '../../../packages/openfilm/src/library-search.mjs';
 import { bringIn } from '../../../packages/openfilm/studio/server/files.mjs';
-import { changeMediaReferences } from '../../../packages/openfilm/src/media-links.mjs';
+import { addLinkedPlaces, changeMediaReferences } from '../../../packages/openfilm/src/media-links.mjs';
 
 /* OpenFilm's service is asked what it offers: nowhere here (a port that refuses at once) */
 process.env.OPENFILM_API_URL ??= 'http://127.0.0.1:9';
@@ -55,6 +56,9 @@ function answer(call) {
   /* its voice changer: 24 kHz PCM, a little short of what it was given (fitted to it when it lands) */
   if (call.path.startsWith('/v1/voice-changer/')) return [200, Buffer.alloc(1000, 1)];
   if (call.path === '/v2/voices') return [200, { voices: [{ voice_id: 'v-1', name: 'Ada', labels: { gender: 'female' } }] }];
+  /* web search: Brave's and Keenable's */
+  if (call.path === '/res/v1/web/search') return [200, { web: { results: [{ title: 'Blender', url: 'https://www.blender.org', description: 'Free 3D.' }] } }];
+  if (call.path === '/v1/search') return [200, { results: [{ title: 'Blender', url: 'https://www.blender.org', snippet: 'Free 3D.' }] }];
   if (call.path === '/v1/speech-to-text') {
     return [200, { text: 'One two.', words: [{ type: 'word', text: 'One', start: 0.1, end: 0.4 }, { type: 'spacing', text: ' ', start: 0.4, end: 0.5 }, { type: 'word', text: 'two.', start: 0.5, end: 0.9 }] }];
   }
@@ -66,6 +70,9 @@ function answer(call) {
   if (call.path === '/queue/status') return [200, { status: 'COMPLETED' }];
   if (call.path === '/queue/result') return [200, { video: { url: `${base}/files/shot.mp4` } }];
   if (call.path === '/files/shot.mp4') return [200, Buffer.from('mp4')];
+  /* NASA's library, open to everyone: a search, then the picture */
+  if (call.path === '/search') return [200, { collection: { items: [{ data: [{ nasa_id: 'as11-44-6552', center: 'JSC' }], links: [{ href: `${base}/files/moon~large.jpg`, width: 1920, height: 1920 }] }] } }];
+  if (call.path === '/files/moon~large.jpg') return [200, Buffer.from('jpeg')];
   if (call.method === 'POST' && /^\/(bytedance|fal-ai)\//.test(call.path)) return [200, { status_url: `${base}/queue/status`, response_url: `${base}/queue/result` }];
   return [404, {}];
 }
@@ -87,6 +94,7 @@ before(async () => {
   Object.assign(process.env, {
     OPENFILM_HOME: join(scratch, 'home'), OPENFILM_LIBRARY: join(scratch, 'library'),
     OPENFILM_ELEVENLABS_URL: base, OPENFILM_FAL_URL: base, OPENFILM_OPENAI_URL: base, OPENFILM_MIMO_URL: base, OPENFILM_GROQ_URL: base, OPENFILM_CARTESIA_URL: base,
+    OPENFILM_BRAVE_URL: base, OPENFILM_KEENABLE_URL: base, OPENFILM_FISHAUDIO_URL: base, OPENFILM_NASA_URL: base,
   });
   for (const p of [...listProviders(), { env: 'GOOGLE_API_KEY' }]) delete process.env[p.env];
   /* the services' code runs in Studio's plugin host, as in the app: one Studio for every run here */
@@ -119,6 +127,27 @@ function connectAll() {
   });
 }
 beforeEach(async () => { calls.length = 0; refuse = null; rmSync(providersFile(), { force: true }); await connectAll(); });
+
+/* The provider deliberately keeps the last good catalog when offline. Restore its shared
+   objects in place so later tests see the same services as a fresh CLI process. */
+async function withOpenFilmCatalog(run) {
+  const { default: openfilm } = await import('../../../packages/openfilm/studio/server/providers/openfilm.mjs');
+  const original = process.env.OPENFILM_API_URL;
+  const verbs = [...openfilm.verbs];
+  const models = { ...openfilm.models };
+  try {
+    process.env.OPENFILM_API_URL = base;
+    await openfilm.refresh({ force: true });
+    await run();
+  } finally {
+    refuse = null;
+    if (original === undefined) delete process.env.OPENFILM_API_URL;
+    else process.env.OPENFILM_API_URL = original;
+    openfilm.verbs.splice(0, openfilm.verbs.length, ...verbs);
+    for (const kind of Object.keys(openfilm.models)) delete openfilm.models[kind];
+    Object.assign(openfilm.models, models);
+  }
+}
 
 test('audio generation stays off with a connected provider, and an uncertain submission cannot be repeated', async () => {
   const root = project();
@@ -192,6 +221,28 @@ test('tts: the file lands, its timed words a WebVTT beside it, and the receipt s
   const voices = JSON.parse(await runGet(root, 'voice', {}));
   assert.deepEqual(voices.voices.map((v) => v.voiceId), ['v-1']);
   assert.equal(calls.at(-1).path, '/v2/voices');
+});
+
+test('Fish Audio searches voices and saves a chosen voice through the Studio plugin host', async () => {
+  const root = project();
+  const voice = '0123456789abcdef0123456789abcdef';
+  const pcm = new Uint8Array(44100 * 2);
+  refuse = (call) => call.path === '/model'
+    ? [200, { items: [{ _id: voice, title: 'Narrator', languages: ['zh'] }] }]
+    : [200, Buffer.from(`data: ${JSON.stringify({ audio_base64: Buffer.from(pcm).toString('base64'), chunk_seq: 0, chunk_audio_offset_sec: 0,
+      alignment: { audio_duration: 1, segments: [{ text: '你', start: 0.1, end: 0.4 }, { text: '好', start: 0.4, end: 0.8 }] } })}\n\n`)];
+  const found = JSON.parse(await runGet(root, 'voice', { language: 'zh' }, { via: 'fishaudio' }));
+  assert.equal(found.voices[0].voiceId, voice);
+  const receipt = JSON.parse(await runGet(root, 'tts', { out: 'opening', text: '你好。', voice }, { via: 'fishaudio' }));
+  /* the person's own voices, then the library's */
+  assert.deepEqual(calls.map(c => c.path), ['/model', '/model', '/v1/tts/stream/with-timestamp']);
+  assert.equal(calls[2].headers.authorization, 'Bearer fishaudio-test-0123456789');
+  assert.equal(calls[2].headers.model, 's3-pro');
+  assert.equal(receipt.voiceId, voice);
+  assert.equal(receipt.src, 'assets/audio/vo/opening.wav');
+  assert.equal(receipt.dur, 1);
+  assert.deepEqual(readFileSync(join(root, receipt.src)), Buffer.from(wav(pcm, 44100)));
+  assert.equal(receipt.transcript, 'assets/audio/vo/opening.vtt', 'its words, each with its time');
 });
 
 test('tts sends the performance tags to the voice provider and saves only the timed dialogue in WebVTT', async () => {
@@ -310,6 +361,107 @@ test('video: the person confirms what will be made first, without amounts; no pa
   assert.deepEqual(asked, [], 'with --yes: no question');
 });
 
+test('Kling 4.5: a 45 s draft can be finished from its project file without resubmitting the prompt', async () => {
+  const root = project();
+  const asked = [];
+  const pick = { via: 'fal', model: 'kling-4.5-preview', ask: async (spend) => { asked.push(spend); return 'allow'; } };
+  let expiresAt = Date.now() + 60_000;
+  let finish = false;
+  refuse = (call) => {
+    if (call.path.startsWith('/kling/v4.5-preview/')) {
+      finish = call.path.endsWith('/draft-to-video');
+      return [200, { status_url: `${base}/queue/status`, response_url: `${base}/queue/result` }];
+    }
+    if (!finish && call.path === '/queue/result') return [200, { video: { url: `${base}/sample.mp4` }, draft_id: 'sample-id', draft_expires_at: expiresAt }];
+    if (call.path === '/sample.mp4') return [200, Buffer.from('sample-mp4')];
+    return answer(call);
+  };
+  const input = { out: 'sample', duration: '45', prompt: 'coast', 'aspect-ratio': '21:9' };
+  await assert.rejects(runGet(root, 'video', { ...input, duration: '46' }, pick), /to 45/);
+  await assert.rejects(runGet(root, 'video', { ...input, duration: '2' }, pick), /3 to 45/);
+  await assert.rejects(runGet(root, 'video', { ...input, resolution: '720p' }, pick), /480p or 1080p/);
+  await assert.rejects(runGet(root, 'video', input, { ...pick, model: 'kling-3.0-pro' }), /at most 30/);
+  assert.equal(asked.length, 0);
+  assert.equal(calls.length, 0);
+  const draft = JSON.parse(await runGet(root, 'video', input, pick));
+  assert.equal(calls[0].path, '/kling/v4.5-preview/text-to-video');
+  assert.deepEqual(JSON.parse(calls[0].body), { prompt: 'coast', duration: 45, resolution: '480p', aspect_ratio: '21:9' });
+  assert.equal(draft.draftId, undefined, 'the provider id stays in the project record');
+  assert.equal(draft.draftExpiresAt, expiresAt);
+  const entry = (await madeView(root))[draft.src];
+  assert.deepEqual(entry.finishDraft, { out: 'sample-2', expiresAt, via: 'fal' });
+  assert.ok(!JSON.stringify(entry).includes('sample-id'));
+  const finalArgs = { draft: draft.src, out: entry.finishDraft.out };
+  await assert.rejects(runGet(root, 'video', { ...finalArgs, prompt: 'other' }, pick), /only --draft/);
+  await assert.rejects(runGet(root, 'video', finalArgs, { ...pick, model: 'kling-3.0-pro' }), /--draft needs/);
+  await assert.rejects(runGet(root, 'video', { ...finalArgs, out: 'SAMPLE' }, pick), /different --out/);
+  await assert.rejects(runGet(root, 'video', finalArgs, { ask: async () => 'deny' }), /chose not to make/);
+  const final = JSON.parse(await runGet(root, 'video', finalArgs, { ask: pick.ask }));
+  const posts = calls.filter(c => c.method === 'POST');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].path, '/kling/v4.5-preview/draft-to-video');
+  assert.deepEqual(JSON.parse(posts[1].body), { draft_id: 'sample-id' });
+  assert.deepEqual(asked.map(s => [s.seconds, s.resolution]), [[45, '480p'], [45, '1080p']]);
+  assert.equal(final.dur, 45);
+  assert.equal(final.resolution, '1080p');
+  assert.equal(final.src, 'assets/video/sample-2.mp4');
+  assert.equal((await madeView(root))[final.src].again, undefined, 'a final is not another draft request');
+  assert.equal(readFileSync(join(root, draft.src), 'utf8'), 'sample-mp4');
+  expiresAt = Date.now() - 1000;
+  const expired = JSON.parse(await runGet(root, 'video', { ...input, out: 'expired', prompt: 'sunrise' }, pick));
+  const previous = calls.length;
+  await assert.rejects(runGet(root, 'video', { ...finalArgs, draft: expired.src }, pick), /expired/);
+  assert.equal(calls.length, previous);
+  writeFileSync(join(root, draft.src), 'unrelated');
+  await assert.rejects(runGet(root, 'video', finalArgs, pick), /original Kling/);
+});
+
+test('Kling 4.5: a last frame alone is enough only on a model that supports it', async () => {
+  const root = project();
+  writeFileSync(join(root, 'end.png'), 'png');
+  const args = { out: 'finish', 'last-frame': 'end.png', resolution: '1080p' };
+  const pick = { via: 'fal', model: 'kling-4.5-preview', yes: true };
+  await assert.rejects(runGet(root, 'video', args, { ...pick, model: 'seedance-2.0' }), /needs --first-frame/);
+  await assert.rejects(runGet(root, 'video', { out: 'empty' }, pick), /needs --prompt/);
+  assert.equal(calls.length, 0);
+  refuse = (call) => call.path === '/kling/v4.5-preview/image-to-video'
+    ? [200, { status_url: base + '/queue/status', response_url: base + '/queue/result' }] : answer(call);
+  const done = JSON.parse(await runGet(root, 'video', args, pick));
+  assert.deepEqual(JSON.parse(calls[0].body), { duration: 5, resolution: '1080p', end_image_url: 'data:image/png;base64,' + b64('png') });
+  assert.equal((await madeView(root))[done.src].finishDraft, undefined);
+});
+
+test('OpenFilm finishes its own Kling draft without uploading the clip or sending the prompt again', async () => {
+  const root = project();
+  const model = 'fal/kling-4.5-preview';
+  const draft = { draftId: 'opaque-cloud-reference', draftExpiresAt: Date.now() + 600000 };
+  const runs = [];
+  refuse = (call) => {
+    if (call.path === '/v1/media/models') return [200, { models: { video: [{ id: model, name: 'Kling 4.5 Preview' }] } }];
+    if (call.path !== '/v1/media/run') return [404, {}];
+    const body = JSON.parse(call.body);
+    runs.push(body);
+    const src = 'assets/video/' + body.args.out + '.mp4';
+    const meta = body.args.draft ? {} : draft;
+    return [200, { files: [{ path: src, base64: b64('generated ' + src) }],
+      index: [{ src, kind: 'video', dur: 9, from: { sec: 9, ...meta } }], receipt: { src, dur: 9, ...meta } }];
+  };
+  await withOpenFilmCatalog(async () => {
+    await changeSettings((s) => { s.keys.openfilm = 'ofk_test0123456789'; });
+    const clip = JSON.parse(await runGet(root, 'video', { out: 'proof', prompt: 'rain', duration: '9' }, { via: 'openfilm', model, yes: true }));
+    assert.equal(clip.draftId, undefined);
+    const args = { draft: clip.src, out: 'final' };
+    await assert.rejects(runGet(root, 'video', args, { via: 'fal', yes: true }), /same Kling/);
+    const final = JSON.parse(await runGet(root, 'video', args, { yes: true }));
+    assert.equal(final.src, 'assets/video/final.mp4');
+    assert.equal(runs.length, 2);
+    assert.deepEqual(runs[1].args, { ...args, draftId: draft.draftId, resolution: '1080p', duration: 9 });
+    assert.equal(runs[1].model, model);
+    assert.deepEqual(runs[1].inputs, []);
+    assert.ok(!calls.some((call) => call.path === '/v1/media/uploads'));
+  });
+});
+
 test('video generation reads the selected linked reference pictures, including Windows metadata links', async (t) => {
   for (const metadata of [false, true]) await t.test(metadata ? 'metadata links on a share' : 'file-system links', {
     skip: !metadata && process.platform === 'win32' && 'links require Developer Mode',
@@ -373,7 +525,7 @@ test('sts: the part of a recording goes as 16 kHz speech, the changed voice land
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4:sample_rate=48000', '-ac', '2', join(root, 'assets/upload/talk.wav')]);
   writeFileSync(join(root, 'assets/upload/talk.vtt'), 'WEBVTT\n\n00:00:00.500 --> 00:00:01.500\nFirst line.\n\n00:00:02.200 --> 00:00:03.400\nSecond <00:00:02.900>line.\n');
   const receipt = JSON.parse(await runGet(root, 'sts', { out: 'talk-ada', src: 'assets/upload/talk.wav', voice: 'v-1', from: '2', to: '3.5' }));
-  assert.deepEqual(receipt, { provider: 'elevenlabs', model: 'eleven_multilingual_sts_v2', src: 'assets/audio/vo/talk-ada.wav', dur: 1.52, voice: 'v-1', of: 'assets/upload/talk.wav' });
+  assert.deepEqual(receipt, { provider: 'elevenlabs', model: 'eleven_voice_changer_v2', src: 'assets/audio/vo/talk-ada.wav', dur: 1.52, voice: 'v-1', of: 'assets/upload/talk.wav' });
   const [run] = calls.filter((c) => c.path.startsWith('/v1/voice-changer/'));
   assert.equal(run.path, '/v1/voice-changer/v-1');
   const sent = await formOf(run);
@@ -411,6 +563,32 @@ test('asr: a recording outside assets/ gets its transcript beside it too; the to
   await assert.rejects(runGet(root, 'asr', { src: '.git/talk.wav' }), (e) => e.code === 2 && /belongs to the tools/.test(e.message));
   assert.ok(!existsSync(join(root, '.git/talk.vtt')));
   assert.equal(calls.filter((c) => c.path === '/v1/speech-to-text').length, 2);
+
+  /* a timeline of the project names the project's recordings from its own folder: `..` is not a tool's */
+  const timeline = join(root, 'timelines', 'Two');
+  mkdirSync(timeline, { recursive: true });
+  writeFileSync(join(timeline, 'film.html'), filmHtml({ stage: { w: 1920, h: 1080 }, tracks: [] }));
+  rmSync(join(root, 'talk.vtt'));
+  assert.deepEqual(JSON.parse(await runGet(timeline, 'asr', { src: '../../talk.wav' })), { src: '../../talk.wav', text: 'One two.', transcript: '../../talk.vtt' });
+  assert.ok(existsSync(join(root, 'talk.vtt')), 'beside the recording, for every timeline');
+  await assert.rejects(runGet(timeline, 'asr', { src: '../../.git/talk.wav' }), (e) => e.code === 2 && /belongs to the tools/.test(e.message));
+
+  /* no transcript can be written into a linked folder: refused before the service is asked */
+  const linked = realpathSync(mkdtempSync(join(tmpdir(), 'of-linked-')));
+  copyFileSync(join(root, 'talk.wav'), join(linked, 'talk.wav'));
+  mkdirSync(join(root, 'assets'), { recursive: true });
+  addLinkedPlaces([linked]);
+  changeMediaReferences(root, () => [{ name: 'assets/linked', to: linked, directory: true, added: Date.now() }]);
+  const asked = calls.length;
+  for (const [folder, src] of [[root, 'assets/linked/talk.wav'], [timeline, '../../assets/linked/talk.wav']]) {
+    await assert.rejects(runGet(folder, 'asr', { src }), (e) => e.code === 2 && /linked folder/.test(e.message));
+  }
+  assert.equal(calls.length, asked);
+
+  /* what is made from one lands in the project, and writes nothing beside it: the voice of a linked recording is changed */
+  const changed = JSON.parse(await runGet(root, 'sts', { out: 'linked-ada', src: 'assets/linked/talk.wav', voice: 'v-1' }));
+  assert.equal(changed.src, 'assets/audio/vo/linked-ada.wav');
+  assert.deepEqual(readdirSync(linked), ['talk.wav']);
 });
 
 test('asr: a MiMo transcript lands beside the recording, its words carrying the time each stretch was said', async () => {
@@ -642,7 +820,8 @@ test('openfilm get: what can be got here, connected, partly or not at all; wrong
       '  --yes              the person already agreed to what it spends',
       '',
       ...(one ? [] : [...library(width), 'From a connected service:']),
-      ...lines(verbs.map((verb) => ({ verb, ...VERBS[verb] })), width),
+      /* an opt-in option (web-search's objective) is listed only for a service that takes it: none connected here does */
+      ...lines(verbs.map((verb) => ({ verb, ...VERBS[verb], options: Object.fromEntries(Object.entries(VERBS[verb].options).filter(([, o]) => !o.optIn)) })), width),
     ];
   };
   const media = Object.keys(VERBS).filter((verb) => !WEB_VERBS.includes(verb) && made(verb));
@@ -674,7 +853,7 @@ test('openfilm get: what can be got here, connected, partly or not at all; wrong
       + 'Until then, take what OpenFilm\'s own library has (its verbs are free and need nothing connected), make sound and pictures in code, '
       + 'or use a service the person has a key for (with its API docs), and save them under assets/. '
       + `\`openfilm media get <what> --help\` shows what one kind takes (${media.join(', ')}).\n\n${services()}\n`);
-    assert.match(services(), /^Media services, each used with the person's own key: Alibaba \(transcripts, music, sound effects\), Brave Search \(web search\), Cartesia \(voice-over\), Doubao \(voice-over, sound effects, music, transcripts\), ElevenLabs \(voice-over, voice changing, sound effects, music, transcripts\), fal\.ai \(images, video, music, sound effects\), .*, Microsoft Azure \(voice-over\), .*, Tavily \(web search\), Volcengine \(video, images\), Xiaomi MiMo \(voice-over, transcripts\)\. In Studio, the OpenFilm logo at the top left opens Settings/);
+    assert.match(services(), /^Media services, each used with the person's own key: Alibaba \(transcripts, sound effects\), Brave Search \(web search\), Cartesia \(voice-over\), Doubao \(voice-over, transcripts\), ElevenLabs \(voice-over, voice changing, sound effects, music, transcripts\), fal\.ai \(images, video, music, sound effects\), Firecrawl \(web search\), Fish Audio \(voice-over, transcripts\), .*, Microsoft Azure \(voice-over\), .*, Tavily \(web search\), Volcengine \(video, images, sound effects, music\), Xiaomi MiMo \(voice-over, transcripts\)\. Free, open to everyone, connected with no key: Internet Archive \(video search\), NASA \(image search, video search\), Wikimedia Commons \(image search, video search\)\. In Studio, the OpenFilm logo at the top left opens Settings/);
 
     /* partly: what is connected, then one line for the rest with the services that make each, then the services there
        are; never who makes what is connected */
@@ -790,6 +969,22 @@ test('what a run lands is on record with how it was made, and the run says so on
   assert.equal(told.length, 1);
 });
 
+test('what is found in a public collection keeps whose it is with the film: in its receipt, on record, and in CREDITS.md', async () => {
+  const root = project();
+  /* connected with no key */
+  await changeSettings((s) => { s.keys.nasa = ''; });
+  const receipt = JSON.parse(await runGet(root, 'image-search', { out: 'moon', prompt: 'moon' }, { via: 'nasa' }));
+  const page = 'https://images.nasa.gov/details/as11-44-6552', license = 'https://www.nasa.gov/nasa-brand-center/images-and-media/';
+  assert.deepEqual([receipt.creditsIn, receipt.images[0].credit, receipt.images[0].license, receipt.images[0].page], ['CREDITS.md', 'NASA/JSC', license, page]);
+  assert.equal(readFileSync(join(root, 'CREDITS.md'), 'utf8'), `# Credits\n\n- assets/image/moon.jpg: NASA/JSC. ${page} ${license}\n`);
+  const { readMade } = await import('../../../packages/openfilm/studio/server/media-made.mjs');
+  const [record] = Object.values(readMade(root));
+  assert.deepEqual([record.credit, record.page, record.by], ['NASA/JSC', page, 'NASA']);
+  /* a service whose pictures are all under one licence of its own writes no such line */
+  await runGet(root, 'sfx', { out: 'ding', prompt: 'a chime', sec: '1' });
+  assert.equal(readFileSync(join(root, 'CREDITS.md'), 'utf8').split('\n').length, 4);
+});
+
 test('generated files retain multilingual names, spaces and URL punctuation on disk and in a film', async () => {
   const root = project();
   for (const out of ['春日长椅 01', '日本語 한글 🎬', 'नमस्ते', 'العَرَبِيَّة', 'Cafe\u0301', "take #1 + 100% & Bob's [$] (v2);=!"]) {
@@ -815,9 +1010,48 @@ test('invalid output names fail before contacting a paid provider', async () => 
   assert.equal(calls.length, 0);
 });
 
+test('OpenFilm: a recording the lips follow (--audio) is refused before the person is asked, and nothing is sent', async () => {
+  const root = project({ stage: { w: 1920, h: 1080 }, tracks: [] });
+  mkdirSync(join(root, 'assets/audio/vo'), { recursive: true });
+  writeFileSync(join(root, 'assets/audio/vo/line.wav'), 'wav');
+  const asked = [], sent = [];
+  refuse = (call) => {
+    if (call.path === '/v1/media/models') return [200, { models: { video: [{ id: 'volcengine/doubao-seedance-2-0-fast-260128', name: 'Seedance 2.0 Fast', spec: { voice: 3 } }] } }];
+    sent.push(call.path);
+    return [500, {}];
+  };
+  await withOpenFilmCatalog(async () => {
+    await changeSettings((s) => { s.keys.openfilm = 'ofk_test0123456789'; });
+    await assert.rejects(runGet(root, 'video', { out: 'host', prompt: 'p', audio: 'assets/audio/vo/line.wav' }, { via: 'openfilm', ask: async (spend) => { asked.push(spend); return 'allow'; } }),
+      /--audio: Seedance 2\.0 Fast cannot make lips follow a recording word for word\. No model of OpenFilm's service does: .*own fal key \(--via fal --model omnihuman-v2 or kling-avatar-v2\).*Nothing was made or charged/);
+    assert.deepEqual([asked, sent], [[], []]);
+  });
+});
+
+test('a service chosen with the person\'s own key that makes the kind no more: the run stops, and no credits are used', async () => {
+  const root = project();
+  mkdirSync(join(root, 'assets'), { recursive: true });
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', join(root, 'assets/talk.wav')]);
+  const sent = [];
+  refuse = (call) => {
+    if (call.path === '/v1/media/models') return [200, { models: { asr: [{ id: 'elevenlabs/scribe_v2', name: 'Scribe v2' }] } }];
+    sent.push(call.path);
+    return call.path === '/v1/media/uploads' ? [404, {}] : [500, {}];
+  };
+  await withOpenFilmCatalog(async () => {
+    /* as 0.5.8 kept it: OpenAI picked for transcripts in Settings, with a key; OpenFilm signed in to as well */
+    await changeSettings((s) => { s.keys = { openai: 'sk-test0123456789', openfilm: 'ofk_test0123456789' }; s.use.asr = 'openai'; s.pin = ['asr']; });
+    const error = await runGet(root, 'asr', { src: 'assets/talk.wav' }).then(() => null, (e) => e);
+    assert.deepEqual(sent, [], 'nothing was sent to OpenFilm');
+    assert.match(String(error?.message), /The person chose OpenAI for transcripts, and it does not make that now\. Nothing is sent.* choose another model/);
+    /* what an agent reads first says it as well */
+    const { note } = await catalog();
+    assert.match(String(note), /The person chose OpenAI for transcripts/);
+    assert.doesNotMatch(String(note), /Not connected here:[^.]*\basr\b/);
+  });
+});
+
 test('OpenFilm video uploads real first and last frames unchanged and saves a result with special characters', async () => {
-  const { default: openfilm } = await import('../../../packages/openfilm/studio/server/providers/openfilm.mjs');
-  const original = process.env.OPENFILM_API_URL;
   const root = join(project(), '工程 🎬 #1 & 100%');
   mkdirSync(join(root, 'assets'), { recursive: true });
   writeFileSync(join(root, 'film.html'), filmHtml({ stage: { w: 1920, h: 1080 }, tracks: [] }));
@@ -827,9 +1061,9 @@ test('OpenFilm video uploads real first and last frames unchanged and saves a re
   for (const [path, bytes] of Object.entries(files)) writeFileSync(join(root, path), bytes);
   const out = "春日 🎬 #1 + 100% & Bob's [$]";
   const src = `assets/video/${out}.mp4`;
-  const model = 'openrouter/bytedance/seedance-2.5';
+  const model = 'openrouter/bytedance/seedance-2.6';
   refuse = (call) => {
-    if (call.path === '/v1/media/models') return [200, { models: { video: [{ id: model, name: 'Seedance 2.5' }] } }];
+    if (call.path === '/v1/media/models') return [200, { models: { video: [{ id: model, name: 'Seedance 2.6' }] } }];
     /* a service from before uploads: the frames go with the run, as they are */
     if (call.path === '/v1/media/uploads') return [404, {}];
     assert.equal(call.path, '/v1/media/run');
@@ -839,18 +1073,13 @@ test('OpenFilm video uploads real first and last frames unchanged and saves a re
     assert.deepEqual(body.inputs, Object.entries(files).map(([path, bytes]) => ({ path, base64: bytes.toString('base64') })));
     return [200, { files: [{ path: src, base64: b64('generated mp4') }], index: [{ src, kind: 'video', dur: 5 }], receipt: { src, dur: 5 } }];
   };
-  try {
-    process.env.OPENFILM_API_URL = base;
-    await openfilm.refresh({ force: true });
+  await withOpenFilmCatalog(async () => {
     await changeSettings((s) => { s.keys.openfilm = 'ofk_test0123456789'; });
     const receipt = JSON.parse(await runGet(root, 'video', { out, prompt: '两人在长椅上相视而笑', 'first-frame': first, 'last-frame': last }, { via: 'openfilm', model, yes: true }));
     assert.equal(receipt.src, src);
     assert.equal(readFileSync(join(root, src), 'utf8'), 'generated mp4');
     assert.equal(calls.filter((call) => call.path === '/v1/media/run').length, 1);
-  } finally {
-    if (original === undefined) delete process.env.OPENFILM_API_URL;
-    else process.env.OPENFILM_API_URL = original;
-  }
+  });
 });
 
 test('a job on the person\'s own key cut off mid-run is waited for when the same run starts again; one over is let go', async (t) => {
@@ -873,6 +1102,136 @@ test('a job on the person\'s own key cut off mid-run is waited for when the same
   await assert.rejects(runGet(root, 'image', { ...args, out: 'key2' }), /refused/);
   await runGet(root, 'image', { ...args, out: 'key2' });
   assert.deepEqual(resumed, [null, 'job-1', null, null]);
+});
+
+test('a job taken and paid for is kept while only its answer, its file or the save went wrong, and let go once the service says it is over', async (t) => {
+  const root = project();
+  const fal = listProviders().find((p) => p.id === 'fal');
+  const png = { files: [{ path: 'assets/image/paid.png', bytes: Buffer.from('png') }], index: [], receipt: { images: [{ src: 'assets/image/paid.png' }] } };
+  let submitted = 0;
+  /** @type {(() => object) | null} */
+  let trouble = null;
+  t.mock.method(fal, 'run', async (_verb, _args, ctx) => {
+    if (!ctx.resume) { submitted++; await ctx.checkpoint({ request_id: `job-${submitted}` }); }
+    if (trouble) return trouble();
+    return png;
+  });
+  const args = { out: 'paid', prompt: 'a paid key' };
+  const said = (status, more) => () => { throw Object.assign(new Error(`fal.ai answered ${status}`), { status, answered: true, ...more }); };
+  /* nothing here says the job is over: the same command collects it */
+  const target = join(root, 'assets/image/paid.png');
+  for (const [name, wrong] of Object.entries({
+    'a gateway\'s 502': said(502), 'a 503': said(503), 'a 504': said(504), 'asked too often': said(429), 'the key refused for now': said(401), 'an account locked until it is topped up': said(403, { code: 'balance' }),
+    'its file cut off': () => { throw new TypeError('terminated'); },
+    /* a folder is where the file goes, as a full disk or a held file refuses it */
+    'its file not saved': () => { rmSync(target, { force: true }); mkdirSync(target, { recursive: true }); return png; },
+  })) {
+    submitted = 0; trouble = wrong;
+    const error = await runGet(root, 'image', args).then(() => null, (e) => e);
+    assert.ok(error, name);
+    assert.equal((await pendingRuns(root)).length, 1, `${name}: kept`);
+    assert.match(error.message, /same command again before .*24 hours from the original request.*same service and key/, `${name}: how to have it without paying again`);
+    assert.doesNotMatch(error.message, /or use another key|or switch to another service/, `${name}: another key or service pays again`);
+    trouble = null; rmSync(target, { recursive: true, force: true });
+    await runGet(root, 'image', args);
+    assert.equal(submitted, 1, `${name}: collected, not submitted and paid again`);
+    assert.deepEqual(await pendingRuns(root), [], name);
+  }
+  /* the service says it is over, at once or when it is collected later: nothing is left pending to collect in vain */
+  for (const [name, over] of Object.entries({
+    'it failed': () => { throw Object.assign(new Error('fal.ai could not make it: FAILED'), { rejected: true }); },
+    'its prompt was refused': said(422), 'it is not there any more': said(404), 'its file is gone': said(410), 'not this key\'s': said(403),
+  })) {
+    submitted = 0; trouble = over;
+    await assert.rejects(runGet(root, 'image', args));
+    assert.deepEqual(await pendingRuns(root), [], `${name}: let go`);
+    trouble = said(502);
+    await assert.rejects(runGet(root, 'image', args));
+    trouble = over;
+    assert.equal((await recoverRuns(root)).failed.length, 1, name);
+    assert.deepEqual(await pendingRuns(root), [], `${name}: let go when collected`);
+    assert.equal(submitted, 2, name);
+  }
+  /* a job that could not be written down cannot be collected: nothing says that it can */
+  const runs = join(root, '.openfilm', 'media-runs');
+  t.mock.method(fal, 'run', async (_verb, _args, ctx) => {
+    const file = join(runs, readdirSync(runs).find((name) => name.endsWith('.request.json')));
+    rmSync(file); mkdirSync(file);
+    await ctx.checkpoint({ request_id: 'job-lost' });
+    return png;
+  });
+  const lost = await runGet(root, 'image', args).then(() => null, (e) => e);
+  assert.match(lost?.message ?? '', /EPERM|EISDIR|EEXIST|ENOTEMPTY|EACCES|EBUSY/);
+  assert.doesNotMatch(lost.message, /without paying again/);
+});
+
+test('an expired result address does not retire a paid job or blame the service key', async t => {
+  const root = project();
+  const fal = listProviders().find(p => p.id === 'fal');
+  const args = { out: 'delivered', prompt: 'collect the original job' };
+  let submitted = 0;
+  const downloads = [];
+  t.mock.method(fal, 'run', async (_verb, _args, ctx) => {
+    if (!ctx.resume) await ctx.checkpoint({ request_id: ++submitted });
+    else assert.equal(ctx.resume.request_id, 1);
+    const path = 'assets/image/delivered.png';
+    const door = { ...ctx.door, fetch: async url => {
+      downloads.push(url);
+      return downloads.length === 1 ? new Response('Expired', { status: 403 }) : new Response('image data');
+    } };
+    const address = 'https://storage.example.invalid/' + (ctx.resume ? 'renewed' : 'expired');
+    const { bytes } = await download('fal.ai', address, { ...ctx, door }, {}, takenJob);
+    return { files: [{ path, bytes }], index: [], receipt: { images: [{ src: path }] } };
+  });
+  await assert.rejects(runGet(root, 'image', args), /result file .*403.*before/);
+  assert.equal((await pendingRuns(root)).length, 1);
+  assert.deepEqual((await recoverRuns(root)).recovered, ['delivered']);
+  assert.equal(submitted, 1);
+  assert.deepEqual(downloads.map(url => new URL(url).pathname), ['/expired', '/renewed']);
+  assert.equal(readFileSync(join(root, 'assets/image/delivered.png'), 'utf8'), 'image data');
+  assert.deepEqual(await pendingRuns(root), []);
+});
+
+test('an expired paid picture requires an explicit new take; one kept under another key is not said to be unpaid', async (t) => {
+  const root = project();
+  const fal = listProviders().find((p) => p.id === 'fal');
+  let submitted = 0, away = true;
+  /** @type {any[]} */
+  const seen = [];
+  t.mock.method(fal, 'run', async (_verb, _args, ctx) => {
+    seen.push(ctx.patience ?? null);
+    if (!ctx.resume) { submitted++; await ctx.checkpoint({ request_id: `job-${submitted}` }); }
+    if (away) throw Object.assign(new Error('fal.ai answered 502'), { status: 502 });
+    return { files: [{ path: 'assets/image/later.png', bytes: Buffer.from('png') }], index: [], receipt: { images: [{ src: 'assets/image/later.png' }] } };
+  });
+  const args = { out: 'later', prompt: 'a day later' };
+  await assert.rejects(runGet(root, 'image', args), /24 hours from the original request/);
+  const runs = join(root, '.openfilm', 'media-runs');
+  const file = join(runs, readdirSync(runs).find((name) => name.endsWith('.request.json')));
+  const row = JSON.parse(readFileSync(file, 'utf8'));
+  const hour = 60 * 60_000;
+  writeFileSync(file, JSON.stringify({ ...row, created: row.created - 23 * hour }));
+  await assert.rejects(runGet(root, 'image', args), e => e.message.includes(new Date(row.created + hour).toISOString()));
+  assert.equal(submitted, 1, 'collecting close to expiry does not reset the deadline');
+  writeFileSync(file, JSON.stringify({ ...row, created: row.created - 25 * hour }));
+  assert.deepEqual(await pendingRuns(root), []);
+  await assert.rejects(runGet(root, 'image', args), /expired.*--fresh/);
+  assert.equal(submitted, 1, 'an expired record cannot silently charge again');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).key, row.key);
+  await assert.rejects(runGet(root, 'image', { ...args, fresh: true }), /24 hours from the original request/);
+  assert.equal(submitted, 2, 'only an explicit fresh take submits another job');
+  assert.equal((await pendingRuns(root)).length, 1, 'the new one is kept');
+  const before = (await readSettings()).keys.fal;
+  try {
+    await changeSettings((s) => { s.keys.fal = 'another-key'; });
+    const { failed } = await recoverRuns(root);
+    assert.match(failed[0]?.why ?? '', /no job of this run to collect with the key in use/);
+  } finally { await changeSettings((s) => { s.keys.fal = before; }); }
+  assert.equal((await pendingRuns(root)).length, 1, 'still there for its own key');
+  away = false;
+  assert.deepEqual((await recoverRuns(root)).recovered, ['later']);
+  assert.equal(submitted, 2, 'collected, not made again');
+  assert.ok(seen.at(-1) > 0 && seen[0] === null, 'someone waits while runs are collected: a service away is not asked for minutes');
 });
 
 test('Google\'s video, run in the background, is kept with its run and waited for when it starts again; its pictures are not kept', async (t) => {
@@ -919,7 +1278,48 @@ test('paid runs left pending are listed and collected from the project; one neve
   const before = calls;
   const { recovered, failed } = await recoverRuns(root);
   assert.deepEqual(recovered, []);
-  assert.match(failed[0]?.why ?? '', /never took this run/);
+  assert.match(failed[0]?.why ?? '', /no job of this run to collect/);
   assert.equal(calls, before, 'the provider was not asked to make it');
   assert.deepEqual(await pendingRuns(root), []);
+});
+
+test('web-search: `objective` is offered, and sent, only while a service that takes it serves the search', async () => {
+  const searches = () => calls.filter((c) => c.path === '/res/v1/web/search' || c.path === '/v1/search');
+  const options = async (via) => {
+    await changeSettings((s) => { s.use['web-search'] = via; });
+    return (await catalog('web-search')).verbs.find((v) => v.verb === 'web-search').options;
+  };
+  /* Brave does not take it: the options the agent sees are exactly the verb's own, less the opt-in one */
+  const { objective: _, ...usual } = VERBS['web-search'].options;
+  assert.deepEqual(await options('brave'), usual);
+  assert.equal((await catalog()).verbs.some((v) => v.verb === 'web-search'), false, 'web search is listed only for an agent without its own');
+  assert.deepEqual((await catalog(undefined, { web: true })).verbs.find((v) => v.verb === 'web-search').options, usual);
+  /* what Brave is sent is the same with and without one given */
+  const root = project();
+  const usageListsObjective = (via, expected) => assert.rejects(
+    runGet(root, 'web-search', { querry: 'blender' }, { via }),
+    (e) => e.code === 2 && e.message.includes('--query') && e.message.includes('--objective') === expected,
+  );
+  await usageListsObjective(undefined, false);
+  await usageListsObjective('keenable', true);
+  await runGet(root, 'web-search', { query: 'blender' });
+  await runGet(root, 'web-search', { query: 'blender', objective: 'Find the Blender site.' });
+  const [plain, given] = searches();
+  assert.equal(searches().length, 2);
+  assert.equal(plain.path, '/res/v1/web/search');
+  assert.deepEqual(given, plain);
+  /* Keenable takes it: offered, and sent with the query only when given */
+  calls.length = 0;
+  assert.deepEqual(Object.keys(await options('keenable')), ['query', 'objective']);
+  assert.equal((await options('keenable')).objective.optIn, undefined);
+  await usageListsObjective(undefined, true);
+  await usageListsObjective('brave', false);
+  await runGet(root, 'web-search', { query: 'blender' });
+  await runGet(root, 'web-search', { query: 'blender', objective: 'Find the Blender site.' });
+  assert.deepEqual(searches().map((c) => JSON.parse(c.body.toString())), [
+    { query: 'blender', max_results: 8 },
+    { query: 'blender', max_results: 8, objective: 'Find the Blender site.' },
+  ]);
+  /* a blank one is refused where it is typed, as every option is */
+  await assert.rejects(runGet(root, 'web-search', { query: 'blender', objective: '  ' }), (e) => e.code === 2 && /--objective needs a value/.test(e.message));
 });

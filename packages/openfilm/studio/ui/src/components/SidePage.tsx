@@ -6,7 +6,8 @@
  * project's page, lib/workspaces DESKTOP_TITLEBAR_HEIGHT): where one is (each step a way back), and what the page puts
  * at its right (the Community's search and Publish). The bar drags the window; what is pressed in it does not. The steps
  * back and on (one history for all the pages, lib/side-history) are not in it: they are in the window's corner, by the
- * sidebar's button (`SideSteps`, shell/top-bar).
+ * sidebar's button (`SideSteps`, shell/top-bar). Chat's home alone has none: it is where one begins, and its picture
+ * runs to the window's top (components/chat-home).
  *
  * Under it, the person's own things (the projects, the library: `SidePageFrame` + `SidePageHead` + `SidePageToolbar`)
  * have a head (the place's name large, a line saying what it is, its main buttons at the right), then a toolbar (the
@@ -15,6 +16,7 @@
  * What a page puts in it may have a title of its own (a window's page): inside a side page it leaves that out, the
  * bar says it (`useInSidePage`).
  */
+import { KeepsakeSlot } from '@/components/KeepsakeNotice';
 import * as React from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, List, Search, X } from 'lucide-react';
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu';
@@ -28,12 +30,6 @@ export const InSidePage = React.createContext(false);
 /** Whether this is drawn in a side page, whose frame names it already. */
 export const useInSidePage = () => React.useContext(InSidePage);
 
-/**
- * What a page's frame puts at the top of the page's own scrolling column, so it goes up with what is read (the
- * Community's banner and its places, components/CommunityFrame): a page that scrolls itself draws it first.
- */
-export const SidePageLead = React.createContext<React.ReactNode>(null);
-export const useSidePageLead = () => React.useContext(SidePageLead);
 /** What the frame adds at the right of a page's own head (the Community's Saved: adding from a folder or a link). */
 export const SidePageActions = React.createContext<React.ReactNode>(null);
 export const useSidePageActions = () => React.useContext(SidePageActions);
@@ -70,14 +66,14 @@ export function SidePageToolbar({ children, className = '' }: { children: React.
 
 /** The bar at a page's top (see above). `className`: a page's own look of what is in it. */
 export function SidePageBar({ children, className = '', ...rest }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div {...rest} className={`side-page-bar ${className}`} data-side-page-bar="">{children}</div>;
+  return <div {...rest} className={`side-page-bar ${className}`} data-side-page-bar="">{children}<KeepsakeSlot /></div>;
 }
 
 /**
  * The steps back and on (⌘[ and ⌘]): one history for the whole window, its conversations and the sidebar's pages
  * (lib/side-history), so they go across all of it. Drawn once, in the window's corner (shell/top-bar): at the docked
  * sidebar's top right, or right of the sidebar's button while it is put away. Thin chevrons, there even with nowhere to
- * go, the one with none faint (as Codex's); pointed at, each says its name and its key.
+ * go, the one with none faint; pointed at, each says its name and its key.
  */
 export function SideSteps({ disabled = false, className = '', style }: {
   disabled?: boolean; className?: string; style?: React.CSSProperties | undefined;

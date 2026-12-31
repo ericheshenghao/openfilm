@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { steadily, takenJob } from 'openfilm/service';
 import google, { polling } from './google.mjs';
 
 const KEY = 'AIza-test-0123456789';
@@ -27,6 +28,8 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
   process.env.OPENFILM_GOOGLE_URL = base;
   polling.ms = 5;
+  steadily.first = 5;
+  takenJob.patience = 30;
 });
 after(() => server.close());
 
@@ -86,6 +89,13 @@ test('a picture: the ratio and size asked, the extension from what came back, tr
   assert.equal(result.files[0].path, 'assets/image/hero.jpg');
   assert.equal(result.index[0].w, 1280);
   assert.match(result.receipt.notes[0], /--transparent/);
+  assert.equal(seen.at(-1).url.pathname, '/v1beta/models/gemini-nano-banana-3:generateContent');
+  /* the drafts it sends while it thinks are not the picture it made */
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex');
+  const part = (data, thought) => ({ ...(thought ? { thought: true } : {}), inlineData: { mimeType: 'image/png', data: Buffer.from(data).toString('base64') } });
+  reply = () => [200, { candidates: [{ content: { parts: [part('draft 1', true), part('draft 2', true), part(png)] } }] }];
+  const made = await google.run('image', { out: 'final', prompt: 'a key' }, ctx());
+  assert.deepEqual(Buffer.from(made.files[0].bytes), png);
   reply = () => [200, { promptFeedback: { blockReason: 'SAFETY' } }];
   await assert.rejects(google.run('image', { out: 'x', prompt: 'y' }, ctx()), /no image \(SAFETY\)/);
 });
@@ -101,7 +111,7 @@ test('a picture from reference pictures: each sent inline after the prompt, as m
   assert.deepEqual(parts.slice(1).map((p) => Buffer.from(p.inline_data.data, 'base64').toString()), ['duck', 'cup', 'sun']);
 
   /* the canvas offers as many as each model takes */
-  assert.deepEqual(google.models.image.map((m) => [m.id, m.spec.refs]), [['gemini-3.1-flash-image', 14], ['gemini-3-pro-image', 14], ['gemini-3.1-flash-lite-image', 1]]);
+  assert.deepEqual(google.models.image.map((m) => [m.id, m.spec.refs]), [['gemini-nano-banana-3', 14], ['gemini-3-pro-image', 14], ['gemini-3.1-flash-lite-image', 1]]);
   const many = Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`assets/image/r${i}.png`, Buffer.from('r')]));
   await assert.rejects(google.run('image', { out: 'x', prompt: 'y', ref: Object.keys(many) }, ctx(many)), /at most 14 pictures/);
   await assert.rejects(google.run('image', { out: 'x', prompt: 'y', ref: Object.keys(files) }, { ...ctx(files), model: 'gemini-3.1-flash-lite-image' }), /Flash-Lite Image is made from at most 1 picture\./);
@@ -298,7 +308,24 @@ test('a video kept with its run: kept as Google takes it; started again, the sam
   assert.equal(Buffer.from(resumed.files[0].bytes).toString(), 'kept mp4');
   assert.equal(starts, 0, 'no second interaction');
   assert.equal(asks, 1, 'asked at once, not after a wait');
-  assert.equal(deleted, 1, 'deleted once collected');
+  assert.equal(deleted, 0, 'kept at Google until the clip is saved in the project');
+  await resumed.complete();
+  assert.equal(deleted, 1, 'deleted once it is saved');
+
+  /* its file could not be fetched: still there to be collected */
+  asks = 0; deleted = 0;
+  const lost = { ...done, steps: [{ type: 'model_output', content: [{ type: 'video', uri: `${base}/v1beta/files/lost:download?alt=media` }] }] };
+  reply = (call) => call.url.pathname === at && call.method === 'GET' ? [200, lost] : fake(() => true)(call);
+  await assert.rejects(google.run('video', { out: 'x', prompt: 'y' }, { ...keeping(), resume: { id: 'v1_kept' } }));
+  assert.equal(deleted, 0);
+
+  /* one that failed, or made no clip, is over: said so, and deleted at once */
+  for (const end of [{ status: 'failed', error: { message: 'blocked' } }, { status: 'completed', steps: [] }]) {
+    deleted = 0;
+    reply = (call) => call.url.pathname === at && call.method === 'GET' ? [200, { id: 'v1_kept', ...end }] : fake(() => true)(call);
+    await assert.rejects(google.run('video', { out: 'x', prompt: 'y' }, { ...keeping(), resume: { id: 'v1_kept' } }), (e) => e.rejected === true);
+    assert.equal(deleted, 1);
+  }
 
   /* stopped: a kept one goes on being made, to be collected; it is neither cancelled nor deleted */
   starts = 0; asks = 0; deleted = 0;

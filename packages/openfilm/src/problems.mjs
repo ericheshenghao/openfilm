@@ -38,7 +38,7 @@ export function redact(text, home = homedir()) {
   if (home && home.length > 1) out = out.split(home).join('~');
   return out
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, '$1 (hidden)')
-    .replace(/\b(sk|pk|rk|ghp|gho|ghs|xox[abp]|AKIA)[-_]?[A-Za-z0-9_-]{12,}/g, '(key hidden)')
+    .replace(/\b(ofview_|ofread_|ofk_|sk|pk|rk|ghp|gho|ghs|xox[abp]|AKIA)[-_]?[A-Za-z0-9_-]{12,}/g, '(key hidden)')
     .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|password|authorization)["']?\s*[:=]\s*["']?)[^\s"'&,}]{6,}/gi, '$1(hidden)')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '(email)');
 }
@@ -51,7 +51,7 @@ const field = (value) => {
 
 /**
  * @typedef {{ t: string, area: 'agent' | 'export' | 'studio' | string, what: string, agent?: string, agentId?: string,
- *             version?: string, step?: string, code?: string, project?: string, log?: string, stderr?: string,
+ *             version?: string, step?: string, code?: string, project?: string, log?: string, stderr?: string, stdoutTail?: string,
  *             ownLogs?: string }} Problem
  * `what`: the message, in a line. `agent`: its name, `agentId` the app's id for it. `log`: its turn's log (in
  * `.openfilm/logs/` of the project). `ownLogs`: where the agent keeps its own logs (Codex: ~/.codex).

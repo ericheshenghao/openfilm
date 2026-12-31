@@ -4,9 +4,8 @@
  * knows of each is its plugin's manifest (`service`, src/service-manifest.mjs: what it makes and with which models,
  * how its key is used, its pages), and its code is its plugin's server.mjs's `service` export, a Provider
  * (providers/contract.mjs) made with `service()` of `openfilm/service`, which runs in the plugin host
- * (plugin-host-main.mjs), never in Studio. So VS Code knows a language model provider by its package.json and runs its
- * code in the extension host. Settings lists it, the person adds its key there, and `openfilm media get --via <it>`
- * and the canvas use it.
+ * (plugin-host-main.mjs), never in Studio. Settings lists it, the person adds its key there, and
+ * `openfilm media get --via <it>` and the canvas use it.
  *
  * A run of it here (`hostedProvider`) asks the host to run it (`POST /s/run`, plugin-host-main.mjs) with what the run
  * was given but the key: the host gives its code a door (`ctx.door`) whose requests that carry the key (`{key}` in a
@@ -24,6 +23,7 @@
  *                   mediaUncertain? } }`
  *   POST /s/land    { run, file, target } → {}   a file it made written at `target` (an absolute path Studio chose)
  *   POST /s/finish  { run, complete? } → {}   its `complete` (when asked), then its `cleanup`; the run let go
+ *   POST /s/look    { verb, args, key, account, keyless } → { finds, more }   what a search finds, to be looked at (`look`)
  *   POST /s/check   { account } → {}, or 400 with why   what was pasted beside the key, held to its `checkAccount`
  *
  * A plugin someone made runs once the person lets it (403 until they do), as a workbench's does; OpenFilm's own always.
@@ -101,11 +101,17 @@ export function hostedProvider({ id, plugin, decl, shown }) {
       modelSpec: (/** @type {string} */ verb, /** @type {string} */ model) => /** @type {any} */ (decl.models[verb]?.find((m) => m.id === model)?.linkedSpec),
     } : {}),
     ...(decl.keyless ? { keyless: true } : {}),
+    ...(decl.takes ? { takes: /** @type {Provider['takes']} */ (decl.takes) } : {}),
     ...(decl.speechFormat ? { speechFormat: decl.speechFormat } : {}),
     ...(decl.clones ? { clones: /** @type {const} */ (true) } : {}),
     ...(decl.libraryVoices ? { libraryVoices: decl.libraryVoices } : {}),
     ...(decl.samples ? { samples: decl.samples } : {}),
     host: plugin,
+    /* what it finds, looked at first: nothing is written and nothing is paid, so it is a plain question */
+    ...(decl.looks ? {
+      look: (/** @type {string} */ verb, /** @type {any} */ args, /** @type {RunContext} */ ctx) =>
+        ask(plugin, null, 'look', { verb, args, key: decl.key, account: ctx.door.account, keyless: ctx.door.keyless }, ctx.signal),
+    } : {}),
     ...(shown ? { plugin: shown.uid, title: shown.title, summary: shown.summary, ...(shown.appIcon ? { appIcon: shown.appIcon } : {}) } : {}),
     /* the key's shape and pattern held here; what is pasted beside it (a region) by its code, which is given that alone */
     async checkKey(value) {
@@ -122,6 +128,9 @@ export function hostedProvider({ id, plugin, decl, shown }) {
       const project = await projectAt(ctx.root);
       const run = randomBytes(12).toString('hex');
       runs.set(run, { uid: plugin.uid, ctx });
+      /* not let run, or no host: its code never ran, so nothing was sent to the service; a job it took before is as it was */
+      const notRun = (/** @type {string} */ why, /** @type {number} */ status) =>
+        Object.assign(new Error(`${name}: ${why}`), ctx.resume === undefined ? { rejected: true, status } : { mediaUncertain: true });
       /** @type {any} */
       let done = null;
       try {
@@ -131,17 +140,16 @@ export function hostedProvider({ id, plugin, decl, shown }) {
           res = await programs.fetch(plugin, project, 's/run', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
             body: JSON.stringify({ run, verb, args, model: ctx.model ?? null, root: ctx.root, key: decl.key, account: ctx.door.account, keyless: ctx.door.keyless,
               ...(ctx.about ? { about: ctx.about } : {}), ...(ctx.recoverOnly ? { recoverOnly: true } : {}), ...(ctx.resume !== undefined ? { resume: ctx.resume } : {}),
-              ...(ctx.checkpoint ? { checkpoint: true } : {}), ...(ctx.fresh ? { fresh: true } : {}), ...(ctx.networkTimeoutMs ? { networkTimeoutMs: ctx.networkTimeoutMs } : {}) }),
+              ...(ctx.checkpoint ? { checkpoint: true } : {}), ...(ctx.fresh ? { fresh: true } : {}), ...(ctx.networkTimeoutMs ? { networkTimeoutMs: ctx.networkTimeoutMs } : {}), ...(ctx.patience ? { patience: ctx.patience } : {}) }),
             signal: ctx.signal });
         } catch (e) {
           if (ctx.signal.aborted) throw e;
-          /* not let run, or no host: its code never ran, so nothing was sent to the service */
-          if (e instanceof HttpError) throw Object.assign(new Error(`${name}: ${e.message}`), { rejected: true, status: e.status });
+          if (e instanceof HttpError) throw notRun(e.message, e.status);
           throw Object.assign(new Error(`${name}: the plugins' host could not be asked (${e instanceof Error ? e.message : String(e)}).`), { mediaUncertain: true });
         }
         if (!res.ok || !res.body) {
           const said = /** @type {any} */ (await res.json().catch(() => ({})));
-          throw Object.assign(new Error(`${name}: ${typeof said?.error === 'string' ? said.error : `the plugins' host answered ${res.status}`}`), { rejected: true, status: res.status });
+          throw notRun(typeof said?.error === 'string' ? said.error : `the plugins' host answered ${res.status}`, res.status);
         }
         /** @type {any} */
         let failed = null;

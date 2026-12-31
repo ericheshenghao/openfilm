@@ -11,7 +11,7 @@
  * Plain TypeScript, no React: the editor's tests import it as it is.
  */
 import {
-  CAPTION_LINE_PCT, cssRules, cueEscape, cueLayout, cuePlain, regionBox, regionSettings, vttTime, withSettings, type Vtt, type VttCue,
+  CAPTION_LINE_PCT, cssRules, cueEscape, cueFrameSpan, cueLayout, cuePlain, regionBox, regionSettings, vttTime, withSettings, wordSeparator, type Vtt, type VttCue,
 } from '../../lib/captions.mjs';
 
 export type { Vtt, VttCue };
@@ -26,18 +26,17 @@ const byStart = (a: VttCue, b: VttCue) => a.start - b.start || a.end - b.end;
 
 /* ── words: where a text is cut in two, how two are joined ── */
 
-/** Chinese, Japanese and Korean: written without spaces between words. */
+/** Chinese, Japanese and Korean: a text with no space in it can be cut between any two characters. */
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}　-〿＀-￯]/u;
 /** Marks that never start a line (Chinese and Japanese typesetting): a cut is moved past them. */
 const NO_START = /[\s，。、；：！？,.;:!?)）」』》〉”’…]/u;
 
-/** What goes between two subtitles' words joined: a space between words, none where either side is CJK or a space. */
+/** What goes between two subtitles' words joined: a space between words, none next to Chinese, Japanese or a space. */
 function joiner(a: string, b: string): string {
-  if (!a || !b || /\s$/.test(a) || /^\s/.test(b)) return '';
-  return CJK.test([...a].at(-1)!) || CJK.test([...b][0]!) ? '' : ' ';
+  return /[　-〿＀-￯]$/u.test(a) || /^[　-〿＀-￯]/u.test(b) ? '' : wordSeparator(a, b);
 }
 
-/** Two subtitles' texts as one: a space between words, none where either side is CJK. */
+/** Two subtitles' texts as one: a space between words, none next to Chinese or Japanese. */
 export function joinText(a: string, b: string): string {
   return `${a}${joiner(a, b)}${b}`;
 }
@@ -105,25 +104,26 @@ const stampsOf = (payload: string) => piecesOf(payload).flatMap((p) => {
 /**
  * The part of a cue's text from `from` to `to`, places in its words: the spans open at `from` (a look on some of the
  * words, `<c.em>`; a voice) opened again before it, those still open at `to` closed after it; the timestamp in effect
- * at its start kept where it stands at `stamps` or after it (a cut's, which times the words after the cut).
+ * at its start kept where it stands at `stamps` or after it (a cut's, which times the words after the cut), before or
+ * inside the spans as it was.
  */
 function textBetween(payload: string, from: number, to: number, stamps = 0): string {
   if (from >= to) return '';
   const open: { name: string; raw: string }[] = [];
-  let out = '', stamp = '', copied = -1, skipped = false;
+  let out = '', stamp = '', depth = 0, copied = -1, skipped = false;
   for (const p of piecesOf(payload)) {
     if (p.text == null) {
       const tag = tagOf(p.raw);
       if (tag.open) open.push({ name: tag.open, raw: p.raw });
-      else if (tag.close) { const k = open.map((o) => o.name).lastIndexOf(tag.close); if (k >= 0) open.length = k; }
-      else if (copied < 0 && tag.stamp != null && p.at >= stamps) stamp = p.raw;
+      else if (tag.close) { const k = open.map((o) => o.name).lastIndexOf(tag.close); if (k >= 0) { open.length = k; depth = Math.min(depth, k); } }
+      else if (copied < 0 && tag.stamp != null && p.at >= stamps) { stamp = p.raw; depth = open.length; }
       continue;
     }
     const end = p.at + p.text.length;
     if (end <= from) { skipped = true; continue; }
     /* its start: as written where nothing came before it, else its spans and time said again; then what lies between */
     if (copied >= 0) out += payload.slice(copied, p.index);
-    else out = !skipped && p.at >= from ? payload.slice(0, p.index) : open.map((o) => o.raw).join('') + stamp;
+    else out = !skipped && p.at >= from ? payload.slice(0, p.index) : [...open.slice(0, depth).map((o) => o.raw), stamp, ...open.slice(depth).map((o) => o.raw)].join('');
     out += p.at < from || end > to ? cueEscape(p.text.slice(Math.max(0, from - p.at), to - p.at)) : p.raw;
     copied = p.index + p.raw.length;
     if (end >= to) break;
@@ -264,6 +264,33 @@ export function keepApart(cues: readonly VttCue[], moved: ReadonlySet<string>): 
 /** Where a cue split at `at` would be (inside it, MIN_CUE_S each side). */
 export const canSplit = (cue: VttCue, at: number) => at - cue.start >= MIN_CUE_S && cue.end - at >= MIN_CUE_S;
 
+/* Two separately written Korean words need a space. A cut within one word does not. Keep that distinction
+   through a save in an ordinary WebVTT note, without changing the displayed text, its tags or its timings. */
+const WORD_CUT = 'NOTE OpenFilm word cut ';
+const wordCut = (left: string, right: string) => WORD_CUT + JSON.stringify([left, right]);
+
+/** The part after a split inherits the old end of the word. After a merge the retained cue inherits it. */
+export function editWordCuts(vtt: Vtt, removed: ReadonlySet<string>, from?: string, to?: string): string[] {
+  return vtt.notes.flatMap((note) => {
+    if (!note.startsWith(WORD_CUT)) return [note];
+    let pair: unknown;
+    try { pair = JSON.parse(note.slice(WORD_CUT.length)); } catch { return [note]; }
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every((v) => typeof v === 'string')) return [note];
+    const [left, right] = pair;
+    if (removed.has(right)) return [];
+    if (left === from && to) return [wordCut(to, right)];
+    return removed.has(left) ? [] : [note];
+  });
+}
+
+/** Cut assigns the right half its final id on placement, which can differ from splitCue's temporary id. */
+export function splitNotes(vtt: Vtt, id: string, next: string, original: string, left: string, right: string): string[] {
+  const notes = editWordCuts(vtt, new Set(), id, next);
+  const a = cuePlain(left), b = cuePlain(right);
+  if (/\p{Script=Hangul}$/u.test(a) && /^\p{Script=Hangul}/u.test(b) && original.trim() === a + b) notes.push(wordCut(id, next));
+  return notes;
+}
+
 /**
  * A cue cut in two at `at` (s): with timed words, the words said before it on the first; else its text cut where the
  * time is through it. Either way the words keep their looks (cutCueText). The second half is a new cue, with the
@@ -286,7 +313,7 @@ export function splitCue(vtt: Vtt, id: string, at: number): { vtt: Vtt; id: stri
   const cues = vtt.cues.flatMap((c) => (c.id === id
     ? [{ ...c, end: round(at), text: left || ' ' }, { ...c, id: nid, start: round(at), text: right || ' ' }]
     : [c]));
-  return { vtt: { ...vtt, cues: cues.sort(byStart) }, id: nid };
+  return { vtt: { ...vtt, notes: splitNotes(vtt, id, nid, cuePlain(cue.text), left, right), cues: cues.sort(byStart) }, id: nid };
 }
 
 /**
@@ -321,22 +348,22 @@ export function splitCueAtWords(vtt: Vtt, id: string, words: string, at: number)
     ? [{ ...c, end: time, text: left }, { ...c, id: nid, start: time, text: right }]
     : [c]));
   const own = cueRule(vtt, `::cue(#${id})`);
-  const out: Vtt = { ...vtt, cues: cues.sort(byStart) };
+  const out: Vtt = { ...vtt, notes: splitNotes(vtt, id, nid, words, left, right), cues: cues.sort(byStart) };
   return { vtt: Object.keys(own).length ? setCueRule(out, `::cue(#${nid})`, own) : out, id: nid };
 }
 
 /**
- * Two cues' texts as one, their tags kept: a space between words, none where either side is CJK (judged by their
+ * Two cues' texts as one, their tags kept: a space between words, none next to Chinese or Japanese (judged by their
  * words, not a tag at the edge), none for a cue with no words. Where words are timed, the second's first words are
  * timed at its start, not said with the first's last word.
  */
-function joinedText(first: VttCue, second: VttCue): string {
+function joinedText(first: VttCue, second: VttCue, withinWord: boolean): string {
   const a = cuePlain(first.text), b = cuePlain(second.text);
   if (!b.trim()) return first.text;
   if (!a.trim()) return second.text;
   const lead = piecesOf(second.text).find((p) => p.text != null || tagOf(p.raw).stamp != null);
   const timed = stampsOf(first.text).length > 0 || stampsOf(second.text).length > 0;
-  return `${first.text}${joiner(a, b)}${timed && lead?.text != null ? `<${vttTime(second.start)}>` : ''}${second.text}`;
+  return `${first.text}${withinWord ? '' : joiner(a, b)}${timed && lead?.text != null ? `<${vttTime(second.start)}>` : ''}${second.text}`;
 }
 
 /**
@@ -347,8 +374,10 @@ export function mergeCues(vtt: Vtt, a: string, b: string): Vtt {
   const one = vtt.cues.find((c) => c.id === a), two = vtt.cues.find((c) => c.id === b);
   if (!one || !two || one === two) return vtt;
   const [first, second] = one.start <= two.start ? [one, two] : [two, one];
-  const merged = { ...first, start: Math.min(first.start, second.start), end: Math.max(first.end, second.end), text: joinedText(first, second) };
-  const out = { ...vtt, cues: vtt.cues.filter((c) => c !== second).map((c) => (c === first ? merged : c)) };
+  const withinWord = vtt.notes.includes(wordCut(first.id, second.id));
+  const notes = editWordCuts(vtt, new Set([second.id]), second.id, first.id);
+  const merged = { ...first, start: Math.min(first.start, second.start), end: Math.max(first.end, second.end), text: joinedText(first, second, withinWord) };
+  const out = { ...vtt, notes, cues: vtt.cues.filter((c) => c !== second).map((c) => (c === first ? merged : c)) };
   return second.id === first.id ? out : setCueRule(out, `::cue(#${second.id})`, null);
 }
 
@@ -374,7 +403,7 @@ export function joinCue(vtt: Vtt, id: string, side: 'previous' | 'next'): { vtt:
 
 /** The cues `ids` taken out, and their own style rules with them. */
 export function removeCues(vtt: Vtt, ids: ReadonlySet<string>): Vtt {
-  let out: Vtt = { ...vtt, cues: vtt.cues.filter((c) => !ids.has(c.id)) };
+  let out: Vtt = { ...vtt, notes: editWordCuts(vtt, ids), cues: vtt.cues.filter((c) => !ids.has(c.id)) };
   for (const id of ids) out = setCueRule(out, `::cue(#${id})`, null);
   return out;
 }
@@ -430,7 +459,10 @@ function correctedText(payload: string, text: string): string {
 
 /** A cue's words corrected, keeping timing and inline styling when the correction stays inside one text span. */
 export function setCueText(vtt: Vtt, id: string, text: string): Vtt {
-  return { ...vtt, cues: vtt.cues.map((c) => (c.id === id && cuePlain(c.text) !== text ? { ...c, text: correctedText(c.text, text) } : c)) };
+  const cue = vtt.cues.find((c) => c.id === id);
+  if (!cue || cuePlain(cue.text) === text) return vtt;
+  const cues = vtt.cues.map((c) => c === cue ? { ...c, text: correctedText(c.text, text) } : c);
+  return { ...vtt, notes: editWordCuts(vtt, new Set([id])), cues };
 }
 
 /** A cue's settings changed (a null value takes one out). */
@@ -451,7 +483,10 @@ function laidOut(vtt: Vtt, cue: VttCue): CueBox {
   const regions = new Map(vtt.regions.map((b) => regionBox(b)).map((b) => [b.id, b]));
   const at = cueLayout(cue.settings, new Set(regions.keys()));
   const height = CAPTION_LINE_PCT;
-  if (at.mode === 'region') { const b = regions.get(at.region!)!; return { left: b.left, top: b.top + b.height - height, width: b.width, height }; }
+  if (at.mode === 'region') {
+    const b = regions.get(at.region!)!;
+    return { ...cueFrameSpan(at, b), top: b.top + b.height - height, height };
+  }
   if (at.mode === 'auto') return { left: at.left, top: 96 - height, width: at.width, height };
   const top = at.top ?? 100 - (at.bottom ?? 0) - height;
   return { left: at.left, top: top + (at.shift ? (at.shift / 100) * height : 0), width: at.width, height };
@@ -545,10 +580,27 @@ const norm = (prelude: string) => prelude.replace(/\s+/g, ' ').trim();
 /** A one-line block with one space inside each brace: the spaces at its ends made one, in one pass (no expression going back over them). */
 const spacedBlock = (block: string) => { const t = block.trim(); return t ? ` ${t} ` : ' '; };
 
+/** A block's parts between its semicolons, not those inside quotes or parentheses (`url(data:image/png;base64,…)`). */
+function declarationParts(block: string): string[] {
+  const out: string[] = [];
+  let depth = 0, from = 0, quote = '';
+  for (let i = 0; i < block.length; i++) {
+    const ch = block[i]!;
+    if (ch === '\\') i++;
+    else if (quote) { if (ch === quote) quote = ''; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ';' && !depth) { out.push(block.slice(from, i)); from = i + 1; }
+  }
+  out.push(block.slice(from));
+  return out;
+}
+
 /** A rule's declarations, in order (`color: #fff; font-weight: 800` → [['color', '#fff'], …]). */
 export function declarationsOf(block: string): [string, string][] {
   const out: [string, string][] = [];
-  for (const part of block.split(';')) {
+  for (const part of declarationParts(block)) {
     const k = part.indexOf(':');
     if (k > 0) out.push([part.slice(0, k).trim().toLowerCase(), part.slice(k + 1).trim()]);
   }

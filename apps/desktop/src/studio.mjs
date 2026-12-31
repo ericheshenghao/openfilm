@@ -3,7 +3,7 @@
  *
  * One Studio per machine: when `openfilm open` already started one, it is asked to stop (`POST /api/quit`, after it
  * has written its history) and the app's takes its place, on the same port, so the address agents and bookmarks
- * know keeps working. When the port is held by something else, Studio takes any free one.
+ * know keeps working. When the port is held by something else, Studio takes the spare one, the same each time.
  *
  * Asked to stop only once nothing is being exported or made (`whenIdle`): either cut off is lost. While one runs, that
  * Studio says no; the window does not wait for it (an export can take many minutes) but starts its own on another
@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nodeProxyVariables } from './environment.mjs';
+import { onFreePort } from './studio-port.mjs';
 
 const ENTRY = fileURLToPath(new URL('./studio-process.mjs', import.meta.url));
 const QUIT_WAIT_MS = 10_000;
@@ -23,9 +23,13 @@ const START_WAIT_MS = 30_000;
 const EXPORT_RETRY_MS = 5_000;
 
 /** Credentials cross only the private utility-process channel, never Studio's HTTP API or renderer IPC. */
-function readAccount(child, { fresh = false } = {}) {
+function readAccount(child, { fresh = false, overview = false } = {}) {
   return new Promise((resolve, reject) => {
-    const id = randomUUID();
+    let id;
+    const ask = () => {
+      id = randomUUID();
+      child.postMessage({ type: 'account:read', id, fresh, overview });
+    };
     const finish = (error, account) => {
       clearTimeout(timer);
       child.removeListener('message', receive);
@@ -33,13 +37,15 @@ function readAccount(child, { fresh = false } = {}) {
       if (error) reject(error); else resolve(account);
     };
     const receive = (message) => {
+      // A credential check started before the switch may still be waiting on the network.
+      if (message?.type === 'account:changed') return ask();
       if (message?.type === 'account' && message.id === id) finish(message.error ? new Error(message.error) : null, message.account);
     };
     const exited = () => finish(new Error('Studio stopped while reading the OpenFilm account.'));
     const timer = setTimeout(() => finish(new Error('Studio did not answer about the OpenFilm account.')), 8000);
     child.on('message', receive);
     child.once('exit', exited);
-    child.postMessage({ type: 'account:read', id, fresh });
+    ask();
   });
 }
 
@@ -85,15 +91,15 @@ async function takeOver(home, log) {
  * `secrets`: Studio's own key and its service keys' vault (studio-secrets.mjs), told to it when it asks, over this
  * private channel only; none: it keeps keys plain, as `npx openfilm` does.
  * @param {{ home: string, port: number, env: Record<string, string>, secrets?: { key: string, vault: string } | null, ffmpegSetup?: Promise<string | null>, onOpen: (url: string) => void,
- *           onBrowser: (state: { state: string, message?: string }) => void, onAsk?: AskHandler,
+ *           onBrowser: (state: { state: string, message?: string }) => void, onAsk?: AskHandler, onConnectorDisabled?: (id: string) => void, onAccountChanged?: () => void, onAccountRemoved?: (id: string | null) => void,
  *           onRelease?: (folder: string) => Promise<void> | void, log: (line: string) => void }} options
- * @returns {Promise<{ origin: string, pagesOrigin: string, key: string, child: Electron.UtilityProcess, readAccount: (options?: { fresh?: boolean }) => Promise<any> }>}
+ * @returns {Promise<{ origin: string, pagesOrigin: string, key: string, child: Electron.UtilityProcess, readAccount: (options?: { fresh?: boolean, overview?: boolean }) => Promise<any> }>}
  */
-function fork({ port, env, secrets = null, ffmpegSetup, onOpen, onBrowser, onExportActivity, onExportCompleted, onAsk, onRelease, log }) {
+function fork({ port, env, secrets = null, ffmpegSetup, onOpen, onBrowser, onConnectorDisabled, onAccountChanged, onAccountRemoved, onExportActivity, onExportCompleted, onAsk, onRelease, log }) {
   return new Promise((resolve, reject) => {
     const child = utilityProcess.fork(ENTRY, [], {
       serviceName: 'OpenFilm Studio',
-      env: { ...env, ...nodeProxyVariables(env), OPENFILM_STUDIO_PORT: String(port) },
+      env: { ...env, OPENFILM_STUDIO_PORT: String(port) },
       stdio: 'pipe',
     });
     child.stdout?.on('data', (d) => log(String(d)));
@@ -121,6 +127,9 @@ function fork({ port, env, secrets = null, ffmpegSetup, onOpen, onBrowser, onExp
           if (child.pid !== undefined) child.postMessage({ type: 'ffmpeg:setup', error });
         });
       } else if (message?.type === 'open') onOpen(message.url);
+      else if (message?.type === 'connector:disabled') onConnectorDisabled?.(message.id);
+      else if (message?.type === 'account:changed') onAccountChanged?.();
+      else if (message?.type === 'account:removed' && /^[a-f0-9]{16}$/.test(message.id)) onAccountRemoved?.(message.id);
       else if (message?.type === 'browser' || message?.type === 'ffmpeg') onBrowser(message);
       else if (message?.type === 'exports-active') onExportActivity?.(message.active === true);
       else if (message?.type === 'export-completed' && typeof message.project === 'string') onExportCompleted?.(message.project);
@@ -151,23 +160,22 @@ function fork({ port, env, secrets = null, ffmpegSetup, onOpen, onBrowser, onExp
 /**
  * Start the window's Studio. `onExit` hears when it stops after it had started (a crash): `restart()` starts it again.
  * `onAsk` answers Studio's questions for the person's agent (studio-process.mjs askAgent). `onRelease` stops what the
- * app runs in a project folder about to be renamed (studio-process.mjs release).
- * @param {{ home: string, port: number, env: Record<string, string>, secrets?: { key: string, vault: string } | null, ffmpegSetup?: Promise<string | null>, onOpen: (url: string) => void,
- *           onBrowser: (state: { state: string, message?: string }) => void, onExit: (code: number) => void,
+ * app runs in a project folder about to be renamed (studio-process.mjs release). `sparePort`: the port to take while
+ * `port` is in use, the same each time: what the window's page keeps (the theme, the sidebar) is kept by its address.
+ * @param {{ home: string, port: number, sparePort?: number | null, env: Record<string, string>, secrets?: { key: string, vault: string } | null, ffmpegSetup?: Promise<string | null>, onOpen: (url: string) => void,
+ *           onBrowser: (state: { state: string, message?: string }) => void, onExit: (code: number) => void, onConnectorDisabled?: (id: string) => void, onAccountChanged?: () => void, onAccountRemoved?: (id: string | null) => void,
  *           onAsk?: AskHandler, onExportActivity?: (active: boolean) => void, onExportCompleted?: (project: string) => void, onRelease?: (folder: string) => Promise<void> | void, log: (line: string) => void }} options
  */
 export async function startWindowStudio(options) {
   await takeOver(options.home, options.log);
-  let studio;
-  try {
-    studio = await fork(options);
-  } catch (e) {
-    if (e.code !== 'EADDRINUSE' && e.code !== 'EACCES') throw e;
-    options.log(`port ${options.port} is taken; Studio takes another\n`);
-    studio = await fork({ ...options, port: 0 });
-  }
+  const studio = await onFreePort([options.port, options.sparePort], (port) => fork({ ...options, port }), options.log);
   let quitting = false;
-  studio.child.once('exit', (code) => { if (!quitting) options.onExit(code); });
+  studio.child.once('exit', (code) => {
+    // A crash can interrupt the notification after the account file was replaced.
+    options.onAccountRemoved?.(null);
+    options.onAccountChanged?.();
+    if (!quitting) options.onExit(code);
+  });
   return {
     ...studio,
     /** Stop Studio: it writes its history first. */

@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { filmHtml } from '../../../plugins/film/lib/film-doc.mjs';
-import { benchDir, buildShell, launch, prepare, quit, waitForCdp } from './app.mjs';
+import { benchDir, buildShell, inStudio, launch, prepare, quit, waitForCdp } from './app.mjs';
 
 async function until(read) {
   for (let attempt = 0; attempt < 200; attempt++) {
@@ -67,6 +67,7 @@ try {
   await rm(missing);
   const before = await readdir(media, { recursive: true });
   const home = await until(async () => context.pages().find(p => p.url().startsWith(run.origin)));
+  await inStudio(context, run.origin);
   await home.waitForFunction(() => window.openfilmNative?.tabs);
   await home.evaluate(id => {
     localStorage.setItem('openfilm.language', 'en');
@@ -88,11 +89,9 @@ try {
       await nativeDrag.send('Input.dispatchDragEvent', { type, x: box.x + box.width / 2, y: box.y + box.height / 2, data });
     }
   } finally { await nativeDrag.detach(); }
-  const localFolder = editor.locator('[data-pill-kind="file"]');
+  const localFolder = page.locator('[data-held-file="test"]');
   await localFolder.locator('.lucide-folder-open').waitFor();
-  assert.equal(await localFolder.textContent(), 'test');
-  await editor.press('ControlOrMeta+a');
-  await editor.press('Backspace');
+  await localFolder.locator('[data-held-remove]').click();
   await localFolder.waitFor({ state: 'detached' });
   // The @ menu needs the listing even if the person finishes typing before it arrives.
   await page.route(`**/api/projects/${id}/files`, async route => {

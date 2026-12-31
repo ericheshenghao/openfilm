@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { filmHtml } from '../lib/film-doc.mjs';
-import { clipsNote, cueCss, madeOfSpeech, readVtt, speechClips, speechNote } from '../lib/captions.mjs';
+import { clipsNote, cueCss, cuePlain, madeOfSpeech, readVtt, speechClips, speechNote } from '../lib/captions.mjs';
 import { captionTrackRoutes, subtitleStyleVtt, subtitlesVtt } from './caption-tracks.mjs';
 import { FILM_SUBTITLE_DEFAULT, FILM_SUBTITLE_LOOKS } from './film-subtitle.mjs';
+import { addLinkedPlaces, changeMediaReferences } from 'openfilm/kernel/media-links';
 import { HttpError, json } from 'openfilm/kernel/server/http';
 import { noteFor, noteSaid } from './person-edits.mjs';
 import { settleProjectFilm } from './film.mjs';
@@ -102,6 +103,52 @@ test('the routes: a caption track\'s file read and written whole, inside the pro
   } finally { close(); }
 });
 
+test('the timeline reads approved linked WebVTT files without granting write access (#934)', async t => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'of-caption-linked-')));
+  const home = process.env.OPENFILM_HOME;
+  process.env.OPENFILM_HOME = join(dir, 'Home');
+  t.after(() => {
+    if (home === undefined) delete process.env.OPENFILM_HOME;
+    else process.env.OPENFILM_HOME = home;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const root = join(dir, 'Project'), external = join(dir, '字幕.vtt');
+  const src = 'assets/字幕.vtt', text = 'WEBVTT\n\n00:00:00.000 --> 00:00:03.700\n一碗面条\n';
+  mkdirSync(root);
+  writeFileSync(external, text);
+  changeMediaReferences(root, () => [{ name: src, to: external, directory: false, added: 1 }]);
+  const { base, close } = await serve(root);
+  t.after(close);
+  const endpoint = base + '/caption-tracks/file';
+  const read = (path = src) => fetch(endpoint + '?src=' + encodeURIComponent(path));
+  assert.equal((await read()).status, 404, 'a project cannot grant itself access');
+  addLinkedPlaces([external]);
+  assert.equal((await (await read()).json()).text, text);
+  for (const path of ['../字幕.vtt', '.openfilm/字幕.vtt', 'assets/字幕.html']) assert.equal((await read(path)).status, 400);
+  assert.equal((await fetch(endpoint, { method: 'PUT', body: JSON.stringify({ src, text: 'WEBVTT' }) })).status, 400);
+  assert.equal(readFileSync(external, 'utf8'), text);
+  assert.equal(existsSync(join(root, src)), false);
+  rmSync(external);
+  assert.equal((await read()).status, 404, 'the linked file went offline');
+});
+
+test('only one of two caption edits based on the same file wins, and a stale edit cannot undo it', async () => {
+  const src = 'captions.vtt', expected = 'WEBVTT\n\nc1\n00:00:00.000 --> 00:00:02.000\nOriginal\n';
+  const root = project([], { [src]: expected });
+  const { base, close } = await serve(root);
+  const put = (text) => fetch(`${base}/caption-tracks/file`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ src, text, expected }),
+  });
+  try {
+    const edits = ['Studio', 'Other window'].map(word => expected.replace('Original', word));
+    const answers = await Promise.all(edits.map(put));
+    const statuses = answers.map(res => res.status);
+    assert.deepEqual([...statuses].sort(), [200, 409]);
+    assert.equal((await put(expected)).status, 409);
+    assert.equal(readFileSync(join(root, src), 'utf8'), edits[statuses.indexOf(200)]);
+  } finally { close(); }
+});
+
 test('a new caption track\'s file: none, a WebVTT file as it is, an SRT file\'s cues as WebVTT; text with no cue is refused', async () => {
   const root = project([]);
   const { base, close } = await serve(root);
@@ -119,7 +166,7 @@ test('a new caption track\'s file: none, a WebVTT file as it is, an SRT file\'s 
   } finally { close(); }
 });
 
-test('the captions of what is said: put on top once something is said, written again after a cut while no one changed them, then theirs', async () => {
+test('the captions of what is said: put on top once something is said, written again after a cut while no one changed them, moved with it once changed by hand', async () => {
   const transcript = 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello there\n';
   const root = project([{ clips: [{ id: 'vo', src: 'assets/vo.mp3' }] }], {
     'assets/vo.mp3': 'x',
@@ -150,11 +197,14 @@ test('the captions of what is said: put on top once something is said, written a
     assert.deepEqual(await sync(), { updated: 'captions/Captions.vtt' });
     assert.equal(told('pid:1'), "Done by OpenFilm itself, not by the person nor by you: OpenFilm's automatic captions wrote captions/Captions.vtt again to match what is said in the film now. If you mention it to the person, say OpenFilm did it automatically.");
     assert.deepEqual(file().cues.map((c) => [c.start, c.end]), [[3, 5]]);
-    /* a caption changed by hand: the track is the person's, another cut leaves it */
+    /* a caption changed by hand: its words are the person's, its times still the speech's (another cut takes it along) */
     writeFileSync(join(root, 'captions', 'Captions.vtt'), readFileSync(join(root, 'captions', 'Captions.vtt'), 'utf8').replace('Hello there', 'Hello, there'));
     cut(4);
-    assert.deepEqual(await sync(), {});
-    assert.equal(file().cues[0].start, 3);
+    assert.deepEqual(await sync(), { updated: 'captions/Captions.vtt' });
+    assert.deepEqual(file().cues.map((c) => [c.start, c.end, c.text]), [[4, 6, 'Hello, there']]);
+    assert.doesNotMatch(readFileSync(join(root, 'captions', 'Captions.vtt'), 'utf8'), /Hello there/, 'Studio\'s words noted where a search for them does not find them');
+    assert.equal(told('pid:1'), "Done by OpenFilm itself, not by the person nor by you: OpenFilm's automatic captions moved the captions in captions/Captions.vtt with what is said in the film now, keeping the words changed by hand. If you mention it to the person, say OpenFilm did it automatically.");
+    assert.deepEqual(await sync(), {}, 'nothing moved since: nothing written');
     /* the track taken out: not put back */
     writeFileSync(join(root, 'film.html'), readFileSync(join(root, 'film.html'), 'utf8').replace(/<section>\s*<track[^>]*>\s*<\/section>\s*/, ''));
     assert.deepEqual(await sync(), {});
@@ -167,6 +217,60 @@ test('the captions of what is said: put on top once something is said, written a
     assert.deepEqual(got, {});
     assert.equal(existsSync(join(none, 'captions')), false);
   } finally { other.close(); }
+});
+
+test('keywords picked in the captions of what is said stay on their words when the film is cut, whoever wrote the words', async () => {
+  const root = project([{ clips: [{ id: 'vo', src: 'assets/vo.mp3' }] }], {
+    'assets/vo.mp3': 'x', 'assets/vo.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nA big deal\n\n00:00:02.000 --> 00:00:04.000\nNothing much\n',
+  });
+  const { base, close } = await serve(root);
+  const sync = () => fetch(`${base}/caption-tracks/sync`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: 'Captions' }) }).then((r) => r.json());
+  const path = join(root, 'captions', 'Captions.vtt');
+  const cues = () => readVtt(readFileSync(path, 'utf8')).cues.map((c) => [c.start, c.text]);
+  const edit = (from, to) => writeFileSync(path, readFileSync(path, 'utf8').replace(from, to));
+  const cut = (at) => writeFileSync(join(root, 'film.html'), readFileSync(join(root, 'film.html'), 'utf8').replace(/<audio id="vo"[^>]*>/, `<audio id="vo" src="assets/vo.mp3" at="${at}">`));
+  try {
+    await settleProjectFilm(root);
+    await sync();
+    edit('A big deal', 'A <c.em>big deal</c>');
+    assert.deepEqual(await sync(), {}, 'nothing said moved: nothing written');
+    cut(3);
+    assert.deepEqual(await sync(), { updated: 'captions/Captions.vtt' });
+    assert.deepEqual(cues(), [[3, 'A <c.em>big deal</c>'], [5, 'Nothing much']]);
+    /* a word corrected by the person: the captions followed, not written again */
+    edit('Nothing much', 'Nothing at all');
+    cut(4);
+    assert.deepEqual(await sync(), { updated: 'captions/Captions.vtt' });
+    assert.deepEqual(cues(), [[4, 'A <c.em>big deal</c>'], [6, 'Nothing at all']]);
+  } finally { close(); }
+});
+
+test('a voice-over cut into clips after a caption was corrected: each caption goes with its voice, the correction kept', async () => {
+  /* three lines recorded, each word's time transcribed (Studio's library); the film's voice cut into a clip a line */
+  const said = (...words) => `WEBVTT\n\n00:00:00.000 --> 00:00:02.500\n${words.map((w, i) => `<00:00:0${(i * 0.3).toFixed(3)}>${w}`).join('')}\n`;
+  const clips = [{ id: 'a', src: 'vo/1.mp3', time: [0, 3] }, { id: 'b', src: 'vo/2.mp3', at: 3, time: [0, 3] }, { id: 'c', src: 'vo/3.mp3', at: 6, time: [0, 3] }];
+  const root = project([{ clips }], {
+    'vo/1.mp3': 'x', 'vo/1.vtt': said(...'今天天气很好'), 'vo/2.mp3': 'x', 'vo/2.vtt': said(...'我们去公园'), 'vo/3.mp3': 'x', 'vo/3.vtt': said(...'看看花开'),
+  });
+  const { base, close } = await serve(root);
+  const sync = () => fetch(`${base}/caption-tracks/sync`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: '字幕' }) }).then((r) => r.json());
+  const file = () => readVtt(readFileSync(join(root, 'captions', '字幕.vtt'), 'utf8'));
+  const shown = () => file().cues.map((c) => [c.start, c.end, cuePlain(c.text)]);
+  const edit = (next) => writeFileSync(join(root, 'film.html'), readFileSync(join(root, 'film.html'), 'utf8').replace(/<section>(?![\s\S]*<track)[\s\S]*?<\/section>/, filmHtml({ stage: { w: 1920, h: 1080 }, tracks: [{ clips: next }] }).match(/<section>[\s\S]*?<\/section>/)[0]));
+  try {
+    assert.deepEqual(await sync(), { made: 'captions/字幕.vtt' });
+    /* a word heard wrong put right, and a mark put in */
+    writeFileSync(join(root, 'captions', '字幕.vtt'), readFileSync(join(root, 'captions', '字幕.vtt'), 'utf8').replace('>我<', '>咱<').replace('>园\n', '>园！\n'));
+    /* the second line's first word cut off its clip, the third clip closed up to it */
+    edit([clips[0], { ...clips[1], time: [0.3, 3] }, { ...clips[2], at: 5.7 }]);
+    assert.deepEqual(await sync(), { updated: 'captions/字幕.vtt' });
+    assert.deepEqual(shown(), [[0, 2.5, '今天天气很好'], [3, 5.2, '们去公园！'], [5.7, 8.2, '看看花开']]);
+    assert.equal(file().cues[1].text, '<00:00:03.000>们<00:00:03.300>去<00:00:03.600>公<00:00:03.900>园！', 'its words timed as said now');
+    /* the second clip taken out, the third closed up */
+    edit([clips[0], { ...clips[2], at: 3 }]);
+    assert.deepEqual(await sync(), { updated: 'captions/字幕.vtt' });
+    assert.deepEqual(shown(), [[0, 2.5, '今天天气很好'], [3, 5.5, '看看花开']]);
+  } finally { close(); }
 });
 
 test('a film with a caption track of its own gets no second one of what is said, even one another tool wrote', async () => {
@@ -185,6 +289,20 @@ test('a film with a caption track of its own gets no second one of what is said,
     assert.equal(existsSync(join(root, 'captions', 'Captions.vtt')), false);
     assert.equal(readFileSync(join(root, 'captions', '字幕.vtt'), 'utf8'), 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n你好\n', 'its words left alone');
   } finally { close(); }
+});
+
+test('a line of words read aloud gets no captions of the same words; something else said, all of it does', async () => {
+  const words = (/** @type {string} */ text) => [{ clips: [{ id: 'title', src: 'saved/openfilm/text-text/text.html', time: [0, 4], overrides: [{ at: '.t', text }] }] }, { clips: [{ id: 'vo', src: 'assets/vo.mp3' }] }];
+  const files = { 'assets/vo.mp3': 'x', 'assets/vo.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello there,\n\n00:00:01.000 --> 00:00:02.000\nworld!\n', 'saved/openfilm/text-text/text.html': '<span class="t"></span>' };
+  const sync = async (/** @type {string} */ root) => {
+    const { base, close } = await serve(root);
+    try { return await fetch(`${base}/caption-tracks/sync`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ label: 'Captions' }) }).then((r) => r.json()); } finally { close(); }
+  };
+  const read = project(words('Hello there\nWorld'), files);
+  assert.match(readFileSync(join(read, 'film.html'), 'utf8'), /Hello there/);
+  assert.deepEqual(await sync(read), {});
+  assert.equal(existsSync(join(read, 'captions')), false);
+  assert.deepEqual(await sync(project(words('Hello'), files)), { made: 'captions/Captions.vtt' });
 });
 
 test('opening a track from a stored subtitle look keeps the legacy display, both languages and overlapping lines, and keeps a hand edit', async () => {
@@ -244,7 +362,7 @@ test('legacy rendering metadata preserves bilingual projected words, exact karao
 });
 test('the editing manual says Studio adds the caption track of what is said by itself, unasked', () => {
   const manual = readFileSync(new URL('../skills/film/SKILL.md', import.meta.url), 'utf8');
-  assert.match(manual, /Studio adds a caption track of them to film\.html by itself, unless the film has a caption track already/);
+  assert.match(manual, /Studio, while the project is open in a window of it, adds a caption track of them to film\.html by itself, unless the film has a caption track already/);
   assert.doesNotMatch(manual, /When the person asks for captions/);
 });
 
@@ -294,5 +412,35 @@ test('captions of some media only: what they say alone, the file saying which, f
     assert.deepEqual(speechClips(vtt), ['assets/b.mp3']);
     const said = await (await fetch(`${base}/caption-tracks/speech?clips=${encodeURIComponent('assets/a.mp3')}`)).json();
     assert.deepEqual(readVtt(said.text).cues.map((c) => c.text), ['From a']);
+  } finally { close(); }
+});
+
+test('captions of one voice asked by the file it plays, as the library asks: its words where the film plays them, followed after a cut; its clip\'s id names nothing', async () => {
+  /* the voice a clip with a name of its own, trimmed and placed; a song heard with it, its words known too */
+  const voice = { id: 'interview', src: 'assets/vo.mp3', at: 2, time: [1, 3] };
+  const song = { id: 'song', src: 'assets/song.mp3' };
+  const root = project([{ clips: [voice] }, { clips: [song] }], {
+    'assets/vo.mp3': 'x', 'assets/vo.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nTrimmed off\n\n00:00:01.000 --> 00:00:03.000\nKept in\n',
+    'assets/song.mp3': 'x', 'assets/song.vtt': 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nLa la\n',
+  });
+  const { base, close } = await serve(root);
+  const post = (path, body) => fetch(`${base}/caption-tracks/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+  const film = (clip) => writeFileSync(join(root, 'film.html'), filmHtml({ stage: { w: 1920, h: 1080 }, tracks: [
+    { clips: [], captions: { src: 'captions/Captions.vtt', kind: 'captions', label: 'Captions' } }, { clips: [clip] }, { clips: [song] },
+  ] }));
+  const shown = (text) => readVtt(text).cues.map((c) => [c.start, c.end, c.text]);
+  try {
+    assert.deepEqual(shown((await (await fetch(`${base}/caption-tracks/speech`)).json()).text), [[0, 2, 'La la'], [2, 4, 'Kept in']], 'all that is said');
+    /* by the clip's id: nothing said (what is said is known by its file) */
+    assert.deepEqual(shown((await post('from-subtitles', { name: 'By id', clips: [voice.id] })).text), []);
+    const made = await post('from-subtitles', { name: 'Captions', clips: [voice.src] });
+    assert.equal(made.src, 'captions/Captions.vtt');
+    assert.deepEqual(shown(made.text), [[2, 4, 'Kept in']]);
+    /* put in the film, the voice then moved: its captions go with it, the song's words never in them */
+    film(voice);
+    assert.deepEqual(await post('sync', { label: 'Captions' }), {});
+    film({ ...voice, at: 5 });
+    assert.deepEqual(await post('sync', { label: 'Captions' }), { updated: 'captions/Captions.vtt' });
+    assert.deepEqual(shown(readFileSync(join(root, 'captions', 'Captions.vtt'), 'utf8')), [[5, 7, 'Kept in']]);
   } finally { close(); }
 });

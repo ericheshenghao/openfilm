@@ -1,12 +1,13 @@
 /**
  * A film of the Community as its pages show it (library/FilmPage, FilmCard, FilmsPage): the films the Community lists,
  * read once and shown at once the next time (`useFilms`); what one holds for 做同款, as the index says it (`contents`:
- * the parts it was shared with, how many files, how large); its length as a clock; its sort in the app's words; it as
+ * the parts it was shared with, how many files, how large); its length as a clock; its main kind in the app's words; it as
  * the Community names it for likes and comments (`filmEntry`).
  */
 import * as React from 'react';
 import { useT } from '@/i18n';
 import { exampleEntry } from './community-social';
+import { mainKind, type FilmSorted } from './film-kinds';
 import { seenExamples, sourcesApi, type Example } from './project-sources';
 import { useCommunityIndexEra } from './community-live';
 
@@ -24,6 +25,8 @@ export type FilmExample = Example & {
   contents?: FilmContents; playback?: FilmPlayback; tags?: string[]; language?: string; spoken?: string;
   /** the models it was made with, as its author or a reviewer named them (lib/film-models) */
   models?: string[];
+  /** where else it can be watched, as its author gave it: its address on each platform it was posted on (lib/film-elsewhere) */
+  elsewhere?: string[];
   /** what it loads from other sites as it plays (three.js from cdn.jsdelivr.net), as OpenFilm found sharing it */
   network?: import('./web-libraries').WebLibrary[];
   /** its 说明's beginning as the index carries it (studio/server/examples.mjs readmeOf) */
@@ -32,15 +35,10 @@ export type FilmExample = Example & {
    *  `pictureAt`: its own address on the Community's CDN while Studio has not kept it, fetched from there (CardPicture `direct`) */
   picture?: string; pictureAt?: string; look?: PictureLook;
 };
+/** Whether 做同款 is offered: unless Studio says the Community has no whole project of it to copy (`remixable: false`). */
+export const canRemix = (film: Example): boolean => (film as { remixable?: boolean }).remixable !== false;
 /** A picture's look as Studio keeps it: its colour, itself 16 wide (a JPEG's data address), shown blurred, and its shape (width over height). */
 export interface PictureLook { color: string; lqip: string; shape?: number }
-
-/** When it was first listed, as a day in the person's language (the year only when it is not this one); null when not known. */
-export function dayOf(at: string | undefined, language: string): string | null {
-  const when = at ? new Date(at) : null;
-  if (!when || Number.isNaN(when.getTime())) return null;
-  return when.toLocaleDateString(language, { month: 'long', day: 'numeric', ...(when.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }) });
-}
 
 /**
  * The mark a film's card wears when what is spoken in it is not the person's language (EN, 中, JA…): null when it is
@@ -77,19 +75,16 @@ export function filmEntry(film: Pick<Example, 'id' | 'owner' | 'shared'>): strin
   return film.owner ? exampleEntry({ id: film.id, owner: film.owner, ...(film.shared ? { shared: true as const } : {}) }) : null;
 }
 
-/** A film's sort in the app's words (`music-video` is 音乐's); null when it has none. */
-export function useFilmKind(): (category: string | null | undefined) => string | null {
+/** A kind, a group of them or a style (lib/film-kinds) in the app's words; as it is written when they have none for it. */
+export function useKindName(): (id: string) => string {
   const t = useT();
-  return React.useCallback((category) => {
-    if (!category) return null;
-    const key = `gallery.cat.${category === 'music-video' ? 'music' : category}`;
-    const label = t(key);
-    return label === key ? category : label;
-  }, [t]);
+  return React.useCallback((id) => { const key = `gallery.cat.${id}`, label = t(key); return label === key ? id : label; }, [t]);
 }
-
-/** The sort a film is listed under, one key for 音乐 whichever name it came with. */
-export const filmSort = (category: string | null | undefined): string => (category === 'music-video' ? 'music' : category ?? '');
+/** A film's main kind in the app's words; null when it has none. */
+export function useFilmKind(): (film: FilmSorted) => string | null {
+  const name = useKindName();
+  return React.useCallback((film) => { const kind = mainKind(film); return kind && name(kind); }, [name]);
+}
 
 /**
  * The films the Community lists: `given` when the caller has them, else read here, shown at once from the last read
@@ -137,11 +132,4 @@ export function readFilmReadme(id: string, language: string | null): Promise<Fil
   return read;
 }
 
-/** A size in bytes as people read it: 186 MB, 4.2 MB, 940 KB. */
-export function sizeOf(bytes: number, language: string): string {
-  const units = [['GB', 1e9], ['MB', 1e6], ['KB', 1e3]] as const;
-  for (const [unit, n] of units) {
-    if (bytes >= n) return `${new Intl.NumberFormat(language, { maximumFractionDigits: bytes >= n * 10 ? 0 : 1 }).format(bytes / n)} ${unit}`;
-  }
-  return `${bytes} B`;
-}
+export { formatSize as sizeOf } from './byte-sizes';

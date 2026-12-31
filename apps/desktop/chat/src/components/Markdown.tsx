@@ -5,15 +5,16 @@ import {
   parseInlineMarkdown,
   rescanMarkdown,
   type MarkdownBlock,
+  type MarkdownInline,
   type MarkdownScan,
 } from '@openfilm/shared/markdown';
 import { app, type Reference } from '../app-bridge';
-import { parseLink } from 'openfilm/studio-ui/lib/links.ts';
-import { audioLinkPath, projectAudioUrl } from '@/lib/audio-link';
-import { AttachmentPreview } from './AttachmentPreview';
+import { fileLink, parseLink } from 'openfilm/studio-ui/lib/links.ts';
+import { assistantReference } from '@/lib/assistant-reference';
+import { projectPath } from '@/lib/chat-file';
 import { useT } from '@/i18n';
 import { agentRefPill, refOfLink } from '@/lib/agent-refs';
-import { ProjectFolderContext } from '@/lib/studio-film';
+import { ChatProjectContext } from '@/lib/developer';
 import { PromptPill, PromptPillRevealContext } from './prompt-editor';
 import { ConversationMenuContext, conversationMenuTrigger } from './ConversationMenu';
 
@@ -26,12 +27,12 @@ const linkStyle = 'break-all text-[var(--accent)] underline underline-offset-2 h
  * thoughts), blocks sit close together, headings differ only by weight and a touch of size, with no anchors or
  * line numbers.
  */
-export function Markdown({ text, muted = false }: { text: string; muted?: boolean }) {
+export function Markdown({ text, muted = false, selectionAnchor = false }: { text: string; muted?: boolean; selectionAnchor?: boolean }) {
   const blocks = useMarkdownBlocks(text);
   if (!blocks.length) return null;
   return (
     <div className={`flex min-w-0 flex-col gap-2 text-[14px] leading-[1.65] ${muted ? 'text-[var(--text-faint)]' : 'text-[var(--text)]'}`}>
-      {blocks.map((block, index) => <MarkdownRow key={index} block={block} />)}
+      {blocks.map((block, index) => <MarkdownRow key={index} block={block} blockIndex={index} selectionAnchor={selectionAnchor} />)}
     </div>
   );
 }
@@ -58,22 +59,34 @@ function useMarkdownBlocks(text: string): MarkdownBlock[] {
   return rows.current;
 }
 
-const MarkdownRow = React.memo(function MarkdownRow({ block }: { block: MarkdownBlock }) {
+const MarkdownRow = React.memo(function MarkdownRow({
+  block,
+  blockIndex,
+  selectionAnchor,
+}: {
+  block: MarkdownBlock;
+  blockIndex: number;
+  selectionAnchor: boolean;
+}) {
+  const anchorFor = (subIndex = 0) => selectionAnchor
+    ? { 'data-selection-anchor': 'text', 'data-block-index': blockIndex * 1000 + subIndex }
+    : undefined;
+  const anchorAttrs = anchorFor();
   if (block.kind === 'heading') {
     // No room for an h1 in a conversation: a heading only leads a few lines, a little top space is enough.
     const cls = block.level <= 2
       ? 'pt-1 text-[1.07em] font-semibold text-[var(--text)]'
       : 'pt-0.5 font-semibold text-[var(--text)]';
-    return <p className={cls}>{inline(block.text)}</p>;
+    return <p className={cls} {...anchorAttrs}>{inline(block.text)}</p>;
   }
   if (block.kind === 'paragraph') {
     // In chat a single newline is a line break (not a space as in CommonMark): three lines the model wrote
     // separately must not run into one sentence.
-    return <p className="whitespace-pre-wrap break-words">{inline(block.text)}</p>;
+    return <p className="whitespace-pre-wrap break-words" {...anchorAttrs}>{inline(block.text)}</p>;
   }
   if (block.kind === 'quote') {
     return (
-      <blockquote className="whitespace-pre-wrap break-words border-l-2 border-[var(--border)] pl-2.5 text-[var(--text-muted)]">
+      <blockquote className="whitespace-pre-wrap break-words border-l-2 border-[var(--border)] pl-2.5 text-[var(--text-muted)]" {...anchorAttrs}>
         {inline(block.text)}
       </blockquote>
     );
@@ -88,7 +101,7 @@ const MarkdownRow = React.memo(function MarkdownRow({ block }: { block: Markdown
         }`}
       >
         {block.lines.map((line, index) => (
-          <li key={index} className="break-words">{inline(line)}</li>
+          <li key={index} className="break-words" {...anchorFor(index + 1)}>{inline(line)}</li>
         ))}
       </Tag>
     );
@@ -135,7 +148,11 @@ const MarkdownRow = React.memo(function MarkdownRow({ block }: { block: Markdown
 });
 
 function inline(text: string): React.ReactNode[] {
-  return parseInlineMarkdown(text).map((piece, index) => {
+  return inlinePieces(parseInlineMarkdown(text, { localFiles: true }));
+}
+
+function inlinePieces(pieces: MarkdownInline[]): React.ReactNode[] {
+  return pieces.map((piece, index) => {
     if (piece.kind === 'code') {
       return (
         <code key={index} className="rounded bg-[var(--bg-field)] px-1 py-0.5 font-mono text-[0.88em]">
@@ -143,14 +160,16 @@ function inline(text: string): React.ReactNode[] {
         </code>
       );
     }
-    if (piece.kind === 'strong') return <strong key={index} className="font-semibold">{piece.text}</strong>;
-    if (piece.kind === 'em') return <em key={index} className="italic">{piece.text}</em>;
-    if (piece.kind === 'link' && audioLinkPath(piece.href)) return <AudioLink key={index} href={piece.href} text={piece.text} />;
-    if (piece.kind === 'link' && parseLink(piece.href)) {
-      /* a place in the project: the pill a reference is, named by the agent's words; anything else a link */
-      return refOfLink(piece.href) ? <AgentRefPill key={index} href={piece.href} label={piece.text} /> : <ProjectLink key={index} href={piece.href} text={piece.text} />;
+    if (piece.kind === 'strong') return <strong key={index} className="font-semibold">{inlinePieces(piece.inline)}</strong>;
+    if (piece.kind === 'em') return <em key={index} className="italic">{inlinePieces(piece.inline)}</em>;
+    if (piece.kind === 'link') {
+      const { href, text } = piece;
+      if (/^https?:\/\//i.test(href)) return <WebLink key={index} href={href} text={text} />;
+      const link = parseLink(href);
+      // Canvas nodes are Studio references in project metadata, never preview files.
+      if (link?.fragment && link.path === '.openfilm/canvas.json') return <AgentRefPill key={index} href={href} label={text} />;
+      return <ChatFile key={`${index}:${href}`} href={href} text={text} />;
     }
-    if (piece.kind === 'link') return <WebLink key={index} href={piece.href} text={piece.text} />;
     return <React.Fragment key={index}>{piece.text}</React.Fragment>;
   });
 }
@@ -193,7 +212,11 @@ function AgentRefPill({ href, label: words }: { href: string; label?: string }) 
   const reveal = ctx?.onReveal;
   const label = ctx?.revealLabel;
   const file = parseLink(href);
-  const open = reveal ? () => reveal(reference) : () => app?.openInStudio?.(href);
+  const open = () => {
+    assistantReference('click', /^\/projects\/([\w-]+)/.exec(location.pathname)?.[1] ?? '', '', [ref]);
+    if (reveal) reveal(reference);
+    else app?.openInStudio?.(href);
+  };
   const menu = conversationMenuTrigger(openMenu, file && !file.fragment
     ? { kind: 'file', path: file.path, label: reference.label, open }
     : { kind: 'reference', reference: ref, open }, !reveal);
@@ -207,7 +230,7 @@ function AgentRefPill({ href, label: words }: { href: string; label?: string }) 
         onClick: (event: React.MouseEvent) => {
           event.preventDefault();
           event.stopPropagation();
-          reveal(reference);
+          open();
         },
       } : {})}
     />
@@ -238,21 +261,39 @@ function WebLink({ href, text }: { href: string; text: string }) {
     {...conversationMenuTrigger(openMenu, { kind: 'link', href })}>{text}</a>;
 }
 
-/** A local audition is streamed by Studio, with its existing project and real-file boundary checks. */
-function AudioLink({ href, text }: { href: string; text: string }) {
-  const folder = React.useContext(ProjectFolderContext);
+function ChatFile({ href, text }: { href: string; text: string }) {
+  const root = React.useContext(ChatProjectContext);
   const openMenu = React.useContext(ConversationMenuContext);
   const t = useT();
-  const [open, setOpen] = React.useState(false);
-  React.useEffect(() => { setOpen(false); }, [folder, href]);
-  const url = projectAudioUrl(href, folder);
-  const path = audioLinkPath(href);
-  const name = path?.split(/[\\/]/).pop() ?? text;
-  const play = () => setOpen(true);
+  const path = root && projectPath(href, root);
+  const [status, setStatus] = React.useState<boolean | 'outside' | 'browser-off' | null>(null);
+  React.useEffect(() => {
+    if (!path) return;
+    let live = true;
+    setStatus(null);
+    if (!app?.chatFile) { setStatus(false); return; }
+    void app.chatFile(path, 'check').then(result => { if (live) setStatus(result); }, () => { if (live) setStatus(false); });
+    return () => { live = false; };
+  }, [path, root]);
+  if (path && status === null) return <span>{text}</span>;
+  if (!path || status === false || status === 'outside') return <span>{text} <span role="alert" className="text-[var(--err)]">
+    {t(!path || status === 'outside' ? 'conversationMenu.outsideProject' : 'assets.previewFailed')}
+  </span></span>;
+  // Open ranges, regions and named objects in Studio. Only use the path checked by the host,
+  // including for old absolute links, and keep the original encoded fragment.
+  // A film's page is the film: Studio plays it, where a Browser tab would show its source.
+  const hash = href.indexOf('#'), fragment = hash !== -1 && hash + 1 < href.length ? href.slice(hash) : '';
+  if (fragment || /(?:^|\/)film\.html$/.test(path)) {
+    return <AgentRefPill href={fileLink(path) + fragment} label={text} />;
+  }
+  const open = async () => {
+    try { setStatus(await app?.chatFile(path, 'open') ?? false); }
+    catch { setStatus(false); }
+  };
   return <>
-    <button type="button" onClick={play} className={linkStyle}
-      {...conversationMenuTrigger(openMenu, path && parseLink(href) ? { kind: 'file', path, label: text, open: play, audio: true } : null)}>{text}</button>
-    {open && !url ? <span role="alert" className="ml-1 text-[var(--err)]">{t('assets.previewFailed')}</span> : null}
-    {open && url ? <AttachmentPreview item={{ name, kind: 'document', url }} onClose={() => setOpen(false)} /> : null}
+    <button type="button" onClick={open} className={linkStyle}
+      {...conversationMenuTrigger(openMenu, { kind: 'file', path, label: text, open, preview: true })}>{text}</button>
+    {status === 'browser-off' && <span role="alert"> <button type="button" className={linkStyle}
+      onClick={() => app?.showExamples?.({ kind: 'community', tab: 'plugins' })}>{t('conversationMenu.enableBrowser')}</button></span>}
   </>;
 }

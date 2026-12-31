@@ -81,6 +81,14 @@ test('the look: a rule read, set, a property taken out, the rule gone when empty
   assert.deepEqual(cueRule(readVtt(text), '::cue(#a)'), { 'font-weight': '800', color: '#2bf06a' }, 'read back as written');
 });
 
+test('a look set on a rule keeps its values with a semicolon inside quotes or url()', () => {
+  const picture = 'url(data:image/png;base64,iVBORw0KGgo=)';
+  const font = '"Odd; \\" name", sans-serif';
+  const v = withIds(readVtt(`WEBVTT\n\nSTYLE\n::cue { background-image: ${picture}; font-family: ${font}; color: #fff; }\n\na\n00:00:00.000 --> 00:00:01.000\nOne\n`));
+  assert.deepEqual(cueRule(v, '::cue'), { 'background-image': picture, 'font-family': font, color: '#fff' });
+  assert.equal(setCueRule(v, '::cue', { color: '#ffd400' }).styles[0], `::cue { background-image: ${picture}; font-family: ${font}; color: #ffd400; }`);
+});
+
 test('moved on the picture: every cue of one region moves the region; a cue alone is placed by its bottom and middle', () => {
   const v = withIds(readVtt('WEBVTT\n\nREGION\nid:main\nwidth:100%\nlines:3\nregionanchor:50%,100%\nviewportanchor:50%,94%\n\na\n00:00:00.000 --> 00:00:01.000 region:main align:center\nOne\n\nb\n00:00:01.000 --> 00:00:02.000 region:main align:center\nTwo\n'));
   const all = placeCues(v, null, -30, -44);
@@ -92,6 +100,14 @@ test('moved on the picture: every cue of one region moves the region; a cue alon
   assert.equal(placeCues(one, new Set(['b']), 0, 70, new Map([['b', { left: 30, top: 48, width: 40, height: 6 }]])).cues[1]!.settings.split(' ')[0], 'line:100%,end', 'kept on the frame');
 });
 
+test('moving or resizing one cue out of a region uses its position within that region', () => {
+  const v = withIds(readVtt('WEBVTT\n\nREGION\nid:low\nwidth:50%\nviewportanchor:25%,90%\n\na\n00:00.000 --> 00:01.000 region:low size:100% position:30%,line-left align:start\nOne\n'));
+  const ids = new Set(['a']);
+  // The cue spans 40% to 75% of the frame. Its centre is 57.5%.
+  assert.equal(placeCues(v, ids, 2, -5).cues[0]!.settings, 'line:85%,end position:59.5%,center size:35% align:start');
+  assert.equal(resizeCues(v, ids, 30).cues[0]!.settings, 'line:90%,end position:57.5%,center size:30% align:start');
+});
+
 test('texts are cut at a word, or between characters, never before a closing mark', () => {
   assert.equal(cutIndex('one two three four', 0.5), 8);
   assert.equal(cutIndex('one two three four', 0), 4);
@@ -101,6 +117,7 @@ test('texts are cut at a word, or between characters, never before a closing mar
   assert.equal(cutIndex('你好', 0.9), 1);
   assert.equal(joinText('one two', 'three'), 'one two three');
   assert.equal(joinText('你好，', '世界'), '你好，世界');
+  assert.equal(joinText('안녕하세요', '여러분'), '안녕하세요 여러분', 'Korean is written with spaces');
   assert.equal(joinText('', 'x'), 'x');
 });
 
@@ -315,4 +332,31 @@ test('two cues merged: the second one\'s own look goes, so a cue later given its
   const merged = mergeCues(v, 'a', 'b');
   assert.deepEqual(cueRule(merged, '::cue(#b)'), {});
   assert.deepEqual(cueRule(merged, '::cue'), { color: '#fff' });
+});
+
+test('Korean words keep their spaces, except at a cut inside one word, even after saving', () => {
+  const v = readVtt('WEBVTT\n\nNOTE keep\n\na\n00:00:00.000 --> 00:00:02.000\n<b>대한민국</b>\n');
+  const again = (file: typeof v) => readVtt(writeVtt(file));
+  for (const cut of [splitCue(v, 'a', 1), splitCueAtWords(v, 'a', '대한민국', 2)]) {
+    assert.deepEqual(cut.vtt.cues.map((c) => cuePlain(c.text)), ['대한', '민국']);
+    const saved = again(cut.vtt);
+    const joined = joinCue(saved, cut.id!, 'previous');
+    assert.equal(cuePlain(joined.vtt.cues[0]!.text), '대한민국');
+    assert.equal(joined.at, 2);
+    assert.deepEqual(joined.vtt.notes, ['NOTE keep']);
+    assert.deepEqual(removeCues(saved, new Set([cut.id!])).notes, ['NOTE keep']);
+    const rewritten = setCueText(saved, cut.id!, '뉴스');
+    assert.equal(cuePlain(mergeCues(rewritten, 'a', cut.id!).cues[0]!.text), '대한 뉴스');
+  }
+  const spaced = splitCueAtWords(v, 'a', '대한 민국', 2);
+  assert.equal(cuePlain(joinCue(again(spaced.vtt), 'a', 'next').vtt.cues[0]!.text), '대한 민국');
+  assert.deepEqual(spaced.vtt.notes, ['NOTE keep']);
+});
+
+test('a punctuation cue closes the Korean word before it without a space', () => {
+  const v = readVtt('WEBVTT\n\na\n00:00:00.000 --> 00:00:01.000\n<b>안녕하세요</b>\n\nb\n00:00:01.000 --> 00:00:02.000\n!\n');
+  assert.equal(joinCue(v, 'a', 'next').vtt.cues[0]!.text, '<b>안녕하세요</b>!');
+  assert.equal(joinText('안녕하세요', ', 여러분'), '안녕하세요, 여러분');
+  assert.equal(joinText('안녕!', '여러분'), '안녕! 여러분');
+  assert.equal(joinText('오늘 (', '월요일)'), '오늘 (월요일)');
 });

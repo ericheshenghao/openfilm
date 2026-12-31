@@ -1,12 +1,97 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import child, { execFileSync, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { alignRateWindows, chunkFolder, chunkStore, chunksOf, removeLetGo, settingsOf, signature, sweep } from './render-resume.mjs';
+import { alignRateWindows, checkedParts, chunkFolder, chunkStore, chunksOf, plannedFor, removeLetGo, settingsOf, signature, sweep } from './render-resume.mjs';
+import { framesIn } from './direct.mjs';
+import { checkedSurfaceHash } from './surface-check.mjs';
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'of-resume-'));
+
+test('checkpoint probes are bounded, publish in order and drain active checks on error', async () => {
+  const first = Promise.withResolvers();
+  const order = [];
+  const completed = await checkedParts([1, 2, 3], 2, async n => {
+    order.push(n);
+    if (n === 1) await first.promise;
+    if (n === 2) first.resolve();
+    if (n === 1) assert.deepEqual(order, [1, 2]);
+    return n !== 2;
+  });
+  assert.deepEqual(completed, [{ chunk: 1, result: true }, { chunk: 2, result: false }, { chunk: 3, result: true }]);
+  const closed = [];
+  const failed = checkedParts([1, 2, 3], 2, async n => {
+    if (n === 1) throw new Error('bad stream');
+    await new Promise(resolve => setImmediate(resolve));
+    closed.push(n);
+  });
+  await assert.rejects(failed, /bad stream/);
+  assert.deepEqual(closed, [2]);
+  await assert.rejects(checkedParts([], 0, async () => true), /concurrency/);
+});
+
+test('a late external request or color failure invalidates even previously checked parts', async t => {
+  const dir = scratch();
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  let external = false, colorFailed = false;
+  const store = chunkStore(dir, join(dir, 'out.mp4'), '.mp4', { canReuse: () => !external && !colorFailed });
+  t.after(() => store.close(true));
+  await store.start('resume');
+  const chunks = chunksOf(0, 6 * 30, 30);
+  for (const chunk of chunks) {
+    writeFileSync(store.drawing(chunk), 'checkpoint');
+    await store.finished(chunk, new Map());
+  }
+  for (const invalidAt of [0, 2]) {
+    external = colorFailed = false;
+    const probes = [];
+    const saved = await checkedParts(chunks, 2, async chunk => {
+      probes.push(chunk);
+      await new Promise(resolve => setImmediate(resolve));
+      if (chunk === chunks[invalidAt]) {
+        if (invalidAt === 0) external = true;
+        else colorFailed = true;
+      }
+      return 'verified stream';
+    }, { ready: store.done });
+    assert.deepEqual(saved, []);
+    assert.deepEqual(probes, chunks.slice(0, invalidAt + 2), 'no further files were opened');
+  }
+});
+
+test('checkpoint cancellation drains packet and surface probes through child close', { timeout: 5000 }, async t => {
+  const active = [];
+  t.mock.method(child, 'execFile', (tool, args, options, done) => {
+    assert.equal(tool, 'ffprobe');
+    // The process has exited. Its file and stdio handles have not closed.
+    const proc = Object.assign(new EventEmitter(), { pid: 1, exitCode: 0 });
+    active.push({ proc, done });
+    return proc;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const control = new AbortController(), { signal } = control;
+  const reason = new Error('browser closed');
+  let finished = false;
+  const checking = checkedParts([1, 2, 3], 2, n => n === 1 ? framesIn('a.mp4', signal)
+    : checkedSurfaceHash('b.mp4', { size: { w: 128, h: 72 }, rate: { num: 30, den: 1 }, count: 8, signal }),
+  { signal }).finally(() => { finished = true; });
+  const failure = assert.rejects(checking, error => error === reason);
+  control.abort(reason);
+  for (const { done } of active) done(new Error('cancelled'), '', '');
+  assert.equal(active.length, 2);
+  for (const { proc } of active) {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false, 'cleanup is still blocked');
+    proc.emit('close');
+  }
+  await failure;
+  assert.equal(active.length, 2, 'no probes launched after cancellation');
+});
 
 test('draft staging never sweeps siblings or leaves a failed layer in the export', async () => {
   const dir = scratch();
@@ -314,10 +399,10 @@ test('a manifest or chunk another program holds (Windows: EBUSY) is waited for, 
     store.close(false);
     assert.deepEqual(readdirSync(store.folder).sort(), ['chunk-0-30.mp4', ...(process.platform === 'darwin' ? ['chunks.log'] : []), 'resume.json']);
 
-    /* held for good, as 2026-11-30's 剪映 drafts: every chunk is still there to join, from where it was drawn, and the
-       render keeps nothing (a later one could not know what its chunks were drawn from) */
+    /* held for good, as 2026-11-30's 剪映 drafts, whatever it is called: every chunk is still there to join, from where it
+       was drawn, and the render keeps nothing (a later one could not know what its chunks were drawn from) */
     store = chunkStore(renderDir, out, '.mp4', { wait: { limit: 5, every: 1 }, rename: (from, to) => {
-      if (to.endsWith('resume.json')) throw held(from, to);
+      if (to.endsWith('.json')) throw held(from, to);
       renameSync(from, to);
     } });
     await store.start('b');
@@ -327,7 +412,7 @@ test('a manifest or chunk another program holds (Windows: EBUSY) is waited for, 
     }
     assert.deepEqual([c0, c1, c2].map((c) => readFileSync(store.file(c), 'utf8')), ['frames 0', 'frames 30', 'frames 60']);
     assert.equal(existsSync(join(store.folder, 'resume.json')), false, 'no manifest left to be resumed from');
-    store.close(false);
+    assert.match(store.close(false) ?? '', /^EBUSY: .*resume/, 'what kept it from being kept is said');
     assert.equal(existsSync(store.folder), false);
 
     /* a chunk itself held past the wait (a program backing the folder up, reading it): used where it was drawn */
@@ -340,6 +425,211 @@ test('a manifest or chunk another program holds (Windows: EBUSY) is waited for, 
     await store.finished(c0, used);
     assert.equal(store.file(c0), store.drawing(c0));
     assert.equal(readFileSync(store.file(c0), 'utf8'), 'frames 0');
+    store.close(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a manifest or chunk held past the wait is kept after all once it is let go, with a later chunk or as the render stops', async () => {
+  const dir = scratch();
+  const renderDir = join(dir, 'render');
+  const out = join(dir, 'film.mp4');
+  const asset = join(dir, 'a.png');
+  const chunks = chunksOf(0, 90, 30);
+  try {
+    writeFileSync(asset, 'picture');
+    const used = new Map([[asset, signature(asset)]]);
+    /* what is held, and which chunk it is let go before (3: only as the render stops) */
+    for (const [what, letGo] of /** @type {[string, number][]} */ ([['resume.json', 1], ['resume.json', 3], ['chunk-0-30.mp4', 3]])) {
+      const settings = `${what} ${letGo}`;
+      let held = true;
+      const store = chunkStore(renderDir, out, '.mp4', { wait: { limit: 5, every: 1 }, rename: (from, to) => {
+        if (held && to.endsWith(what)) throw Object.assign(new Error(`EBUSY: resource busy or locked, rename '${from}' -> '${to}'`), { code: 'EBUSY' });
+        renameSync(from, to);
+      } });
+      await store.start(settings);
+      for (const [i, c] of chunks.entries()) {
+        if (i === letGo) held = false;
+        writeFileSync(store.drawing(c), `frames ${c.a}`);
+        await store.finished(c, used);
+        assert.equal(readFileSync(store.file(c), 'utf8'), `frames ${c.a}`, settings);
+      }
+      held = false;
+      /* one cut off as it was drawn is not kept */
+      writeFileSync(store.drawing({ a: 90, b: 120 }), 'half');
+      store.close(false);
+
+      const next = chunkStore(renderDir, out, '.mp4');
+      assert.equal(next.kept, settings);
+      await next.start(settings);
+      assert.deepEqual(chunks.map((c) => next.done(c)), [true, true, true], settings);
+      assert.deepEqual(chunks.map((c) => readFileSync(next.file(c), 'utf8')), ['frames 0', 'frames 30', 'frames 60'], settings);
+      assert.equal(next.done({ a: 90, b: 120 }), false);
+      next.close(true);
+    }
+
+    /* a render that is not to be kept is not, whatever is let go */
+    const store = chunkStore(renderDir, out, '.mp4');
+    await store.start('discarded');
+    writeFileSync(store.drawing(chunks[0]), 'frames 0');
+    store.discard();
+    await store.finished(chunks[0], used);
+    store.close(false);
+    assert.equal(existsSync(store.folder), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a manifest held for good is written under another name, and one refused later takes nothing back from what was kept (#898)', async () => {
+  const refuse = (/** @type {string} */ to) => { throw Object.assign(new Error(`EBUSY: resource busy or locked, rename -> '${to}'`), { code: 'EBUSY' }); };
+  const dir = scratch();
+  const renderDir = join(dir, 'render');
+  const out = join(dir, 'film.mp4');
+  const [first, second] = [join(dir, 'a.png'), join(dir, 'b.png')];
+  const chunks = chunksOf(0, 90, 30);
+  const usedOf = (/** @type {string[]} */ ...files) => new Map(files.map((f) => [f, signature(f)]));
+  /** Each chunk drawn, the last with a file more. */
+  const drawAll = async (/** @type {ReturnType<typeof chunkStore>} */ store) => {
+    const kept = [];
+    for (const [i, c] of chunks.entries()) {
+      writeFileSync(store.drawing(c), `frames ${c.a}`);
+      kept.push(await store.finished(c, i < 2 ? usedOf(first) : usedOf(first, second)));
+      assert.equal(readFileSync(store.file(c), 'utf8'), `frames ${c.a}`);
+    }
+    return kept;
+  };
+  try {
+    writeFileSync(first, 'picture');
+    writeFileSync(second, 'another');
+    /* `resume.json` held from the second chunk on, for good: the older one there says less, and is not what is read */
+    let holds = false;
+    let store = chunkStore(renderDir, out, '.mp4', { wait: { limit: 5, every: 1 }, rename: (from, to) => {
+      if (holds && to.endsWith('resume.json')) refuse(to);
+      renameSync(from, to);
+    } });
+    await store.start('a', 3);
+    holds = true;
+    assert.deepEqual(await drawAll(store), [true, true, true]);
+    assert.equal(store.close(false), null);
+    writeFileSync(join(store.folder, 'resume.json'), JSON.stringify({ settings: 'a', browsers: 1, files: {} }));
+    assert.equal(plannedFor(renderDir, out), 3);
+    store = chunkStore(renderDir, out, '.mp4');
+    assert.equal(store.kept, 'a');
+    await store.start('a', 3);
+    assert.deepEqual(chunks.map(store.done), [true, true, true]);
+    store.close(false);
+    writeFileSync(second, 'changed');
+    store = chunkStore(renderDir, out, '.mp4');
+    assert.equal(store.kept, null, 'what the newest one names counts');
+    store.close(true);
+    writeFileSync(second, 'another');
+
+    /* refused by every name once two chunks are kept: those two stay, the third is said to be lost */
+    holds = false;
+    store = chunkStore(renderDir, out, '.mp4', { wait: { limit: 5, every: 1 }, rename: (from, to) => {
+      if (holds && to.endsWith('.json')) refuse(to);
+      renameSync(from, to);
+    } });
+    await store.start('b');
+    for (const c of chunks.slice(0, 2)) { writeFileSync(store.drawing(c), `frames ${c.a}`); await store.finished(c, usedOf(first)); }
+    holds = true;
+    writeFileSync(store.drawing(chunks[2]), 'frames 60');
+    assert.equal(await store.finished(chunks[2], usedOf(first, second)), false);
+    assert.match(store.close(false) ?? '', /EBUSY/);
+    store = chunkStore(renderDir, out, '.mp4');
+    assert.equal(store.kept, 'b');
+    await store.start('b');
+    assert.deepEqual(chunks.map(store.done), [true, true, false]);
+    store.close(true);
+
+    /* a chunk held even as the render stops is noted where it was drawn, and used from there or under its name */
+    for (const stillHeld of [false, true]) {
+      const wait = { limit: 5, every: 1 };
+      const rename = (/** @type {string} */ from, /** @type {string} */ to) => { if (to.endsWith('chunk-0-30.mp4')) refuse(to); renameSync(from, to); };
+      store = chunkStore(renderDir, out, '.mp4', { wait, rename });
+      await store.start('c');
+      assert.deepEqual(await drawAll(store), [true, true, true]);
+      writeFileSync(store.drawing({ a: 90, b: 120 }), 'half');
+      assert.equal(store.close(false), null);
+      store = chunkStore(renderDir, out, '.mp4', stillHeld ? { wait, rename } : {});
+      await store.start('c');
+      assert.deepEqual(chunks.map(store.done), [true, true, true]);
+      assert.deepEqual(chunks.map((c) => readFileSync(store.file(c), 'utf8')), ['frames 0', 'frames 30', 'frames 60']);
+      assert.equal(store.file(chunks[0]), stillHeld ? store.drawing(chunks[0]) : join(store.folder, 'chunk-0-30.mp4'));
+      assert.equal(store.done({ a: 90, b: 120 }), false);
+      store.close(true);
+      assert.equal(existsSync(store.folder), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a manifest of another render that cannot be removed does not stop this one', { skip: process.platform !== 'darwin' }, async () => {
+  const dir = scratch();
+  const renderDir = join(dir, 'render');
+  const out = join(dir, 'film.mp4');
+  const [c] = chunksOf(0, 30, 30);
+  let store = chunkStore(renderDir, out, '.mp4');
+  await store.start('a');
+  writeFileSync(store.drawing(c), 'old');
+  await store.finished(c, new Map());
+  store.close(false);
+  const manifest = join(store.folder, 'resume.json');
+  /* no one may change or remove it, as one another program holds open */
+  execFileSync('chflags', ['uchg', manifest]);
+  try {
+    store = chunkStore(renderDir, out, '.mp4', { wait: { limit: 5, every: 1 } });
+    await store.start('b');
+    assert.equal(store.done(c), false);
+    writeFileSync(store.drawing(c), 'new');
+    assert.equal(await store.finished(c, new Map()), true);
+    store.close(false);
+    store = chunkStore(renderDir, out, '.mp4', { wait: { limit: 5, every: 1 } });
+    assert.equal(store.kept, 'b');
+    await store.start('b');
+    assert.equal(readFileSync(store.file(c), 'utf8'), 'new');
+    store.close(false);
+  } finally {
+    execFileSync('chflags', ['nouchg', manifest]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a render drawn beside another of the same file goes on from its own parts at its next try (#899)', async () => {
+  const dir = scratch();
+  const renderDir = join(dir, 'render');
+  const out = join(dir, 'film.mp4');
+  const chunks = chunksOf(0, 60, 30);
+  try {
+    const other = chunkStore(renderDir, out, '.mp4');
+    await other.start('a');
+    const tries = { partsOf: process.pid };
+    let store = chunkStore(renderDir, out, '.mp4', tries);
+    assert.equal(store.private, false);
+    assert.notEqual(store.folder, other.folder);
+    await store.start('a');
+    writeFileSync(store.drawing(chunks[0]), 'frames 0');
+    assert.equal(await store.finished(chunks[0], new Map()), true);
+    store.close(false);
+    assert.ok(existsSync(store.folder));
+    /* the other render over or not, it goes on in its own folder */
+    other.close(true);
+    const { folder } = store;
+    store = chunkStore(renderDir, out, '.mp4', { ...tries, partsIn: folder });
+    assert.equal(store.folder, folder);
+    assert.equal(store.kept, 'a');
+    await store.start('a');
+    assert.deepEqual(chunks.map(store.done), [true, false]);
+    store.close(true);
+    assert.equal(existsSync(folder), false);
+    /* only a folder of this project's renders is taken */
+    const elsewhere = join(dir, `.parts-${process.pid}-x`);
+    mkdirSync(elsewhere);
+    store = chunkStore(renderDir, out, '.mp4', { ...tries, partsIn: elsewhere });
+    assert.equal(store.folder, chunkFolder(renderDir, out));
     store.close(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });

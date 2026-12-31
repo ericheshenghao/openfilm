@@ -46,11 +46,20 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { checkSources } from './check-media-sources.mjs';
+import { checkEditorSources } from '../../../scripts/check-editor-sources.mjs';
+import { copyPackageInputs, verifyDesktopNotices, writeDesktopNotices } from './desktop-notices.mjs';
+import { checkFestivalPages, checkFestivalSettings } from './festival-build.mjs';
+import { prepareMediaNotices, verifyBrowserRelease, verifyFfmpegRelease, verifyMediaNotices } from './media-notices.mjs';
+import { modelWeights } from '../../../scripts/model-weights.mjs';
 import { checkSignedNode, fetchNode, nodeEntitlements, nodeSignedByItsMakers } from './bundled-node.mjs';
-import { PACKAGE_FILTER, PACKAGE_RECORD, countPackageFiles, programFiles, undecodableFiles, unlistedProgramFiles, writePackageRecord } from './installer-files.mjs';
+import { PACKAGE_FILTER, PACKAGE_RECORD, WINDOWS_DEPENDENCY_EXCLUDE, WINDOWS_ONLY_EXCLUDE, addShaderCompiler, countPackageFiles, programFiles, undecodableFiles, unlistedProgramFiles, verifyWindowsPrograms, writePackageRecord } from './installer-files.mjs';
 import { NODE_ENTRIES, nodeProgramFiles, unpackPatterns } from './node-programs.mjs';
 import { lockedOverrides, versionsOffLock } from './locked-versions.mjs';
 import { USAGE, strictTransport } from './mac-info.mjs';
+import { PAGES, pagesCompiler } from '../native/pages.mjs';
+import { installElectronLicenses, readElectronLicenses, verifyElectronLicenses } from './electron-licenses.mjs';
+import { verifyInstallerLicenses } from './installer-licenses.mjs';
 
 const require = createRequire(import.meta.url);
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -67,7 +76,8 @@ const linux = targetPlatform === 'linux';
 const mac = targetPlatform === 'mac';
 if (linux && arch !== 'x64') throw new Error(`Linux release builds only support --arch=x64 (got ${arch}).`);
 const askedTargets = process.argv.filter((a) => a.startsWith('--target=')).flatMap((a) => a.slice('--target='.length).split(',')).filter(Boolean);
-const linuxTargets = askedTargets.length ? askedTargets : ['deb', 'AppImage'];
+const supportedLinuxTargets = ['deb', 'AppImage'];
+const linuxTargets = askedTargets.length ? askedTargets : supportedLinuxTargets;
 const work = join(desktop, '.release', mac ? arch : `${targetPlatform}-${arch}`);
 const stage = join(work, 'app');
 const out = join(work, 'out');
@@ -85,6 +95,16 @@ const official = process.argv.includes('--official');
    folder, Studio home, port and projects (src/flavor.mjs `preview`, from the package's `openfilmFlavor`); no updates */
 const preview = process.argv.includes('--preview');
 if (preview && official) throw new Error('--preview is never the official build');
+if (official && askedTargets.some(target => !linux || !supportedLinuxTargets.includes(target))) {
+  throw new Error('--official only accepts --target on Linux for verified installers: ' + supportedLinuxTargets.join(', '));
+}
+const pkg = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8'));
+if (official) checkFestivalSettings(process.env, pkg.version);
+// Keep the release command self-contained, including when run from a different workflow.
+if (official) {
+  await checkEditorSources();
+  console.log(await checkSources());
+}
 const NAME = preview ? 'OpenFilm Preview' : 'OpenFilm';
 const executableName = preview ? 'openfilm-preview' : 'openfilm';
 const productFile = join(protocol, official ? 'product.official.json' : 'product.json');
@@ -102,19 +122,26 @@ const packageManager = (cmd, args, opts) => {
   if (!cli || !existsSync(cli)) throw new Error(`Cannot find the ${cmd} CLI. Run the release via pnpm with Node.js and npm installed.`);
   return execFileSync(process.execPath, [cli, ...args], opts);
 };
-const pkg = JSON.parse(readFileSync(join(desktop, 'package.json'), 'utf8'));
 
-/* 1. the window's page, and Studio's editor for the package */
-const vite = join(dirname(require.resolve('vite/package.json')), 'bin', 'vite.js');
-run(process.execPath, [vite, 'build', '--config', 'shell/vite.config.ts', '--emptyOutDir=false', '--logLevel', 'warn'], { cwd: desktop });
-/* the old assets stay: a Studio already running from this checkout keeps loading the pages it has open */
-run(process.execPath, [vite, 'build', '--config', 'studio/ui/vite.config.ts', '--emptyOutDir=false', '--logLevel', 'warn'], { cwd: protocol });
-
-/* 2. the stage */
+/* A running Studio may still need old lazy-loaded chunks. Build both pages
+   inside this target's work directory and never empty the checkout's dist. */
 rmSync(work, { recursive: true, force: true });
 mkdirSync(stage, { recursive: true });
+const packageRoot = join(work, 'package');
+// Ship the live festival in official desktop builds only. Never embed the mock catalog by accident.
+const festival2027 = official && process.env.OPENFILM_FESTIVAL_2027 !== '0';
+if (official) {
+  process.env.VITE_OPENFILM_FESTIVAL_2027 = festival2027 ? '1' : '0';
+  process.env.VITE_OPENFILM_FESTIVAL_PREVIEW = '0';
+}
+const editorDist = join(packageRoot, 'studio/ui/dist');
+const vite = join(dirname(require.resolve('vite/package.json')), 'bin', 'vite.js');
+run(process.execPath, [vite, 'build', '--config', 'shell/vite.config.ts', '--outDir', join(stage, 'shell/dist'), '--logLevel', 'warn'], { cwd: desktop });
+run(process.execPath, [vite, 'build', '--config', 'studio/ui/vite.config.ts', '--outDir', editorDist, '--logLevel', 'warn'], { cwd: protocol });
+if (official) checkFestivalPages({ Studio: editorDist, 'The desktop window': join(stage, 'shell/dist') }, pkg.version);
+
+/* 2. the stage */
 cpSync(join(desktop, 'src'), join(stage, 'src'), { recursive: true, filter: (from) => !from.endsWith('.test.mjs') });
-cpSync(join(desktop, 'shell/dist'), join(stage, 'shell/dist'), { recursive: true });
 if (linux) cpSync(join(desktop, 'build/icon.png'), join(stage, 'build/icon.png'));
 /* the mark OpenFilm shows in the notification area (main.mjs showTray): Windows' own icon of OpenFilm.exe, as Electron
    asks the shell for it, is the plain program icon every .exe without one gets, not the one resedit wrote */
@@ -123,8 +150,16 @@ const pack = (dir) => packageManager('npm', ['pack', '--ignore-scripts', '--pack
 /* the plugins that come with OpenFilm go in the package's own folder while it is packed (the release packs with
    --ignore-scripts, so the package's prepack does not), then away again */
 run(process.execPath, [join(protocol, 'scripts/bundle-plugins.mjs')], { cwd: protocol });
-let packed;
-try { packed = pack(protocol); } finally { run(process.execPath, [join(protocol, 'scripts/bundle-plugins.mjs'), '--clean'], { cwd: protocol }); }
+try {
+  // Let npm select the package files. Keep only this build's editor in the tarball.
+  const [listing] = JSON.parse(packageManager('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], {
+    cwd: protocol, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  }));
+  copyPackageInputs(protocol, packageRoot, listing.files);
+} finally {
+  run(process.execPath, [join(protocol, 'scripts/bundle-plugins.mjs'), '--clean'], { cwd: protocol });
+}
+const packed = pack(packageRoot);
 const dependencies = { ...pkg.dependencies, openfilm: `file:../${packed}` };
 /* npm takes the versions pnpm's lockfile has (locked-versions.mjs): what the tests ran with, not the latest */
 const lockedTree = JSON.parse(packageManager('pnpm', ['list', '--prod', '--depth', 'Infinity', '--json'], { cwd: desktop, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }))[0];
@@ -137,7 +172,7 @@ writeFileSync(join(stage, 'package.json'), `${JSON.stringify({
   description: pkg.description,
   homepage: 'https://openfilm.dev',
   author: 'OpenFilm',
-  license: 'UNLICENSED',
+  license: pkg.license,
   private: true,
   type: 'module',
   /* src/boot.mjs: it starts the app, and says when files of the installation are missing */
@@ -151,12 +186,20 @@ if (offLock.length) {
   throw new Error(`The installer's packages are not the lockfile's:\n${offLock.map((p) => `  ${p.name} ${p.version} (locked: ${p.locked.join(', ')})`).join('\n')}`);
 }
 /* the build's product file */
-cpSync(productFile, join(stage, 'node_modules/openfilm/product.json'));
+if (festival2027) {
+  product.desktop = { ...product.desktop, festival2027: true };
+  writeFileSync(join(stage, 'node_modules/openfilm/product.json'), JSON.stringify(product));
+} else {
+  cpSync(productFile, join(stage, 'node_modules/openfilm/product.json'));
+}
+/* the pages that go into the installer, as npm put them there */
+if (official) checkFestivalPages({ Studio: join(stage, 'node_modules/openfilm/studio/ui/dist'), 'The desktop window': join(stage, 'shell/dist') }, pkg.version);
 
 /* 2b. ffmpeg, the headless browser, Node and macOS helpers for the target platform and chip */
 const runtime = join(work, 'runtime');
 const { ffmpegDownloadable, fetchFfmpeg } = await import(pathToFileURL(join(desktop, 'src/ffmpeg-runtime.mjs')).href);
 const platform = win ? 'win32' : linux ? 'linux' : 'darwin';
+const playwright = join(stage, 'node_modules/playwright-core');
 if (process.env.OPENFILM_LOCAL_RUNTIME === '1' && win) {
   /* Fork build on a machine with slow downloads: reuse the local ffmpeg and the
      Playwright headless shell already cached by this user. The packaged layout
@@ -178,10 +221,11 @@ if (process.env.OPENFILM_LOCAL_RUNTIME === '1' && win) {
     : linux
       ? 'ubuntu22.04-x64'
       : arch === 'arm64' ? 'mac15-arm64' : 'mac15';
-  run(process.execPath, [join(stage, 'node_modules/playwright-core/cli.js'), 'install', 'chromium-headless-shell'], {
+  run(process.execPath, [join(playwright, 'cli.js'), 'install', 'chromium-headless-shell'], {
     env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: join(runtime, 'ms-playwright'), PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: playwrightPlatform },
   });
 }
+await prepareMediaNotices(runtime, playwright, platform, arch);
 // Compile the packaged sources so the release also catches any Swift file missing from npm pack.
 const helpers = mac ? (await import(pathToFileURL(join(stage, 'node_modules/openfilm/src/macos-helpers.mjs')).href)).swiftHelpers(arch) : [];
 for (const helper of helpers) run('/usr/bin/xcrun', helper.args(join(runtime, helper.name)));
@@ -191,6 +235,11 @@ if (mac && !nodeSignedByItsMakers(node)) throw new Error(`${node} is not the Nod
 const unpacked = nodeProgramFiles(stage, NODE_ENTRIES);
 
 /* 3. the app */
+// Check both the installed dependencies and the separately packaged runtime.
+for (const directory of [stage, runtime]) {
+  const weight = readdirSync(directory, { recursive: true }).find(file => modelWeights.test(file));
+  if (weight) throw new Error(`Download model weights on demand instead of packaging ${weight}`);
+}
 const linuxIcons = linux ? extractLinuxIcons(join(desktop, 'build/icon.icns'), join(work, 'icons')) : null;
 const builder = require('electron-builder');
 const appId = preview ? 'dev.openfilm.desktop.preview' : 'dev.openfilm.desktop';
@@ -202,30 +251,47 @@ Object.assign(process.env, env);
 if (win) process.env.ELECTRON_BUILDER_7Z_FILTER = PACKAGE_FILTER;
 /** Windows: the packaged app, as afterPack found it */
 let windowsApp = null;
+let electronLicenses;
+let packedResources;
 await builder.build({
   projectDir: stage,
   publish: 'never',
   ...(win ? { win: ['nsis'] } : linux ? { linux: linuxTargets } : { mac: ['dmg', 'zip'] }),
   [arch]: true,
   config: {
-    /* a Mac app: its system connections encrypted but to this computer, after electron-builder opened them to any
-       (mac-info.mjs), then its Node signed apart (signNode); both before the app is signed */
-    afterPack: win ? (process.env.OPENFILM_SKIP_WIN_RESOURCES === '1' ? undefined : async (context) => {
-      await windowsResources(context);
-      /* the count of its files, which the installer checks what it unpacked against (build/installer.nsh) */
-      writePackageRecord(context.appOutDir);
-      windowsApp = context.appOutDir;
-      requireListedProgramFiles(context);
-    }) : mac ? (context) => {
-      strictTransport(join(context.appOutDir, `${NAME}.app`, 'Contents/Info.plist'));
-      // The standalone Swift helpers need none of Electron's inherited entitlements.
-      for (const { name } of helpers) {
-        const program = join(context.appOutDir, `${NAME}.app`, 'Contents/Resources/runtime', name);
-        run('/usr/bin/codesign', ['--force', '--sign', ...(unsigned ? ['-'] : [`Developer ID Application: ${IDENTITY}`, '--timestamp']),
-          '--options', 'runtime', '--identifier', `${appId}.${name}`, program]);
+    afterExtract: ({ appOutDir }) => {
+      electronLicenses = readElectronLicenses(appOutDir, platform, electronVersion);
+    },
+    afterPack: async (context) => {
+      packedResources = context.packager.getResourcesDir(context.appOutDir);
+      installElectronLicenses(packedResources, electronLicenses);
+      writeDesktopNotices(packedResources, stage, platform + '-' + arch, electronVersion, editorDist);
+      await verifyMediaNotices(join(packedResources, 'runtime'), platform, arch);
+      await verifyFfmpegRelease(join(packedResources, 'runtime'), platform, arch);
+      await verifyBrowserRelease(join(packedResources, 'runtime'), platform, arch);
+      if (win) {
+        if (process.env.OPENFILM_SKIP_WIN_RESOURCES !== '1') await windowsResources(context);
+        /* the headless browser is Playwright's x64 one on ARM computers too, which Electron's ARM compiler does not fit */
+        if (arch === 'x64') addShaderCompiler(context.appOutDir, playwright);
+        /* the count of its files, which the installer checks what it unpacked against (build/installer.nsh) */
+        writePackageRecord(context.appOutDir);
+        windowsApp = context.appOutDir;
+        requireListedProgramFiles(context);
+      } else if (mac) {
+        /* Restore App Transport Security and sign the standalone helpers before signing the app. */
+        strictTransport(join(context.appOutDir, `${NAME}.app`, 'Contents/Info.plist'));
+        /* an export's unseen windows: beside the app's own program, whose framework it runs. It is signed as that one is,
+           with the rest of the app */
+        if (arch === 'arm64') run('/usr/bin/xcrun', pagesCompiler(join(context.appOutDir, `${NAME}.app`, 'Contents/MacOS', PAGES)));
+        // The standalone Swift helpers need none of Electron's inherited entitlements.
+        for (const { name } of helpers) {
+          const program = join(context.appOutDir, `${NAME}.app`, 'Contents/Resources/runtime', name);
+          run('/usr/bin/codesign', ['--force', '--sign', ...(unsigned ? ['-'] : [`Developer ID Application: ${IDENTITY}`, '--timestamp']),
+            '--options', 'runtime', '--identifier', `${appId}.${name}`, program]);
+        }
+        if (!unsigned) signNode(context);
       }
-      if (!unsigned) signNode(context);
-    } : undefined,
+    },
     /* unsigned on a Mac: signed ad hoc, whole, before the .dmg and .zip are made. Electron's fuses are written into
        its framework after the linker signed it, and an Apple chip kills a program whose pages no longer match its
        signature ("Code Signature Invalid") the moment it starts */
@@ -296,7 +362,8 @@ await builder.build({
     /* what the app's own Node runs (2b): the CLI the agents run, the agents' adapters, OpenFilm's own agent, what Studio
        starts, and every package they need. The rest (the main process's own code, the updater) stays in the archive */
     asarUnpack: unpackPatterns(unpacked),
-    files: ['src/**/*', 'shell/dist/**/*', 'package.json', 'node_modules/**/*', ...(linux ? ['build/icon.png'] : []), ...(win ? ['build/icon.ico'] : [])],
+    files: ['src/**/*', 'shell/dist/**/*', 'package.json', 'node_modules/**/*',
+      ...(linux ? ['build/icon.png'] : []), ...(win ? ['build/icon.ico', WINDOWS_DEPENDENCY_EXCLUDE] : [WINDOWS_ONLY_EXCLUDE])],
     /* The runtime programs (2b) run as files of their own beside the archive. */
     extraResources: [{ from: runtime, to: 'runtime' }],
     directories: { output: out, buildResources: join(desktop, 'build') },
@@ -324,8 +391,11 @@ await builder.build({
       gatekeeperAssess: false,
       entitlements: join(desktop, 'build/entitlements.mac.plist'),
       entitlementsInherit: join(desktop, 'build/entitlements.mac.plist'),
-      /* The runtime programs are signed separately in afterPack. */
-      signIgnore: ['/Contents/Resources/runtime/node/node$', ...helpers.map(({ name }) => `/Contents/Resources/runtime/${name}$`)],
+      /* The runtime programs are signed separately in afterPack. Pictures, sound, fonts and the like are no code: the
+         app's signature seals them as they are. Signed one by one, each asks Apple's time server, over a thousand times,
+         and one answer that does not come starts the signing again from the first file. */
+      signIgnore: ['/Contents/Resources/runtime/node/node$', ...helpers.map(({ name }) => `/Contents/Resources/runtime/${name}$`),
+        '\\.(?:avif|gif|jpe?g|png|webp|icns|mp3|mp4|webm|ttf|woff2?|wasm|pak)$'],
       /* what macOS says when the app first asks for the microphone, the camera, and what it does not use (mac-info.mjs) */
       extendInfo: { ...USAGE },
       ...(unsigned ? { identity: null } : { identity: IDENTITY, notarize: true }),
@@ -335,12 +405,15 @@ await builder.build({
   },
 });
 
+verifyElectronLicenses(packedResources, electronLicenses);
+verifyDesktopNotices(packedResources, stage, platform + '-' + arch, electronVersion, editorDist);
 if (win) {
   /* the package as the installer holds it: a file electron-builder added after afterPack that the count does not leave
      out (installer-files.mjs ADDED_AFTER_PACK) would make every installation of this version stop as unpacked wrong */
   const recorded = Number.parseInt(readFileSync(join(windowsApp, ...PACKAGE_RECORD.split('\\')), 'utf8'), 10);
   const counted = countPackageFiles(windowsApp);
   if (counted !== recorded) throw new Error(`${windowsApp} has ${counted} files where its ${PACKAGE_RECORD} says ${recorded}: the installer would refuse it`);
+  verifyWindowsPrograms(packedResources);
   /* and every file of the package in the installer is one the installer's 7-Zip plugin unpacks: one it cannot, it
      leaves out, and the count above then stops every installation */
   const setup = join(out, `${NAME.replace(' ', '-')}-Setup-${arch}.exe`);
@@ -355,6 +428,17 @@ if (mac) {
     const program = join(app, 'Contents/Resources/runtime', name);
     run('/usr/bin/lipo', [program, '-verify_arch', arch === 'arm64' ? 'arm64' : 'x86_64']);
     run('/usr/bin/codesign', ['--verify', '--strict', program]);
+  }
+  /* an export's unseen windows start, out of this very package: without them it is drawn in the headless browser, at a
+     quarter of the speed, and nothing says so */
+  if (arch === 'arm64') {
+    const program = join(app, 'Contents/MacOS', PAGES);
+    run('/usr/bin/lipo', [program, '-verify_arch', 'arm64']);
+    run('/usr/bin/codesign', ['--verify', '--strict', program]);
+    if (process.arch === 'arm64') {
+      const { launchPages } = await import(pathToFileURL(join(stage, 'node_modules/openfilm/src/macos-pages.mjs')).href);
+      await (await launchPages(program)).close();
+    }
   }
   /* the Node that ships, as electron-builder left it (mac.signIgnore): still signed for its chip, and it starts */
   if (!unsigned) checkedNode(join(app, 'Contents/Resources/runtime/node/node'));
@@ -376,6 +460,13 @@ if (mac && !unsigned && FEED) {
   const name = basename(dmg);
   writeFileSync(feed, readFileSync(feed, 'utf8').replace(new RegExp(`(- url: ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n\\s+sha512: )\\S+(\\n\\s+size: )\\d+`), `$1${sha512}$2${bytes.length}`));
   if (!readFileSync(feed, 'utf8').includes(sha512)) throw new Error('the feed does not list the signed .dmg');
+}
+/* Read the actual downloads, including the update archive. The Windows check runs inside installerPackageListing. */
+const downloads = mac ? ['dmg', 'zip'] : linux ? linuxTargets.filter(target => supportedLinuxTargets.includes(target)) : [];
+for (const type of downloads) {
+  const files = readdirSync(out).filter((name) => name.endsWith(`.${type}`));
+  if (files.length !== 1) throw new Error(`Expected one .${type} package in ${out}, found ${files.length}`);
+  await verifyInstallerLicenses(join(out, files[0]), packedResources, NAME, arch);
 }
 console.log(`\n${readdirSync(out).filter((f) => /\.(dmg|zip|exe|deb|AppImage)$|^(?:latest|beta).*\.yml$/.test(f)).map((f) => join(out, f)).join('\n')}`);
 console.log(`feed: ${FEED ?? 'none (a build of this source: it never looks for updates)'}`);
@@ -430,13 +521,23 @@ function requireListedProgramFiles(context) {
 async function installerPackageListing(setup) {
   const program = await createRequire(require.resolve('electron-builder'))('app-builder-lib/out/toolsets/7zip').getPath7za();
   const read = (/** @type {string[]} */ args) => execFileSync(program, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  const inside = [...read(['l', '-slt', setup]).matchAll(/^Path = (.*\.7z)\r?$/gm)].map((m) => m[1]);
+  const listing = read(['l', '-slt', setup]);
+  // The standalone Windows 7za lacks the NSIS handler. It opens the embedded
+  // 7z directly, so there is no outer app.7z entry to extract a second time.
+  const header = listing.split(/\r?\n-{10}\r?\n/, 1)[0];
+  if (/^Type = 7z\r?$/m.test(header) && /^Offset = [1-9]\d*\r?$/m.test(header)) {
+    await verifyInstallerLicenses(setup, packedResources, NAME, arch);
+    return listing;
+  }
+  const inside = [...listing.matchAll(/^Path = (.*\.7z)\r?$/gm)].map((m) => m[1]);
   if (inside.length !== 1) throw new Error(`${setup} holds ${inside.length} packages (.7z) where it was built with one`);
   const at = join(work, 'installer-package');
   rmSync(at, { recursive: true, force: true });
   try {
     read(['e', '-y', `-o${at}`, setup, inside[0]]);
-    return read(['l', '-slt', join(at, basename(inside[0]))]);
+    const archive = join(at, basename(inside[0]));
+    await verifyInstallerLicenses(archive, packedResources, NAME, arch);
+    return read(['l', '-slt', archive]);
   } finally {
     rmSync(at, { recursive: true, force: true });
   }

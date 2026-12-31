@@ -16,7 +16,18 @@ import { ConversationScope } from 'openfilm/studio/react';
 /* Cut's own words (i18n/), said as `plugin.cut.…` */
 addPluginWords('cut', import.meta.glob('../i18n/*.json', { eager: true, import: 'default' }));
 
-export { cut, useCut, type CutChange, type CutClip, type CutState, type CutWords, type ClipLane, type InspectorSection, type Registry } from './extend';
+export { cut, useCut, type CutChange, type CutClip, type CutAudioClip, type CutState, type CutWords, type ClipLane, type InspectorSection, type Registry } from './extend';
+
+/* the inspector's own rows and controls, for what a plugin adds inside one of its sections (extend/ `within`) */
+export { Fold, Note, Progress, Segmented, SliderField, ToggleRow, fieldStyles } from './components/inspector-fields';
+
+/* the cover design, for another workbench the film is played in (Screening): given the film's own player there (the film
+   library's use-film-cover) */
+export { CoverDesigner } from './components/cover/CoverDesigner';
+
+/* its export, for the same: the window, told of the film as it is there, and how far the exports have got */
+export { FilmExport, type FilmExportProps } from './components/export/FilmExport';
+export { ExportTray, type ExportTrayHandle } from './components/export/ExportTray';
 
 export default class CutWorkbench extends HTMLElement {
   #root: Root | null = null;

@@ -4,7 +4,7 @@
  * past 1080p, or in a form slow to decode (ProRes, HEVC, 10-bit…), from a NAS most of all, stutters when played and
  * scrubbed, and footage whose key frames are far apart is slow to scrub (slowToScrub); its proxy is an H.264 copy `height` px on its short side, with the same frames at the
  * same times (passthrough: none added or dropped) and a key frame every half second, so a scrub lands at once. Made in
- * the background, one at a time, kept in the project's cache: decoded and written on the graphics chip when it can
+ * the background, kept in the project's cache: decoded and written on the graphics chip when it can
  * (src/encoders.mjs), so the processor stays free (H.264 on a Mac of many cores is decoded by the processor, see
  * processorDecodes); by x264 otherwise. Copies carry sound for direct playback.
  * Footage with transparency uses VP9 with alpha instead of H.264.
@@ -26,19 +26,23 @@
  * a clip moved past it plays its file until the film's new parts have theirs. It goes a day after its last use.
  */
 import { execFile, spawn } from 'node:child_process';
+import { parseFfprobeJson } from '../../src/ffprobe-json.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
-import { availableParallelism, setPriority } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { availableParallelism, freemem, setPriority } from 'node:os';
 import { dirname, basename, join } from 'node:path';
 import { markUsed, sweepCopies } from '../../src/cache-sweep.mjs';
 import { clipKind } from '../../src/media-kind.mjs';
-import { renameWithRetry } from '../../src/media-tools.mjs';
-import { colorTagsOf, cudaScale, legacyMpegColor, legacyMpegTarget, encoders, h264ColorTags, hardwareEncoder, hardwareOptions, onTheChip, withNvencSlot } from '../../src/encoders.mjs';
+import { ffmpeg, renameWithRetry } from '../../src/media-tools.mjs';
+import { colorTagsOf, cudaScale, playbackColor, playbackColorKey, playbackColorTarget, encoders, h264ColorTags, hardwareDecoding, hardwareEncoder, hardwareOptions, onTheChip, withNvencSlot } from '../../src/encoders.mjs';
 import { developRaw } from '../../src/macos-camera.mjs';
-import { cameraCarryFilter, cameraProxyClock, decodedAnywhere, partsOf, prepareParts } from '../../src/seekable.mjs';
+import { cameraCarryFilter, cameraProxyClock, decodedAnywhere, hasSparseAnchors, partsOf, prepareParts } from '../../src/seekable.mjs';
 import { keyGap, probe, probedBefore } from './derived.mjs';
 import { readable } from './files.mjs';
 import { TOOL_DIR } from './projects.mjs';
+import { warmWindowsStorage, windowsStorage } from '../../src/windows-storage.mjs';
+import { orientation } from '../../src/native-grade-check.mjs';
+import { proxyQueue } from './proxy-queue.mjs';
 
 /** Changing how proxies are made makes new ones (3: the encoder put frame times on a grid of its frame rate, so footage
     whose frames are not on it (30.3 a second, as screen and meeting recordings are) had nearly every frame moved in its
@@ -49,6 +53,16 @@ const LIGHT_CODECS = new Set(['h264', 'vp8', 'vp9', 'av1']);
 const LIGHT_PIXFMTS = new Set(['yuv420p', 'yuvj420p']);
 /** A key frame every half second. */
 const GOP_S = 0.5;
+/** @param {string} encoder @param {{ w: number, h: number }} size @param {number} fps @param {number} gop */
+export function proxyVideoOptions(encoder, size, fps, gop) {
+  // Bound the work between a seek and the first usable frame. Pay for more I frames
+  // only on small editing proxies. Exports and full-size compatibility copies keep their own settings.
+  const interactive = (encoder === 'h264_nvenc' || encoder === 'h264_videotoolbox') && Math.min(size.w, size.h) <= 720 && fps >= 15 && fps <= 60;
+  const bits = Math.max(2e6, size.w * size.h * fps * 0.1);
+  const options = hardwareOptions(encoder, bits, { gop: interactive ? Math.round(fps * 0.2) : gop });
+  if (!interactive) return options;
+  return encoder === 'h264_videotoolbox' ? [...options, '-bf', '0'] : [...options, '-bf', '0', '-refs', '1'];
+}
 /** A video longer than this gets a proxy of the parts the film plays of it (when they come to no more than this), not
     of all of it. */
 const LONG_S = 10 * 60;
@@ -139,8 +153,10 @@ function proxyFile(/** @type {string} */ root, /** @type {string} */ rel, /** @t
       sensor = ' sensor sRGB 2 ' + [s.dev, s.ino, s.ctimeNs, s.mtimeNs].join('/');
     }
   }
-  const name = createHash('sha1').update(`${VERSION}\0${info.dev}:${info.ino}\0${info.size}\0${Math.round(info.mtimeMs)}\0${height}${sensor}${process.platform === 'darwin' && /\.(?:dv|m2t|mpg|mpeg|mod|mov|avi|mkv)$/i.test(abs) ? ' camera geometry and clock' : ''}${legacyMpegTarget(abs) ? ' 601 gamut 1' : ''}`).digest('hex').slice(0, 20);
-  return { abs, base: join(proxiesDir(root), name), note: sourceNote(abs, info) };
+  // Existing Mac copies still work. Pick the lower latency encoder settings on the next cache miss.
+  const scrub = process.platform !== 'darwin' && height <= 720 ? ' short GOP 1' : '';
+  const name = createHash('sha1').update(`${VERSION}\0${info.dev}:${info.ino}\0${info.size}\0${Math.round(info.mtimeMs)}\0${height}${sensor}${scrub}${process.platform === 'darwin' && /\.(?:dv|m2t|mpg|mpeg|mod|mov|avi|mkv)$/i.test(abs) ? ' camera geometry and clock' : ''}${playbackColorKey(abs)}`).digest('hex').slice(0, 20);
+  return { abs, base: join(proxiesDir(root), name), note: sourceNote(abs, info), dev: info.dev };
 }
 
 /** The proxy of `rel` at `height`, when it is made; else null. One found is said to be used (src/cache-sweep.mjs). */
@@ -189,10 +205,27 @@ export function partsProxy(root, rel, height, from, to) {
   } catch { return null; }
 }
 
+// Ordinary loads must never select a silent, provisional window, even for a
+// clip whose trim happens to fit. Derive its key again from the current source.
+const windowName = (/** @type {string} */ base, /** @type {number} */ from, /** @type {number} */ to) =>
+  base + '-w' + createHash('sha1').update(JSON.stringify([from, to])).digest('hex').slice(0, 8) + '.mp4';
+
+/** @param {string} root @param {string} rel @param {number} height @param {number} from @param {number} to */
+export function dragProxy(root, rel, height, from, to) {
+  if (!(Number.isFinite(from) && from >= 0 && to > from && to - from <= 6)) return null;
+  try {
+    const { base } = proxyFile(root, rel, height);
+    const file = windowName(base, from, to);
+    if (!existsSync(file)) return null;
+    markUsed(file);
+    return file;
+  } catch { return null; }
+}
+
 const KEPT = {
-  copy: /^[0-9a-f]{20}(?:-p[0-9a-f]{8})?\.(?:mp4|webm)$/,
-  /* a proxy while it is written (make, makeParts) */
-  part: /^[0-9a-f]{20}(?:-p[0-9a-f]{8})?\.(?:mp4|webm)\.part\.(?:mp4|webm)$/,
+  copy: /^[0-9a-f]{20}(?:-[pw][0-9a-f]{8})?\.(?:mp4|webm)$/,
+  /* A proxy being written, or completeWindow's UUID-scoped gaps, manifest and remux. */
+  part: /^[0-9a-f]{20}(?:(?:-[pw][0-9a-f]{8})?\.(?:mp4|webm)\.part\.(?:mp4|webm)|\.mp4-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?:-[ab]\.mp4(?:\.part\.mp4)?|\.mp4|\.txt))$/,
   /* made by an older way of making proxies, or of a file that is there and no longer the one it was made from (gone,
      it may only be on a disk that is not plugged in: not told from a file removed); one of some parts is for the film
      as it was, and goes once a day passes unused */
@@ -215,26 +248,26 @@ export function sweepProxies(root, options) {
   return sweepCopies(proxiesDir(root), KEPT, options);
 }
 
-/**
- * `needed`: the editor's browser does not decode the footage, which shows nothing without it. `reason`: why it failed.
- * @typedef {{ state: 'waiting' | 'making' | 'ready' | 'failed', ratio?: number, needed?: true, reason?: string }} ProxyState
- */
+/** @typedef {import('./proxy-queue.mjs').ProxyState} ProxyState */
+/** @typedef {import('./proxy-queue.mjs').ProxyJob} ProxyJob */
+/** @typedef {import('./proxy-queue.mjs').ProxyRun} ProxyRun */
 
-/** Proxies asked for and not made yet, and what became of each (by its file). @type {Map<string, ProxyState & { make?: (signal: AbortSignal) => Promise<void>, stop?: AbortController }>} */
-const jobs = new Map();
-let running = false;
 /** The footage the editor's browser does not decode (by its file): played from its proxy whether proxies are on or not. */
 const undecoded = new Set();
 /** Whether the proxies that only lighten footage are made: proxies are on. */
 let lighten = true;
 
 /* The encoder is shared by every open editor. A window renews its hold while cueing or playing. A crashed
-   window must not stall the line. Let the single job already writing finish so a play/pause never loses its work. */
+   window must not stall the line. Let the oldest job already writing finish so a play/pause never loses its work. */
 /** @type {Map<string, NodeJS.Timeout>} */
 const viewers = new Map();
 export function previewPlaying(/** @type {string} */ id, /** @type {boolean} */ playing) {
   clearTimeout(viewers.get(id));
-  if (playing) viewers.set(id, setTimeout(() => previewPlaying(id, false), 15_000).unref());
+  if (playing) {
+    const wasIdle = !viewers.size;
+    viewers.set(id, setTimeout(() => previewPlaying(id, false), 15_000).unref());
+    if (wasIdle) holdProxies();
+  }
   else if (viewers.delete(id) && !viewers.size) void drain();
 }
 
@@ -242,10 +275,17 @@ export function previewPlaying(/** @type {string} */ id, /** @type {boolean} */ 
 // Defer optional work at file and segment boundaries, keeping finished parts.
 // Compatibility copies required for playback still take priority.
 let exportsActive = 0;
+// The queue keeps one ordinary job. That job may itself be writing two gaps.
+/** @type {Set<AbortController>} */
+const spareParts = new Set();
+function holdProxies() {
+  for (const part of spareParts) part.abort();
+  drain();
+}
 /** @type {Set<() => void>} */
 const resumeParts = new Set();
 export function deferOptionalProxies() {
-  exportsActive++;
+  if (++exportsActive === 1) holdProxies();
   let released = false;
   return () => {
     if (released) return;
@@ -276,48 +316,25 @@ async function beforeProxyPart(signal) {
   signal.throwIfAborted();
 }
 
-/** The proxy to make next: one needed first, then (proxies on) any. */
-function nextJob() {
-  const waiting = [...jobs.entries()].filter(([, job]) => job.state === 'waiting');
-  return waiting.find(([, job]) => job.needed) ?? (lighten && !viewers.size && !exportsActive ? waiting[0] : undefined);
-}
+// The launch overhead of short 4K clips and playhead windows overlaps well on CUDA. On long
+// recordings a single decoder already saturates the chip. Keep the ordinary
+// queue on unknown drives, network shares and spinning disks.
+const roomForTwo = () => process.platform === 'win32' && availableParallelism() >= 12
+  && Math.min(freemem(), process.availableMemory?.() ?? Infinity) >= 8 * 2 ** 30;
+const { jobs, drain } = proxyQueue(
+  () => !lighten ? 'off' : viewers.size || exportsActive ? 'held' : 'on',
+  (a, b) => roomForTwo() && [a, b].every(({ source }) => source &&
+    windowsStorage(source.file, source.dev).kind === 'ssd' && windowsStorage(source.cache).kind === 'ssd'),
+);
 
-/** Why a proxy failed, in a line: ffmpeg's last words but its closing "Conversion failed!". */
-function reasonOf(/** @type {unknown} */ error) {
-  const lines = String(/** @type {{ message?: unknown }} */ (error)?.message ?? error).split('\n').map((l) => l.trim()).filter((l) => l && !/^conversion failed!?$/i.test(l));
-  return (lines.at(-1) ?? 'ffmpeg failed').slice(0, 300);
-}
+/** @param {Record<string,any>} facts */
+const shareableFormat = facts => process.platform === 'win32' &&
+  Math.max(Number(facts.width), Number(facts.height)) <= 4096 && Math.min(Number(facts.width), Number(facts.height)) <= 2160 &&
+  ((facts.codec === 'h264' && facts.pixfmt === 'yuv420p') || (facts.codec === 'hevc' && ['yuv420p', 'yuv420p10le'].includes(String(facts.pixfmt))));
 
-/** Make the proxies waiting, one at a time. One stopped (stopLightening) waits its turn again. */
-async function drain() {
-  if (running) return;
-  running = true;
-  try {
-    for (;;) {
-      const next = nextJob();
-      if (!next) return;
-      const [out, job] = next;
-      job.state = 'making';
-      job.ratio = 0;
-      const stop = new AbortController();
-      job.stop = stop;
-      try { await job.make?.(stop.signal); job.state = 'ready'; } catch (e) {
-        if (stop.signal.aborted) { job.state = 'waiting'; delete job.ratio; delete job.stop; continue; }
-        job.state = 'failed';
-        job.reason = reasonOf(e);
-      }
-      delete job.make;
-      delete job.stop;
-      if (job.state === 'ready') jobs.delete(out);
-    }
-  } finally { running = false; }
-}
-
-/** A proxy that only lightens footage, being made while a needed one waits (or proxies are off), is stopped: it is made
-    again later. */
-function stopLightening() {
-  const making = [...jobs.values()].find((job) => job.state === 'making');
-  if (making && !making.needed && (!lighten || [...jobs.values()].some((job) => job.needed && job.state === 'waiting'))) making.stop?.abort();
+function warmProxyDrives() {
+  if (jobs.size > 1 && roomForTwo() && [...jobs.values()].filter(job => job.source && !job.needed && job.make).length > 1)
+    void warmWindowsStorage().then(drain);
 }
 
 /** Who hears of each file the editor's browser does not decode, as it is said (the film's origin, in a thread of its
@@ -365,6 +382,22 @@ export async function playChecks(root, rels) {
   return checks;
 }
 
+/** A short, silent proxy for dragging while the ordinary copy is still queued. Place it
+ * on a stable source-time grid so adjacent polls share work. Keep a second of preroll
+ * and postroll for open GOPs. Only advertise the inner interval, never the padded edges.
+ * @param {number} at @param {number} seconds */
+export function scrubWindow(at, seconds) {
+  if (!Number.isFinite(at) || !Number.isFinite(seconds) || seconds < 30 || at < 0 || at >= seconds) return null;
+  const from = Math.max(0, Math.floor(at / 4) * 4 - 1);
+  const to = Math.min(seconds, from + 6);
+  const parts = partsOf([[from, to]], seconds);
+  return parts && { from, to, parts };
+}
+
+/** @typedef {{ path: string, from: number, to: number }} WindowHint */
+/** @typedef {{ hint: WindowHint, job: ProxyJob }} WindowTicket */
+/** @typedef {Map<string, (at: number) => WindowTicket | null>} WindowBuilders */
+
 /** Snapshot just the public fields. A scan keeps references to the actual jobs, even after they leave the queue. */
 function snapshot(/** @type {Record<string, ProxyState>} */ jobs) {
   /** @type {Record<string, ProxyState>} */
@@ -387,25 +420,70 @@ export function proxyScan(root, videos, { height, on }, played) {
   const reported = new Set();
   /** @type {Record<string, ProxyState>} */
   const watching = Object.create(null);
+  /** @type {WindowBuilders} */
+  const builders = new Map();
+  const checked = new Set();
+  /** @type {Map<string, WindowTicket[]>} */
+  const tickets = new Map();
   let index = 0;
-  return async (/** @type {string[]} */ undecoded, incremental = true) => {
+  return async (/** @type {string[]} */ undecoded, incremental = true, /** @type {unknown} */ focus = []) => {
+    // Hints can only reprioritize media already selected by the project's timeline.
+    /** @type {Map<string, number>} */
+    const active = new Map();
+    if (on && incremental && Array.isArray(focus)) {
+      for (const pair of focus.slice(0, 6)) {
+        if (!Array.isArray(pair) || pair.length !== 2) continue;
+        const [path, at] = pair;
+        if (allowed.has(path) && played.has(path) && Number.isFinite(at) && at >= 0) active.set(path, at);
+      }
+    }
+    // The front editor's wiring can arrive after its first scan. Start at the
+    // timeline's first trims in that case, never on unrelated bin footage.
+    if (on && incremental && index === 0 && focus === null) {
+      for (const [rel, spans] of played) {
+        if (allowed.has(rel)) active.set(rel, spans?.[0]?.[0] ?? 0);
+        if (active.size >= 6) break;
+      }
+    }
     /** @type {PlayChecks} */
     const checks = Object.create(null);
     const urgent = undecoded.filter((path) => allowed.has(path) && !reported.has(path));
     for (const path of urgent) reported.add(path);
     const batch = new Set(urgent);
+    for (const path of active.keys()) if (!checked.has(path) && !reported.has(path)) batch.add(path);
     /* The timeline comes first. During playback keep checking its compatibility, but leave unused files alone. */
     while (index < videos.length && (!incremental || batch.size < 12)) {
       const path = videos[index];
       if (incremental && viewers.size && !played.has(path)) break;
       index++;
-      if (!reported.has(path)) batch.add(path);
+      if (!reported.has(path) && !checked.has(path)) batch.add(path);
     }
     if (batch.size || lighten !== on) {
       lighten = on;
-      Object.assign(watching, await queueProxies(root, [...batch], height, on, urgent, played, checks));
+      Object.assign(watching, await queueProxies(root, [...batch], height, on, urgent, played, checks, builders));
+      for (const rel of batch) checked.add(rel);
     }
-    return { states: snapshot(watching), checks, more: index < videos.length, playing: viewers.size > 0 };
+    // Bound speculative work per scan. A second focus may arrive while other cameras are being prepared.
+    let newCamera = false;
+    if (!viewers.size && !exportsActive) for (const [path, at] of active) {
+      const current = watching[path];
+      if (!current || current.needed || current.state !== 'waiting') continue;
+      const previous = tickets.get(path) ?? [];
+      if (previous.length >= 2 || previous.some(({ hint }) => at >= hint.from && at < hint.to)) continue;
+      const ticket = builders.get(path)?.(at);
+      if (ticket) {
+        tickets.set(path, [...previous, ticket]);
+        if (ticket.job.source) newCamera = true;
+      }
+    }
+    drain();
+    if (newCamera) warmProxyDrives();
+    const windows = [];
+    for (const [path, list] of tickets) {
+      if (watching[path]?.needed || watching[path]?.state === 'ready') { tickets.delete(path); builders.delete(path); continue; }
+      for (const { job, hint } of list) if (job.state === 'ready') windows.push(hint);
+    }
+    return { states: snapshot(watching), checks, more: index < videos.length, playing: viewers.size > 0, windows };
   };
 }
 
@@ -430,10 +508,11 @@ export async function ensurePlayback(/** @type {string} */ root, /** @type {stri
   return states[rel] ?? { state: 'failed', needed: true };
 }
 
-/** @param {string} root @param {string[]} rels @param {number} height @param {boolean} on @param {string[]} told @param {Map<string, [number, number][] | null>} [played] @param {PlayChecks} [checks] */
-async function queueProxies(root, rels, height, on, told, played, checks) {
+/** @param {string} root @param {string[]} rels @param {number} height @param {boolean} on @param {string[]} told @param {Map<string, [number, number][] | null>} [played] @param {PlayChecks} [checks] @param {WindowBuilders} [builders] */
+async function queueProxies(root, rels, height, on, told, played, checks, builders) {
   /** @type {Record<string, ProxyState>} */
   const states = Object.create(null);
+  let addedCandidate = false;
   for (const rel of rels) {
     if (clipKind(rel) !== 'video') continue;
     let facts;
@@ -453,8 +532,18 @@ async function queueProxies(root, rels, height, on, told, played, checks) {
     const seconds = Number(facts.duration) > 0 ? Number(facts.duration) : 0;
     /* a long video the film plays parts of, which the editor's browser decodes as it is: a proxy of those parts (a clip
        past them plays its file, partsProxy) */
-    const wanted = !needed && !alpha && !(process.platform === 'darwin' && facts.codec === 'prores_raw') && seconds > LONG_S && played?.get(rel) ? partsOf(/** @type {[number, number][]} */ (played.get(rel)), seconds) : null;
-    const parts = wanted && wanted.reduce((n, [a, b]) => n + b - a, 0) <= LONG_S ? wanted : null;
+    const used = played?.get(rel);
+    const camera = ['h264', 'hevc'].includes(String(facts.codec)) && /\.(mov|mp4|m4v)$/i.test(rel);
+    const wanted = !needed && !alpha && !(process.platform === 'darwin' && facts.codec === 'prores_raw') &&
+      (seconds > LONG_S || (camera && seconds >= 30)) && used ? partsOf(used, seconds) : null;
+    const length = wanted?.reduce((n, [a, b]) => n + b - a, 0) ?? 0;
+    // For a minute-long source used for just a few seconds, finish that one
+    // sparse copy instead of first writing a window and then the whole clip.
+    // A sparse VFR recording can hold an earlier picture through our whole
+    // preroll. Keep the ordinary proxy in that case.
+    const parts = wanted && length <= LONG_S && (seconds > LONG_S ||
+      (length <= seconds / 2 && wanted.length <= 3 &&
+        (existsSync(partsName(base, wanted) + '.mp4') || await hasSparseAnchors(abs, wanted, seconds)))) ? wanted : null;
     const target = parts ? `${partsName(base, parts)}.mp4` : out;
     const said = parts ? { ...note, parts } : note;
     if (parts) {
@@ -471,19 +560,110 @@ async function queueProxies(root, rels, height, on, told, played, checks) {
     if (!job) {
       const size = proxySize(Number(facts.width), Number(facts.height), height);
       const fps = Number(facts.fps) > 0 ? Number(facts.fps) : 30;
-      /** @type {ProxyState & { make?: (signal: AbortSignal) => Promise<void> }} */
+      /** @type {ProxyJob} */
       const fresh = { state: 'waiting' };
+      if (!parts && !needed && !alpha && seconds > 0 && seconds <= 8 && seconds * fps <= 180 && shareableFormat(facts)) {
+        fresh.source = { file: abs, dev: file.dev, cache: target, timeline: !!played?.has(rel) };
+        addedCandidate = true;
+      }
       const progress = (/** @type {number} */ ratio) => { fresh.ratio = ratio; };
-      fresh.make = (signal) => (parts ? partsProxyOf(abs, target, size, fps, seconds, String(facts.codec), parts, progress, signal)
-        : proxy(abs, out, size, fps, seconds, String(facts.codec), alpha, progress, signal)).then(() => { markUsed(target, said); partsSeen.delete(base); });
+      fresh.make = async (signal, run) => {
+        const reuse = !parts && !fresh.needed && !run.extra && windowsFor.get(fresh);
+        windowsFor.delete(fresh);
+        if (parts) await partsProxyOf(abs, target, size, fps, seconds, String(facts.codec), parts, progress, signal);
+        else if (!reuse || !await completeWindow(abs, out, size, fps, seconds, progress, signal, reuse)) {
+          if (reuse) await beforeProxyPart(signal);
+          await proxy(abs, out, size, fps, seconds, String(facts.codec), alpha, progress, signal, fresh.source && run);
+        }
+        markUsed(target, said);
+        partsSeen.delete(base);
+      };
       jobs.set(target, fresh);
       job = fresh;
     }
     if (needed) job.needed = true;
     states[rel] = job;
+    // A sparse proxy holds frame timestamps, not the audio. Use it only for a muted
+    // Studio drag. Never substitute it for a required compatibility copy or a raw development.
+    if (builders && played?.has(rel) && !needed && !alpha && camera &&
+        Number(facts.width) * Number(facts.height) > 1920 * 1080 &&
+        (parts ? length : seconds) >= 30) {
+      const size = proxySize(Number(facts.width), Number(facts.height), height);
+      const fps = Number(facts.fps) > 0 ? Number(facts.fps) : 30;
+      const codec = String(facts.codec);
+      builders.set(rel, at => {
+        // Avoid speculative reads outside the edited spans, including stale focus hints.
+        if (used && !used.some(([a,b]) => a <= at && at < b)) return null;
+        const span = scrubWindow(at, seconds);
+        if (!span) return null;
+        const { from, to, parts } = span;
+        const hint = { path: rel, from, to };
+        const key = windowName(base, from, to);
+        if (existsSync(key)) {
+          markUsed(key, { ...note, parts });
+          return { hint, job: { state: 'ready' } };
+        }
+        const queued = jobs.get(key);
+        if (queued) return { hint, job: queued };
+        /** @type {ProxyJob} */
+        const window = { state: 'waiting', window: true, make: async (signal, run) => {
+          // A replaced file will be queued with a new cache key by the next scan.
+          const valid = () => {
+            try { return proxyFile(root, rel, height, codec).base === base && !undecoded.has(abs) && !existsSync(out); }
+            catch { return false; }
+          };
+          if (!valid()) throw new Error('Preview source changed');
+          const reuse = shareableFormat(facts) && target === out && seconds <= 90 &&
+            height <= 720 && Number.isInteger(fps) && fps >= 15 && fps <= 60;
+          const source = reuse ? windowStamp(abs) : '';
+          if (reuse) void warmWindowsStorage();
+          // On the dedicated path the real window exercises scale_cuda.
+          // Both device checks still have to pass and an unsupported filter
+          // falls through locally without invalidating the shared driver cache.
+          const device = process.platform === 'win32' && await Promise.all([
+            encoders().then(have => hardwareEncoder('h264', have)),
+            reuse && !run.extra ? hardwareDecoding().then(args => args[1] === 'cuda') : cudaScale(),
+          ]);
+          const direct = device && await windowPlan(abs, size, parts[0], hint, signal, device);
+          let written = false;
+          if (direct) {
+            try {
+              await make(abs, key, size, fps, seconds, () => {}, 'h264_nvenc', ['-hwaccel', 'cuda'], signal, false, true,
+                window.source && run, direct);
+              written = true;
+            } catch (error) {
+              // A spare cannot start a second CPU transcode or change the
+              // device cache. The queue retries that window alone.
+              if (run.extra || signal.aborted) throw error;
+            }
+          }
+          if (!written) {
+            if (run.extra) throw new Error('This window requires a dedicated encoder.');
+            signal.throwIfAborted();
+            if (!valid()) throw new Error('Preview source changed');
+            if (!await hasSparseAnchors(abs, parts, seconds, signal)) throw new Error('No frame in proxy preroll');
+            await partsProxyOf(abs, key, size, fps, seconds, codec, parts, () => {}, signal);
+          }
+          if (!valid()) { rmSync(key, { force: true }); throw new Error('Preview source changed'); }
+          if (written && direct && source && source === windowStamp(abs) && job && !job.needed && job.state === 'waiting' &&
+              reusableProxyStorage(abs, file.dev, key)) {
+            windowsFor.set(job, { key, plan: direct, valid, source, stamp: windowStamp(key) });
+          }
+          markUsed(key, { ...note, parts });
+        } };
+        // One six-second window plus its two margins, up to 30 fps.
+        if (shareableFormat(facts) && (parts[0][1] - parts[0][0]) * fps <= 240)
+          window.source = { file: abs, dev: file.dev, cache: key, timeline: true };
+        jobs.set(key, window);
+        return { hint, job: window };
+      });
+    }
   }
-  stopLightening();
-  void drain();
+  // A scan schedules its windows before draining the batch.
+  if (!builders) drain();
+  // Never hold up the first file for storage detection. Warm only for bins
+  // where two ordinary clips could actually share the encoder.
+  if (addedCandidate) warmProxyDrives();
   /* the proxies asked about are said to be used: the project's others no one used for a month go (once a day) */
   void sweepProxies(root);
   return states;
@@ -506,8 +686,9 @@ const processorDecodes = (codec) => codec === 'h264' && process.platform === 'da
  * `signal`.
  * @param {string} abs @param {string} out @param {{ w: number, h: number }} size @param {number} fps @param {number} seconds
  * @param {string} codec the footage's @param {boolean} alpha @param {(ratio: number) => void} progress @param {AbortSignal} signal
+ * @param {ProxyRun} [run]
  */
-async function proxy(abs, out, size, fps, seconds, codec, alpha, progress, signal) {
+async function proxy(abs, out, size, fps, seconds, codec, alpha, progress, signal, run) {
   if (process.platform === 'darwin' && codec === 'prores_raw') {
     mkdirSync(dirname(out), { recursive: true });
     const part = out + '.part-' + randomUUID() + '.mp4';
@@ -526,12 +707,16 @@ async function proxy(abs, out, size, fps, seconds, codec, alpha, progress, signa
     const decoding = codec === 'vp9' ? ['-c:v', 'libvpx-vp9'] : codec === 'vp8' ? ['-c:v', 'libvpx'] : [];
     return make(abs, out, size, fps, seconds, progress, null, decoding, signal, true);
   }
+  // The first job proved NVENC, NVDEC and scale_cuda. A concurrent
+  // failure is local to this attempt and must not poison onTheChip's
+  // device cache or start a second CPU transcode.
+  if (run?.extra) return make(abs, out, size, fps, seconds, progress, 'h264_nvenc', ['-hwaccel', 'cuda'], signal, false, true, run);
   const chip = await hardwareEncoder('h264', await encoders());
   if (chip && processorDecodes(codec)) {
     /* decoded by the processor, giving way to the editor; what fails here is tried the usual ways below */
     try { return await make(abs, out, size, fps, seconds, progress, chip, [], signal, false, true); } catch (e) { if (signal.aborted) throw e; }
   }
-  await onTheChip(chip, (encoder, decoding) => make(abs, out, size, fps, seconds, progress, encoder, decoding, signal), signal);
+  await onTheChip(chip, (encoder, decoding) => make(abs, out, size, fps, seconds, progress, encoder, decoding, signal, false, false, run), signal);
 }
 
 /**
@@ -551,26 +736,272 @@ async function partsProxyOf(abs, out, size, fps, seconds, codec, parts, progress
   await onTheChip(chip, (encoder, decoding) => run(encoder, decoding), signal);
 }
 
-/**
- * Whether `abs` carries non-zero display rotation metadata (display matrix or `rotate` tag). With `-hwaccel_output_format cuda`,
- * ffmpeg skips auto-rotation and scales the unrotated landscape frame sideways into portrait dimensions; rotated clips
- * stay on standard CUDA decode -> CPU auto-rotate/scale -> NVENC instead.
- * @param {string} abs @param {AbortSignal} [signal] @returns {Promise<boolean>}
- */
-function isRotated(abs, signal) {
+const CUDA_STREAM = 'stream=codec_name,codec_tag_string,profile,width,height,pix_fmt,sample_aspect_ratio,time_base,start_time,duration,' +
+  'color_primaries,color_transfer,color_space,color_range:stream_tags=rotate:stream_side_data=side_data_type,displaymatrix,rotation,' +
+  'dv_profile,dv_bl_signal_compatibility_id,rpu_present_flag,bl_present_flag,el_present_flag';
+
+/** Apply only verified orthogonal transforms. A transpose after the scale
+ * moves proxy-sized NV12 pixels. Clear the display matrix on input so the
+ * player cannot turn the already upright pixels again.
+ * @param {Record<string,any>} stream @param {{w:number,h:number}} size */
+export function cudaProxyGraph(stream, size) {
+  if (!stream || Number(stream.tags?.rotate ?? 0) !== 0) return null;
+  let turn;
+  try {
+    const side = /** @type {Record<string,any>[]} */ (stream.side_data_list ?? []);
+    const records = side.filter(entry => entry.side_data_type === 'DOVI configuration record');
+    const dv = records[0];
+    // The preview encodes the HLG base picture. As for native HLG composition,
+    // require Profile 8.4 with no enhancement layer and explicit colour tags.
+    if (dv && !(records.length === 1 && dv.dv_profile === 8 && dv.dv_bl_signal_compatibility_id === 4 &&
+      dv.bl_present_flag === 1 && dv.el_present_flag === 0 && dv.rpu_present_flag === 1 &&
+      stream.codec_name === 'hevc' && stream.codec_tag_string === 'hvc1' && stream.profile === 'Main 10' &&
+      stream.pix_fmt === 'yuv420p10le' && stream.color_range === 'tv' && stream.color_primaries === 'bt2020' &&
+      stream.color_transfer === 'arib-std-b67' && stream.color_space === 'bt2020nc' && (stream.sample_aspect_ratio ?? '1:1') === '1:1')) return null;
+    // Ambient viewing metadata has no geometry. Leave every other entry for
+    // the strict orientation check, including unknown side data.
+    turn = orientation({ ...stream, side_data_list: side.filter(entry => entry !== dv && entry.side_data_type !== 'Ambient viewing environment') });
+  } catch { return null; }
+  if (turn && ((stream.sample_aspect_ratio ?? '1:1') !== '1:1' || !['yuv420p', 'yuv420p10le'].includes(stream.pix_fmt))) return null;
+  const quarter = turn === 90 || turn === 270;
+  const width = quarter ? size.h : size.w, height = quarter ? size.w : size.h;
+  const transpose = turn === 180 ? ',transpose_cuda=clock,transpose_cuda=clock'
+    : turn === 90 ? ',transpose_cuda=clock' : turn === 270 ? ',transpose_cuda=cclock' : '';
+  return {
+    input: ['-hwaccel_output_format', 'cuda', ...(turn ? ['-noautorotate', '-display_rotation:v:0', '0'] : [])],
+    filter: `scale_cuda=${width}:${height}:format=nv12${transpose}`,
+  };
+}
+
+/** The geometry probe has already read the colour tags. Reuse them even if
+ * this particular file requires scaling on the processor.
+ * @param {string} abs @param {{w:number,h:number}} size @param {AbortSignal} signal
+ * @returns {Promise<{graph:ReturnType<typeof cudaProxyGraph>, tags:Record<string,any>} | null>} */
+function cudaProxy(abs, size, signal) {
   return new Promise((done, fail) => {
-    if (signal?.aborted) { fail(signal.reason ?? new Error('cancelled')); return; }
-    execFile('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream_tags=rotate:stream_side_data=rotation', '-of', 'json', abs],
-      { windowsHide: true, timeout: 15_000, signal }, (error, stdout) => {
-        if (signal?.aborted) return fail(error ?? signal.reason ?? new Error('cancelled'));
-        if (error) return done(true);
-        try {
-          const st = JSON.parse(String(stdout)).streams?.[0];
-          const turn = Number(st?.side_data_list?.find((/** @type {{ rotation?: number }} */ s) => s.rotation != null)?.rotation ?? st?.tags?.rotate ?? 0);
-          done(Number.isFinite(turn) && Math.abs(turn) % 360 !== 0);
-        } catch { done(true); }
-      });
+    if (signal.aborted) { fail(signal.reason); return; }
+    execFile('ffprobe', ['-v', 'error', '-select_streams', 'v', '-show_entries', CUDA_STREAM,
+      '-of', 'json', abs], { windowsHide: true, timeout: 15_000, signal }, (error, stdout) => {
+      if (signal.aborted) return fail(error ?? signal.reason);
+      if (error) return done(null);
+      try {
+        const { streams } = parseFfprobeJson(String(stdout));
+        done(streams.length === 1 ? { graph: cudaProxyGraph(streams[0], size), tags: streams[0] } : null);
+      } catch { done(null); }
+    });
   });
+}
+
+/** The provisional copy is never used outside a single padded interval.
+ * Keep the source clock without encoding the head, the tail and a concat
+ * separately. Read one second beyond the end for reordered packets.
+ * @param {string} file @param {AbortSignal} signal @param {[number,number]} [range] */
+function windowPackets(file, signal, range, proof = false) {
+  signal.throwIfAborted();
+  let closed = Promise.resolve();
+  /** @type {Promise<{stream:Record<string,any>, times:number[], ordered:boolean, keys:boolean[], ticks:number[]} | null>} */
+  const result = new Promise((resolve, reject) => {
+    const probe = execFile('ffprobe', ['-v', 'error', '-select_streams', 'v',
+      ...(range ? ['-read_intervals', range[0] + '%' + (range[1] + 1)] : []),
+      ...(proof ? ['-show_data_hash', 'sha256'] : []), '-show_entries', CUDA_STREAM.replace(':stream_tags', ',extradata_hash:stream_tags') +
+        ':format=start_time:packet=pts,pts_time,flags', '-of', 'json', file],
+    { windowsHide: true, timeout: 15_000, maxBuffer: 1024 * 1024, signal }, (error, out) => {
+      if (error) return reject(error);
+      try {
+        const { streams, packets, format } = parseFfprobeJson(String(out));
+        const times = /** @type {number[]} */ (packets.map((/** @type {{pts_time:string}} */ p) => Number(p.pts_time)));
+        if (streams.length !== 1 || Number(format.start_time) !== 0 || Number(streams[0].start_time) !== 0 ||
+            !times.length || !times.every(Number.isFinite)) return resolve(null);
+        const ordered = times.every((t, i) => !i || t > times[i - 1]);
+        const ticks = /** @type {number[]} */ (packets.map((/** @type {{pts:number}} */ p) => p.pts));
+        resolve({ stream: streams[0], times: times.sort((a, b) => a - b), ordered, ticks: ticks.sort((a, b) => a - b),
+          keys: packets.map((/** @type {{flags:string}} */ p) => p.flags?.includes('K')) });
+      } catch (e) { reject(e); }
+    });
+    // An abort callback can precede close. Windows must release the inspected
+    // part before a retry can write to the same path or clean it up.
+    if (probe.pid) closed = new Promise(resolve => probe.once('close', () => resolve()));
+  });
+  return result.finally(() => closed);
+}
+
+/** Bound the first read even on fast disks. Only the full job may inspect all packets.
+ * @param {string} file @param {{w:number,h:number}} size @param {[number,number]} range
+ * @param {WindowHint} hint @param {AbortSignal} signal @param {[string|null, boolean]} device */
+export async function windowPlan(file, size, range, hint, signal, [encoder, scaled], read = windowPackets) {
+  if (encoder !== 'h264_nvenc' || !scaled) return null;
+  const info = await read(file, signal, range).catch(() => { signal.throwIfAborted(); return null; });
+  if (!info) return null;
+  const graph = cudaProxyGraph(info.stream, size);
+  if (!graph) return null;
+  const [from, to] = range;
+  // A large initial gap must fit a signed MP4 sample delta at the source clock.
+  const [n, d] = String(info.stream.time_base).split('/').map(Number);
+  if (!(n > 0 && d > 0 && to * Math.max(d / n, 16_384) < 2 ** 31)) return null;
+  const times = info.times.filter(t => t >= from && t < to);
+  if (!times.length || (from === 0 ? times[0] !== 0 : times[0] >= hint.from)) return null;
+  // The first preroll frame doubles as the zero-time anchor. Every visible
+  // frame, including VFR holds, must still have the source's own timestamp.
+  times[0] = 0;
+  return { graph, tags: info.stream, from, to, times, visibleEnd: hint.to };
+}
+
+/** Never wait for disk detection. Check both actual volumes, including junction targets.
+ * @param {string} source @param {number} dev @param {string} key */
+export function reusableProxyStorage(source, dev, key, lookup = windowsStorage) {
+  try { return lookup(source, dev).kind === 'ssd' && lookup(key, statSync(key).dev).kind === 'ssd'; }
+  catch { return false; }
+}
+
+/** @typedef {NonNullable<Awaited<ReturnType<typeof windowPlan>>> & {match?:Record<string,any>}} WindowPlan */
+
+/** @typedef {{key:string, plan:WindowPlan, valid:()=>boolean, stamp:string, source:string}} FreshWindow */
+/** Only the job which just encoded a window may reuse it. Never trust a file
+ * found by name in an old project or another process's cache.
+ * @type {WeakMap<ProxyJob, FreshWindow>} */
+const windowsFor = new WeakMap();
+
+/** @param {string} file */
+function windowStamp(file) {
+  try {
+    const s = statSync(file, { bigint: true });
+    return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':');
+  } catch { return ''; }
+}
+
+/** The zero-time preroll anchor can be restored only on a proven regular
+ * source clock. Leave VFR, edit lists and fractional rates to the ordinary path.
+ * @param {number[]} ticks @param {number} fps @param {number} duration @param {string} timeBase */
+export function regularProxyClock(ticks, fps, duration, timeBase) {
+  const [n, d] = String(timeBase).split('/').map(Number);
+  const step = d / (n * fps);
+  return Number.isInteger(fps) && fps >= 15 && fps <= 60 && ticks.length > 0 &&
+    Number.isSafeInteger(step) && step > 0 && Math.abs(duration - ticks.length / fps) < 1e-6 &&
+    ticks.every((t, i) => Number.isSafeInteger(t) && t === i * step);
+}
+
+/** Already browser-compatible stereo AAC needs no second lossy encode.
+ * @param {string} file @param {AbortSignal} signal @returns {Promise<boolean>} */
+function copyStereoAac(file, signal) {
+  return new Promise(resolve => {
+    execFile('ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries',
+      'stream=codec_name,profile,sample_rate,channels,bit_rate,start_time', '-of', 'json', file],
+    { windowsHide: true, timeout: 5000, signal }, (error, out) => {
+      try {
+        const { streams } = parseFfprobeJson(String(out));
+        const a = streams[0];
+        resolve(!error && streams.length === 1 && a.codec_name === 'aac' && a.profile === 'LC' &&
+          Number(a.start_time) === 0 && a.channels === 2 && [44100, 48000].includes(Number(a.sample_rate)) &&
+          Number(a.bit_rate) > 0 && Number(a.bit_rate) <= 256000);
+      } catch { resolve(false); }
+    });
+  });
+}
+
+/** @param {Record<string,any>} a @param {Record<string,any>} b */
+function sameStream(a, b) {
+  return ['codec_name','width','height','time_base','pix_fmt','sample_aspect_ratio','color_range','color_space','color_transfer','color_primaries','extradata_hash']
+    .every(k => a[k] === b[k]);
+}
+
+/** Under pressure keep one writer. Retry an interrupted spare only after both
+ * processes closed. On failure stop its sibling before falling back or deleting files.
+ * @template T
+ * @param {T[]} pieces @param {(piece:T,signal:AbortSignal)=>Promise<void>} encode
+ * @param {AbortSignal} signal */
+export async function encodeProxyGaps(pieces, encode, signal, parallel = roomForTwo()) {
+  if (!parallel || pieces.length !== 2 || viewers.size || exportsActive) {
+    for (const piece of pieces) {
+      await beforeProxyPart(signal);
+      await encode(piece, signal);
+    }
+    return;
+  }
+  const spare = new AbortController();
+  const failure = new AbortController();
+  spareParts.add(spare);
+  let retry = false;
+  try {
+    await Promise.all(pieces.map(async (piece, i) => {
+      const stop = AbortSignal.any(i ? [signal, failure.signal, spare.signal] : [signal, failure.signal]);
+      try { await encode(piece, stop); }
+      catch (error) {
+        if (i && spare.signal.aborted) retry = true;
+        else failure.abort(error);
+      }
+    }));
+  } finally { spareParts.delete(spare); }
+  signal.throwIfAborted();
+  failure.signal.throwIfAborted();
+  if (retry) {
+    await beforeProxyPart(signal);
+    await encode(pieces[1], signal);
+  }
+}
+
+/** @param {string} abs @param {string} out @param {{w:number,h:number}} size
+ * @param {number} fps @param {number} seconds @param {(ratio:number)=>void} progress
+ * @param {AbortSignal} signal @param {FreshWindow} window */
+async function completeWindow(abs, out, size, fps, seconds, progress, signal, window) {
+  const { key, plan, valid, stamp } = window;
+  const token = out + '-' + randomUUID();
+  const head = token + '-a.mp4', tail = token + '-b.mp4', list = token + '.txt', joined = token + '.mp4';
+  try {
+    if (!valid() || !stamp || windowStamp(key) !== stamp) return false;
+    const [src, mid, copy] = await Promise.all([
+      windowPackets(abs, signal), windowPackets(key, signal, undefined, true), copyStereoAac(abs, signal),
+    ]);
+    if (!src || !mid || !mid.ordered || !mid.keys[0] || !mid.stream.extradata_hash ||
+        mid.stream.width !== size.w || mid.stream.height !== size.h ||
+        ['color_range','color_space','color_transfer','color_primaries'].some(k => src.stream[k] && src.stream[k] !== mid.stream[k]) ||
+        !regularProxyClock(src.ticks, fps, Number(src.stream.duration), src.stream.time_base)) return false;
+    const scale = Number(String(mid.stream.time_base).split('/')[1]);
+    if (!Number.isSafeInteger(scale / fps) || scale <= 0 || mid.stream.time_base !== '1/' + scale) return false;
+    const first = plan.from * fps, last = Math.min(src.times.length, plan.to * fps);
+    if (![first, last].every(Number.isInteger) || last - first !== mid.times.length ||
+        mid.times.some((t, i) => t !== (i ? src.times[first + i] : 0))) return false;
+    const pieces = [
+      ...(first ? [{ file: head, a: 0, b: first }] : []),
+      ...(last < src.times.length ? [{ file: tail, a: last, b: src.times.length }] : []),
+    ];
+    const lengths = new Map();
+    const match = mid.stream;
+    await encodeProxyGaps(pieces, async ({ file, a, b }, stop) => {
+      const times = src.times.slice(a, b);
+      times[0] = 0;
+      const request = { ...plan, from: a / fps, to: b / fps, times, visibleEnd: (b - 1) / fps, match };
+      await make(abs, file, size, fps, seconds, ratio => {
+        lengths.set(file, Math.max(0, ratio * seconds - request.from));
+        progress(Math.min(0.95, (mid.times.length / fps + [...lengths.values()].reduce((x, y) => x + y, 0)) / seconds));
+      }, 'h264_nvenc', ['-hwaccel', 'cuda'], stop, false, true, undefined, request);
+    }, signal);
+    if (!valid() || windowStamp(key) !== stamp) return false;
+    const files = [...(first ? [head] : []), key, ...(last < src.times.length ? [tail] : [])];
+    // All paths in this manifest are generated ASCII basenames. Keep the
+    // concat demuxer's safe mode and never expose source paths to its parser.
+    writeFileSync(list, files.map(file => 'file ' + basename(file)).join('\n') + '\n', { flag: 'wx' });
+    const step = scale / fps;
+    await ffmpeg(['-f', 'concat', '-safe', '1', '-auto_convert', '0', '-i', list, '-i', abs,
+      '-map', '0:v:0', '-map', '1:a?', '-c:v', 'copy', '-video_track_timescale', String(scale),
+      '-bsf:v', 'setts=pts=N*' + step + ':dts=N*' + step + ':duration=' + step,
+      ...(copy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-profile:a', 'aac_low', '-ac', '2', '-b:a', '160k']), '-movflags', '+faststart', joined],
+      { signal, timeoutMs: 30000 }).done;
+    const done = await windowPackets(joined, signal, undefined, true);
+    if (!done || !done.ordered || !regularProxyClock(done.ticks, fps, Number(done.stream.duration), done.stream.time_base) ||
+        done.times.length !== src.times.length || !done.keys[0] || !done.keys[first] ||
+        (last < src.times.length && !done.keys[last]) ||
+        !sameStream(done.stream, mid.stream) || !valid() || windowStamp(key) !== stamp ||
+        windowStamp(abs) !== window.source) return false;
+    await renameWithRetry(joined, out, signal);
+    return true;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  } finally {
+    for (const file of [head, tail, list, joined]) try { rmSync(file, { force: true }); } catch { /* swept later */ }
+    signal.throwIfAborted();
+    if (!existsSync(out) && windowStamp(abs) !== window.source) throw new Error('Preview source changed');
+  }
 }
 
 /**
@@ -585,15 +1016,14 @@ async function makeParts(abs, out, size, fps, write, progress, encoder, decoding
   mkdirSync(join(out, '..'), { recursive: true });
   const part = `${out}.part.mp4`;
   const gop = Math.max(1, Math.round(fps * GOP_S));
-  const tags = encoder || legacyMpegTarget(abs) ? await colorTagsOf(abs, legacyMpegTarget(abs)) : {};
-  const conversion = legacyMpegColor(abs, tags);
-  /* on the chip from decoding to encoding (CUDA's scale_cuda) only where no filter runs on the processor (a color
-     conversion) and the picture needs no turning */
-  const zeroCopy = !conversion && encoder === 'h264_nvenc' && decoding[1] === 'cuda' && await cudaScale() && !(await isRotated(abs, signal));
-  const inputDecoding = zeroCopy ? [...decoding, '-hwaccel_output_format', 'cuda'] : decoding;
-  const filter = zeroCopy ? `scale_cuda=${size.w}:${size.h}:format=nv12` : [conversion?.filter, `scale=${size.w}:${size.h}`].filter(Boolean).join(',');
+  const cuda = encoder === 'h264_nvenc' && decoding[1] === 'cuda' && await cudaScale() ? await cudaProxy(abs, size, signal) : null;
+  const tags = cuda?.tags ?? (encoder || playbackColorTarget(abs) ? await colorTagsOf(abs, playbackColorTarget(abs)) : {});
+  const conversion = playbackColor(abs, tags);
+  const zeroCopy = conversion ? null : cuda?.graph;
+  const inputDecoding = zeroCopy ? [...decoding, ...zeroCopy.input] : decoding;
+  const filter = zeroCopy?.filter ?? [conversion?.filter, `scale=${size.w}:${size.h}`].filter(Boolean).join(',');
   const coding = ['-vf', filter, ...(encoder
-    ? [...(zeroCopy ? [] : ['-pix_fmt', 'nv12']), ...hardwareOptions(encoder, Math.max(2e6, size.w * size.h * fps * 0.1), { gop }), ...h264ColorTags(conversion?.tags ?? tags)]
+    ? [...(zeroCopy ? [] : ['-pix_fmt', 'nv12']), ...proxyVideoOptions(encoder, size, fps, gop), ...h264ColorTags(conversion?.tags ?? tags)]
     : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-g', String(gop), '-keyint_min', String(gop), '-pix_fmt', 'yuv420p', ...(conversion ? h264ColorTags(conversion.tags) : [])])];
   /** @param {string[]} input @param {string[]} how @param {string} target @param {string} [cwd] */
   const run = (input, how, target, cwd) => withNvencSlot(how, () => new Promise((done, fail) => {
@@ -628,33 +1058,53 @@ async function makeParts(abs, out, size, fps, write, progress, encoder, decoding
  * @param {string} abs @param {string} out @param {{ w: number, h: number }} size @param {number} fps @param {number} seconds
  * @param {(ratio: number) => void} progress @param {string | null} encoder @param {string[]} decoding
  * @param {AbortSignal} signal @param {boolean} [alpha] @param {boolean} [low] at low priority: it gives way to the editor
+ * @param {ProxyRun} [run] @param {WindowPlan} [window]
  */
-async function make(abs, out, size, fps, seconds, progress, encoder, decoding, signal, alpha = false, low = false) {
+async function make(abs, out, size, fps, seconds, progress, encoder, decoding, signal, alpha = false, low = false, run, window) {
   mkdirSync(join(out, '..'), { recursive: true });
   const part = `${out}.part.${alpha ? 'webm' : 'mp4'}`;
   const gop = Math.max(1, Math.round(fps * GOP_S));
-  const tags = !alpha && (encoder || legacyMpegTarget(abs)) ? await colorTagsOf(abs, legacyMpegTarget(abs)) : {};
-  const conversion = !alpha ? legacyMpegColor(abs, tags) : null;
   const clock = await cameraProxyClock(abs, signal);
   const carry = cameraCarryFilter(clock?.before);
-  /* on the chip from decoding to encoding (CUDA's scale_cuda) only where no filter runs on the processor (a camera's
-     carried pictures, a color conversion) and the picture needs no turning */
-  const zeroCopy = !alpha && !conversion && !carry && encoder === 'h264_nvenc' && decoding[1] === 'cuda' && await cudaScale() && !(await isRotated(abs, signal));
-  const inputDecoding = zeroCopy ? [...decoding, '-hwaccel_output_format', 'cuda'] : decoding;
-  const filters = zeroCopy ? `scale_cuda=${size.w}:${size.h}:format=nv12` : [carry, conversion?.filter, `scale=${size.w}:${size.h}`].filter(Boolean).join(',');
+  const cuda = window ?? (!alpha && !carry && encoder === 'h264_nvenc' && decoding[1] === 'cuda' && await cudaScale()
+    ? await cudaProxy(abs, size, signal) : null);
+  const tags = cuda?.tags ?? (!alpha && (encoder || playbackColorTarget(abs)) ? await colorTagsOf(abs, playbackColorTarget(abs)) : {});
+  const conversion = !alpha ? playbackColor(abs, tags) : null;
+  const zeroCopy = conversion ? null : cuda?.graph;
+  const inputDecoding = zeroCopy ? [...decoding, ...zeroCopy.input] : decoding;
+  signal.throwIfAborted();
+  if (run?.extra && (!zeroCopy || !roomForTwo())) throw new Error('This proxy requires a dedicated encoder.');
+  const filters = window ? window.graph.filter + ",setpts='if(eq(N,0),0,PTS)'"
+    : zeroCopy?.filter ?? [carry, conversion?.filter, `scale=${size.w}:${size.h}`].filter(Boolean).join(',');
   const codec = alpha
     ? ['-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '5', '-b:v', '0', '-crf', '29', '-g', String(gop), '-pix_fmt', 'yuva420p', '-auto-alt-ref', '0']
     : encoder
-    ? [...(zeroCopy ? [] : ['-pix_fmt', 'nv12']), ...hardwareOptions(encoder, Math.max(2e6, size.w * size.h * fps * 0.1), { gop }), ...h264ColorTags(conversion?.tags ?? tags)]
+    ? [...(zeroCopy ? [] : ['-pix_fmt', 'nv12']), ...proxyVideoOptions(encoder, size, fps, gop), ...h264ColorTags(conversion?.tags ?? tags)]
     : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-g', String(gop), '-keyint_min', String(gop), '-pix_fmt', 'yuv420p', ...(conversion ? h264ColorTags(conversion.tags) : [])];
+  const timing = window ? ['-ss', String(window.from), '-to', String(window.to), '-copyts']
+    : clock ? ['-copyts', '-itsoffset', String(-clock.cameraOrigin)] : [];
+  if (window && !codec.includes('-bf')) codec.push('-bf', '0');
+  const sound = window ? [] : [
+    ...(alpha ? ['-c:a', 'libopus'] : ['-c:a', 'aac', '-profile:a', 'aac_low', '-movflags', '+faststart']),
+    '-ac', '2', '-b:a', '160k'];
+  async function publish() {
+    if (window) {
+      const copy = await windowPackets(part, signal, undefined, !!window.match);
+      if (!copy || !(Number(copy.stream.duration) + 1e-6 >= window.visibleEnd) ||
+          (window.match && (!copy.ordered || !copy.keys[0] || !sameStream(copy.stream, window.match))) ||
+          copy.times.length !== window.times.length || window.times.some((t, i) => t !== copy.times[i]))
+        throw new Error('The drag copy did not preserve the source timestamps.');
+    }
+    await renameWithRetry(part, out, signal);
+  }
   return withNvencSlot(encoder, () => new Promise((done, fail) => {
-    const proc = spawn('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...inputDecoding, ...(clock ? ['-copyts', '-itsoffset', String(-clock.cameraOrigin)] : []), '-i', abs,
-      '-map', '0:V:0', '-map', '0:a?', '-sn', '-dn', '-fps_mode', 'passthrough', '-enc_time_base:v', 'demux', '-vf', filters, ...codec, ...(clock ? ['-movie_timescale', '90000'] : []),
-      ...(alpha ? ['-c:a', 'libopus'] : ['-c:a', 'aac', '-profile:a', 'aac_low', '-movflags', '+faststart']),
-      '-ac', '2', '-b:a', '160k', '-progress', 'pipe:1', '-nostats', part], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, signal });
+    const proc = spawn('ffmpeg', ['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...inputDecoding, ...timing, '-i', abs,
+      '-map', '0:V:0', ...(window ? ['-an'] : ['-map', '0:a?']), '-sn', '-dn', '-fps_mode', 'passthrough', '-enc_time_base:v', 'demux', '-vf', filters, ...codec, ...(clock ? ['-movie_timescale', '90000'] : []),
+      ...sound, '-progress', 'pipe:1', '-nostats', part], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, signal });
     if (low) try { if (proc.pid) setPriority(proc.pid, 10); } catch { /* left as it is */ }
     let err = '';
     proc.stderr.on('data', (d) => { err += d; });
+    if (run && zeroCopy) proc.once('spawn', () => run.cuda(true));
     proc.stdout.on('data', (d) => {
       const at = /out_time_us=(\d+)/.exec(String(d).split('\n').reverse().join('\n'));
       if (at && seconds > 0) progress(Math.min(0.99, Number(at[1]) / 1e6 / seconds));
@@ -668,8 +1118,9 @@ async function make(abs, out, size, fps, seconds, progress, encoder, decoding, s
       stopped = e;
     });
     proc.on('close', (code) => {
+      if (run && zeroCopy) run.cuda(false);
       if (!stopped && code === 0 && existsSync(part)) {
-        void renameWithRetry(part, out, signal).then(() => done(undefined), (/** @type {unknown} */ e) => { drop(); fail(e); });
+        void publish().then(() => done(undefined), (/** @type {unknown} */ e) => { drop(); fail(e); });
         return;
       }
       drop();

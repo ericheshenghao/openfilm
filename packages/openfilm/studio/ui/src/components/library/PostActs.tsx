@@ -1,8 +1,8 @@
 /**
- * The marks under a post (reply, like, how many saw it, save, share), drawn as X draws them wherever a post shows (a
+ * The marks under a post (reply, like, how many saw it, save, share), drawn alike wherever a post shows (a
  * card on the Community's home, the timeline, a post's own page): each mark in a ring of its own that only the
  * pointer tints, in that mark's colour, its count beside the ring rather than in it, and what it does said under it
- * (Tooltip) once the pointer rests (River, 2026-12-06: the hover touched the edges; see how X does it). The ring stays inside
+ * (Tooltip) once the pointer rests (River, 2026-12-06: the hover touched the edges). The ring stays inside
  * the row, so no tint ever reaches a card's edge.
  */
 import * as React from 'react';
@@ -12,7 +12,7 @@ import { useShareMenu } from '../ShareButton';
 import { Tooltip } from '../Tooltip';
 import styles from './PostActs.module.css';
 
-export type PostActTone = 'reply' | 'like' | 'views' | 'save' | 'share';
+export type PostActTone = 'reply' | 'like' | 'views' | 'share';
 
 /**
  * One mark. With `onClick` a button (pressed, as like and save are once on, in its colour); without, what it counts

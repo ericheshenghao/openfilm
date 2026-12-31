@@ -18,6 +18,24 @@ export type MarkdownBlock =
 /** What ends a paragraph: the line starts a block of another kind. */
 const BLOCK_START = /^(#{1,6}\s|```|[-*]\s|\d+\.\s|\||>)/;
 
+/** Full-line Markdown table separator: each pipe-delimited cell has at least one `-` with optional `:` alignment. */
+const TABLE_SEP = /^\|(?:\s*:?-+:?\s*\|)+$/;
+
+/** Skip escaped characters in pairs so only an odd run of backslashes escapes a pipe. */
+function splitRow(row: string): string[] {
+  const cells: string[] = [];
+  let start = 1; // skip the opening pipe
+  for (let i = start; i < row.length; i += 1) {
+    if (row[i] === '\\') { i += 1; continue; }
+    if (row[i] !== '|') continue;
+    cells.push(row.slice(start, i));
+    start = i + 1;
+  }
+  // A final escaped pipe is still part of the last cell while the reply streams.
+  if (start < row.length || !cells.length) cells.push(row.slice(start));
+  return cells.map((cell) => cell.trim().replaceAll('\\|', '|'));
+}
+
 /** A block and the line it starts on (incremental parsing rescans from there). */
 export interface ScannedBlock {
   block: MarkdownBlock;
@@ -61,13 +79,18 @@ export function scanMarkdownBlocks(
     if (!trimmed) { i += 1; continue; }
     // blank lines belong to no block: a block starts on this line
     start = i;
-    if (trimmed.startsWith('```')) {
-      const language = trimmed.slice(3).trim();
+    // the opening backticks: a fence of four or more can hold ``` lines
+    const fence = /^`{3,}/.exec(trimmed)?.[0];
+    if (fence) {
+      const language = trimmed.slice(fence.length).trim();
       const code: string[] = [];
       i += 1;
       // an unclosed fence runs to the end: normal while streaming
-      while (i < lines.length && !(lines[i] ?? '').trim().startsWith('```')) {
-        code.push(lines[i] ?? '');
+      while (i < lines.length) {
+        const line = lines[i] ?? '';
+        const closing = line.trim();
+        if (closing.length >= fence.length && /^`+$/.test(closing)) break;
+        code.push(line);
         i += 1;
       }
       i += 1;
@@ -91,13 +114,13 @@ export function scanMarkdownBlocks(
     }
     if (trimmed.startsWith('|') && trimmed.endsWith('|') && i + 1 < lines.length) {
       const sep = (lines[i + 1] ?? '').trim();
-      if (/^\|[\s:-]+\|/.test(sep)) {
-        const rows: string[][] = [];
+      if (TABLE_SEP.test(sep)) {
+        const rows: string[][] = [splitRow(trimmed)];
+        i += 2;
         while (i < lines.length) {
           const row = (lines[i] ?? '').trim();
           if (!row.startsWith('|') || !row.endsWith('|')) break;
-          if (/^\|[\s:-]+\|/.test(row)) { i += 1; continue; }
-          rows.push(row.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+          rows.push(splitRow(row));
           i += 1;
         }
         push({ kind: 'table', rows });
@@ -177,18 +200,20 @@ export function rescanMarkdown(prev: MarkdownScan | null, text: string): Markdow
 export type MarkdownInline =
   | { kind: 'text'; text: string }
   | { kind: 'code'; text: string }
-  | { kind: 'strong'; text: string }
-  | { kind: 'em'; text: string }
+  /** `inline`: what it holds, read the same way: code or a link in bold is still code or a link. */
+  | { kind: 'strong'; inline: MarkdownInline[] }
+  | { kind: 'em'; inline: MarkdownInline[] }
+  /** `text`: its words without the marks around them (a pill is named by plain words). */
   | { kind: 'link'; text: string; href: string };
 
 /**
  * Inline tokens. Code comes first (`` `**x**` `` is code, not emphasis). Italics take a single `*` only, never `_`,
  * which would split identifiers like `file_path`.
  */
-const INLINE_TOKEN = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^[\]\n]*)\]\(([^()\s]*)\)/g;
+const INLINE_TOKEN = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|\[([^[\]\n]*)\]\(((?:[^()\r\n]|\([^()\r\n]*\))*)\)/g;
 
 /** A line → inline pieces. Anything not recognized stays plain text, so half-written syntax spoils nothing. */
-export function parseInlineMarkdown(text: string): MarkdownInline[] {
+export function parseInlineMarkdown(text: string, options?: { localFiles?: boolean }): MarkdownInline[] {
   const out: MarkdownInline[] = [];
   const pushText = (chunk: string) => {
     if (!chunk) return;
@@ -201,7 +226,7 @@ export function parseInlineMarkdown(text: string): MarkdownInline[] {
   let cursor = 0;
   let match: RegExpExecArray | null;
   while ((match = INLINE_TOKEN.exec(text))) {
-    const token = matchToInline(match, text);
+    const token = matchToInline(match, text, options);
     if (!token) {
       // not a fit (half syntax, an unsafe link): rescan from the next character; these characters stay text
       INLINE_TOKEN.lastIndex = match.index + 1;
@@ -210,26 +235,35 @@ export function parseInlineMarkdown(text: string): MarkdownInline[] {
     pushText(text.slice(cursor, match.index));
     out.push(token);
     cursor = match.index + match[0]!.length;
+    // reading what the token holds moved the regex: go on after the token
+    INLINE_TOKEN.lastIndex = cursor;
   }
   pushText(text.slice(cursor));
   return out;
 }
 
-function matchToInline(match: RegExpExecArray, text: string): MarkdownInline | null {
+/** What inline pieces say, without their marks. */
+function plainWords(pieces: MarkdownInline[]): string {
+  return pieces.map((piece) => ('inline' in piece ? plainWords(piece.inline) : piece.text)).join('');
+}
+
+function matchToInline(match: RegExpExecArray, text: string, options?: { localFiles?: boolean }): MarkdownInline | null {
   // groups that did not match are undefined
   const [, code, strong, em, linkText, href]: (string | undefined)[] = match;
   if (code !== undefined) return { kind: 'code', text: code };
-  if (strong !== undefined) return { kind: 'strong', text: strong };
+  if (strong !== undefined) return { kind: 'strong', inline: parseInlineMarkdown(strong, options) };
   if (em !== undefined) {
     // next to another `*` it is not italics (inside `**bold**`, or a glob like `**/*.tsx`)
     if (text[match.index - 1] === '*' || text[match.index + match[0]!.length] === '*') return null;
     if (/\s$/.test(em)) return null;
-    return { kind: 'em', text: em };
+    return { kind: 'em', inline: parseInlineMarkdown(em, options) };
   }
   if (linkText !== undefined && href !== undefined) {
-    const safe = safeMarkdownHref(href);
-    if (!safe || !linkText.trim()) return null;
-    return { kind: 'link', text: linkText, href: safe };
+    // Only the desktop's file handler consumes drive paths and refused file: links. Never put them in a web anchor.
+    const safe = options?.localFiles && /^(?:[a-z]:[\\/]|file:)/i.test(href) ? href : safeMarkdownHref(href);
+    const words = plainWords(parseInlineMarkdown(linkText));
+    if (!safe || !words.trim()) return null;
+    return { kind: 'link', text: words, href: safe };
   }
   return null;
 }

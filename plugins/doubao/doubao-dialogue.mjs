@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { call, landing, list, needed, serviceUrl, sleep, text, wav, withDoor } from 'openfilm/service';
 
 /** Where a Doubao Speech key goes: its own host, or an OPENFILM_DOUBAO_*_URL the person set (doubao.mjs declares it). */
-export const DOUBAO_KEY = { hosts: ['openspeech.bytedance.com'], urls: ['OPENFILM_DOUBAO_URL', 'OPENFILM_DOUBAO_ASR_URL', 'OPENFILM_DOUBAO_AUDIO_URL', 'OPENFILM_DOUBAO_TTS_URL', 'OPENFILM_DOUBAO_PODCAST_URL'] };
+export const DOUBAO_KEY = { hosts: ['openspeech.bytedance.com', 'voice.cn-beijing.volces.com'], urls: ['OPENFILM_DOUBAO_URL', 'OPENFILM_DOUBAO_ASR_URL', 'OPENFILM_DOUBAO_VOICE_URL', 'OPENFILM_DOUBAO_PODCAST_URL'] };
 
 /** The model, as OpenFilm names it; Doubao's resource for it. */
 export const DIALOGUE_MODEL = 'seed-podcast';
@@ -58,17 +58,14 @@ export const DIALOGUE_REFUSED = new Set([
   'zh_female_tuanzi_uranus_bigtts',
 ]);
 
-/**
- * The pairs made to speak together (Doubao's own podcast voices). Doubao publishes no
- * sample of these voices, so each pair's `sample` is a short dialogue of ours, made with them (library/pairs/).
- */
+/** Keep both podcast pairs selectable. No local previews are distributed with the app. */
 export const DOUBAO_PAIRS = [
   { id: 'zh_male_liufei_v2_saturn_bigtts+zh_male_xiaolei_v2_saturn_bigtts', name: '刘飞 & 潇磊', language: 'zh',
     members: [{ id: 'zh_male_liufei_v2_saturn_bigtts', name: '刘飞', gender: 'm' }, { id: 'zh_male_xiaolei_v2_saturn_bigtts', name: '潇磊', gender: 'm' }],
-    description: 'Podcast voices · two men talking', sample: 'pairs/liufei-xiaolei.mp3' },
+    description: 'Podcast voices · two men talking' },
   { id: 'zh_female_mizaitongxue_v2_saturn_bigtts+zh_male_dayixiansheng_v2_saturn_bigtts', name: '咪仔 & 大意先生', language: 'zh',
     members: [{ id: 'zh_female_mizaitongxue_v2_saturn_bigtts', name: '咪仔', gender: 'f' }, { id: 'zh_male_dayixiansheng_v2_saturn_bigtts', name: '大意先生', gender: 'm' }],
-    description: 'Podcast voices · a woman and a man', sample: 'pairs/mizai-dayi.mp3' },
+    description: 'Podcast voices · a woman and a man' },
 ];
 
 /** The two voices of a run's `--voice` (`a+b`, or two given), or null for one voice. */

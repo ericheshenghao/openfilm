@@ -21,7 +21,7 @@ test('an index\'s examples: the films shared from OpenFilm, each with its addres
   const playback = { master: 'https://assets.openfilm.dev/films/mira/rain-night/v2/master.m3u8', preview: 'https://assets.openfilm.dev/films/mira/rain-night/v2/preview.mp4' };
   const examples = readExamples({
     examples: [
-      { name: 'rain-night', owner: 'mira', via: 'openfilm', title: ' Rain night ', description: 'Rain on a window.', duration: '1:29', category: 'music',
+      { name: 'rain-night', owner: 'mira', via: 'openfilm', title: ' Rain night ', description: 'Rain on a window.', duration: '1:29', category: 'music', categories: ['lyric', 'dance', 'lyric', 7, 'not a word'], styles: ['anime'],
         hosted: { parts: ['edit', 'canvas'], files: 12, bytes: 3456, manifest }, playback },
       /* listed from a repository, as the Community's index listed films before it was OpenFilm's own; the older shape */
       { name: 'one-prompt', owner: 'openfilm', repo: 'https://github.com/openfilm/examples', path: 'one-prompt', commit: 'a'.repeat(40), title: 'One Prompt', poster: 'look.jpg' },
@@ -35,8 +35,8 @@ test('an index\'s examples: the films shared from OpenFilm, each with its addres
   });
   assert.deepEqual(examples, [{
     id: 'mira.rain-night', title: 'Rain night', description: 'Rain on a window.', poster: `${hostedAddress('mira', 'rain-night')}/poster`,
-    video: playback.preview, duration: 89, url: hostedAddress('mira', 'rain-night', manifest), category: 'music', segments: [], owner: 'mira', shared: true,
-    contents: { parts: ['edit', 'canvas'], files: 12, bytes: 3456 }, playback,
+    video: playback.preview, duration: 89, url: hostedAddress('mira', 'rain-night', manifest), category: 'music', categories: ['lyric', 'dance'], styles: ['anime'], segments: [], owner: 'mira', shared: true,
+    contents: { parts: ['edit', 'canvas'], files: 12, bytes: 3456 }, playback, remixable: false,
   }]);
   assert.deepEqual(readExamples(null), []);
   assert.deepEqual(readExamples({ examples: 'no' }), []);
@@ -246,7 +246,7 @@ test('the articles an index lists: those well formed, their words, sort, languag
   assert.deepEqual(readTutorials(raw), [
     { owner: 'mika', name: 'beat-cuts', title: 'Cutting on the beat', description: 'How to cut on the beat.', language: 'en', languages: ['en', 'ja'], type: 'lessons', cover: true, coverDrawn: true, tags: ['editing'], license: 'CC-BY-4.0', version: 2, length: 1200, pictures: 3, film: 'example:mika/rain-night', at: '2026-11-28T12:00:00.000Z' },
     /* one shared before articles had sorts and languages: a tutorial, in its one language, of words only (no cover) */
-    { owner: 'aki', name: 'first-cut', title: 'A first cut', description: '', language: 'ja', languages: ['ja'], type: 'tutorial', cover: false, tags: [], license: 'CC0-1.0', version: 1, length: 0, pictures: 0 },
+    { owner: 'aki', name: 'first-cut', title: 'A first cut', description: '', language: 'ja', languages: ['ja'], type: 'tutorial', cover: false, tags: [], license: '', version: 1, length: 0, pictures: 0 },
   ]);
   assert.deepEqual(readTutorials({}), []);
 });

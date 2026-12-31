@@ -10,8 +10,8 @@
  * told what it can get here now, and for what is not connected, which services make it.
  *
  * A video clip spends a lot, so the person confirms it first, in the Studio page showing the project (an `ask` event on
- * its stream, answered with POST /api/get/asks/:id) while the CLI waits. With no page open, the agent is told to ask
- * the person and run it again with `--yes`.
+ * its stream, answered with POST /api/get/asks/:id) while the CLI waits. Only the person's own key can confirm
+ * spending with `--yes`. An agent needs the project open in Studio.
  *
  * A provider whose account has no balance left for a run (code 'balance', the same for every provider) is said once to
  * the person, in the Studio pages showing the project (a `notice` event, with where to top it up), and to the agent,
@@ -32,19 +32,21 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { mediaTransfer } from './media-transfer.mjs';
+import { writingSession } from './atomic.mjs';
 import { fileURLToPath } from 'node:url';
 import { clipKind } from '../../src/media-kind.mjs';
 import { isProjectFolder } from '../../src/project-folder.mjs';
 import { spokenLines } from './transcripts.mjs';
 import { dropTranscripts, readTranscript, transcriptIsCurrent, transcriptPath, writeTranscript } from './transcripts.mjs';
-import { readable } from './files.mjs';
+import { inside, readable } from './files.mjs';
 import { HttpError, errorText, json, readJson } from './http.mjs';
 import { kindOf, providerKey } from './keys.mjs';
-import { keyOf } from './providers/catalog.mjs';
+import { CREDITS_FILE, addCredits } from './credits.mjs';
+import { keyOf, takesNoKey } from './providers/catalog.mjs';
 import { doorFor } from './providers/door.mjs';
 import { chooseProvider, chosenModel, freshProviders, listProviders, madeNowWith, providerSettings, runOfKey, servicesReady } from './providers/index.mjs';
 import { pluginsDir } from '../../src/plugins-dir.mjs';
-import { noteMade } from './media-made.mjs';
+import { isKlingPreview, noteMade, videoDraft } from './media-made.mjs';
 import { addedDir } from './providers/added.mjs';
 import { fitPcm, isOutputName, mediaSeconds, STS_SPEECH_RATE, translatedLines, translationAsk, wav } from './providers/common.mjs';
 import { CALL_TIMEOUT_SEC, callService, servicesHelp } from './custom-services.mjs';
@@ -72,9 +74,10 @@ import { mediaInput } from './media-input.mjs';
 
 /**
  * An option: `value` names what it takes in the help (none: a switch). `path`: a project file it names, which must be
- * a recording (`speech`) or a picture.
+ * a recording (`speech`) or a picture. `optIn`: listed, and passed on, only while the provider that serves the verb
+ * says it takes it (its `takes`, providers/contract.mjs); for every other provider it is neither shown nor sent.
  * @typedef {{ value?: string, required?: boolean, repeat?: boolean | 'many', choices?: string[], min?: number, max?: number,
- *   integer?: boolean, default?: string | number, alias?: string, path?: 'speech' | 'picture' | 'clip' }} Option
+ *   integer?: boolean, default?: string | number, alias?: string, path?: 'speech' | 'picture' | 'clip', optIn?: boolean }} Option
  * @typedef {{ help: string, dir?: string, timeoutSec: number, options: Record<string, Option> }} VerbSpec
  */
 
@@ -150,9 +153,9 @@ export const VERBS = /** @type {Record<string, VerbSpec>} */ ({
       frames: { value: 'n', min: 2, max: 16, integer: true, default: 9 }, 'frame-ms': { value: 'ms', min: 20, max: 2000, integer: true, default: 200 } },
   },
   video: {
-    help: 'Make one video clip. --resolution 480p to 4K, as the model makes them (720p, or its nearest, when not asked): a bigger one costs more. Returns src, dur, its size and preview frames. It spends a lot: the person confirms it in Studio first (--yes when they already agreed). The same request again returns the same clip; --force makes a new one. A person who speaks on screen speaks in the clip, the voice and the lips made together, never a voice laid over a clip made without it: write the words in the prompt, in quotes, and keep the clip\'s own sound (--voice gives a recording of whose voice it is, the same across clips); or give a recording with --audio and the lips follow it word for word (at fal: omnihuman-v2 or kling-avatar-v2 from a picture of the person, --first-frame; sync-3 for a clip, --video). --video makes it from a clip in the project, trimmed to the part to make again (references/ is the place for another\'s footage); what it keeps is the model\'s way, chosen with --model: at fal, kling-o3-edit changes what the prompt names and keeps the rest; kling-o3-reference makes a new clip with its camera and motion; seedance-2.0 takes it as a reference (@Video1 in the prompt); luma-ray-3.2 redraws it, its performance kept; minimax-h3-max-recast puts the people of --input-reference in place of its own, one picture each; at OpenRouter, Seedance, HeyGen Video and Muse Video 2 take it as a reference too, given a web address (OpenFilm\'s service gives one; your own key cannot); at Google and OpenRouter, gemini-omni-1.2-flash edits it as the prompt says, or continues it when the prompt asks (a clip of 15 s at most to edit, 30 s in all once continued; --duration: the 3 to 10 s a continuation adds, else the clip\'s own length).',
+    help: 'Make one video clip. Give --prompt, or for Kling 4.5 Preview a first or last frame or both. Kling makes 3–45 s at 480p by default, or 1080p. To finish its 480p draft in 1080p on the same account, give only --draft <project clip> and a new --out. This costs another run. --resolution 480p to 4K, as the model makes them (720p, or its nearest, when not asked): a bigger one costs more. Returns src, dur, its size and preview frames. It spends a lot: the person confirms it in Studio first (--yes when they already agreed). The same request again returns the same clip; --force makes a new one. A person who speaks on screen speaks in the clip, the voice and the lips made together, never a voice laid over a clip made without it: write the words in the prompt, in quotes, and keep the clip\'s own sound (--voice gives a recording of whose voice it is, the same across clips); or give a recording with --audio and the lips follow it word for word (only at fal, with the person\'s own fal key, never with OpenFilm\'s service: omnihuman-v2 or kling-avatar-v2 from a picture of the person, --first-frame; sync-3 for a clip, --video). --video makes it from a clip in the project, trimmed to the part to make again (references/ is the place for another\'s footage); what it keeps is the model\'s way, chosen with --model: at fal, kling-o3-edit changes what the prompt names and keeps the rest; kling-o3-reference makes a new clip with its camera and motion; seedance-2.0 takes it as a reference (@Video1 in the prompt); luma-ray-3.2 redraws it, its performance kept; minimax-h3-max-recast puts the people of --input-reference in place of its own, one picture each; at OpenRouter, Seedance, HeyGen Video and Muse Video 2 take it as a reference too, given a web address (OpenFilm\'s service gives one; your own key cannot); at Google and OpenRouter, gemini-omni-1.2-flash edits it as the prompt says, or continues it when the prompt asks (a clip of 15 s at most to edit, 30 s in all once continued; --duration: the 3 to 10 s a continuation adds, else the clip\'s own length).',
     dir: 'assets/video', timeoutSec: 1200,
-    options: { out, prompt, force: {}, duration: { value: 'seconds', min: 1, max: 30, integer: true, default: 5 },
+    options: { out, prompt: { value: 'text' }, draft: { value: 'path', path: 'clip' }, force: {}, duration: { value: 'seconds', min: 1, max: 45, integer: true, default: 5 },
       resolution: { value: 'size', choices: ['360p', '480p', '720p', '768p', '1080p', '2K', '4K'] },
       'aspect-ratio': { value: 'ratio', choices: ['16:9', '9:16', '4:3', '3:4', '1:1', '21:9', '9:21', '3:2', '2:3', 'adaptive'] },
       'first-frame': { value: 'path', path: 'picture' }, 'last-frame': { value: 'path', path: 'picture' },
@@ -162,7 +165,8 @@ export const VERBS = /** @type {Record<string, VerbSpec>} */ ({
   'web-search': {
     help: 'Search the web (up to 3 --query at once). Returns the pages that match: title, URL and an excerpt of each. web-fetch reads a whole page.',
     timeoutSec: 120,
-    options: { query: { value: 'text', required: true, repeat: true } },
+    options: { query: { value: 'text', required: true, repeat: true },
+      objective: { value: 'one to three sentences on what the search is for', optIn: true } },
   },
   'web-fetch': {
     help: 'Read public web pages (up to 3 --url at once): each page\'s text is saved as Markdown. Returns its path, title and how it starts.',
@@ -196,6 +200,15 @@ for (const kind of ['tts', 'sts', 'sfx', 'music', 'image', 'video', 'cutout', 'a
 /** What is not connected here, which services make each, and where the person connects one. @param {string[]} verbs */
 const notConnected = (verbs) => `Not connected here: ${verbs.map((v) => `${v} (${makers(v)})`).join(', ')}. `
   + `Each works only once the person connects a service that makes it. ${WHERE_TO_CONNECT}`;
+/** What is said when the service the person chose for `verb` makes it no more, or OpenFilm has not said yet what it makes; else null. @param {string} verb @param {import('./keys.mjs').ProviderSettings} settings */
+const choiceGone = (verb, settings) => {
+  const kind = kindOf(verb);
+  const chosen = listProviders().find((p) => p.id === settings.use[kind]);
+  if (!chosen || /** @type {readonly string[]} */ (chosen.verbs).includes(kind)) return null;
+  const instead = 'Nothing is sent, and no other service is used in its place.';
+  if (chosen.id === 'openfilm' && !chosen.verbs.length) return `The person chose ${chosen.name} for ${WORDS[kind] ?? kind}, and its service cannot be reached now. ${instead} Try again later, or tell the person.`;
+  return `The person chose ${chosen.name} for ${WORDS[kind] ?? kind}, and it does not make that now. ${instead} Stop and tell the person to choose another model. ${WHERE_TO_CONNECT}`;
+};
 /** Whether any of the services, connected or not, can make `verb`. */
 const offered = (/** @type {string} */ verb) => listProviders().some((p) => /** @type {readonly string[]} */ (p.verbs).includes(verb));
 /** The whole of `openfilm media get` when nothing is connected. */
@@ -215,7 +228,7 @@ const WORDS = /** @type {Record<string, string>} */ ({
 });
 /**
  * The media services `get` can use, by name (none comes first), what each makes, and where the person connects them:
- * those used with the person's own key, then those on their own computer that take none (Local services, their
+ * those used with the person's own key, those open to everyone, then those on their own computer (Local services, their
  * ComfyUI), named only while they can run (a model installed, a workflow added).
  */
 export const services = () => {
@@ -224,8 +237,10 @@ export const services = () => {
     .filter((p) => p.makes)
     .sort((a, b) => a.name.localeCompare(b.name)).map((p) => `${p.name} (${p.makes})`).join(', ');
   const all = listProviders();
+  const open = listed(all.filter((p) => !p.ready && takesNoKey(p)));
   const own = listed(all.filter((p) => p.ready?.()));
-  return `Media services, each used with the person's own key: ${listed(all.filter((p) => !p.ready))}. `
+  return `Media services, each used with the person's own key: ${listed(all.filter((p) => !takesNoKey(p)))}. `
+    + `${open ? `Free, open to everyone, connected with no key: ${open}. ` : ''}`
     + `${own ? `On the person's own computer, free, with no key: ${own}. ` : ''}${WHERE_TO_CONNECT} ${ADD_ONE()}`;
 };
 
@@ -241,7 +256,7 @@ const ADD_ONE = () => `A service not listed is added as a provider: ${join(added
   + 'A model server on the person\'s own computer or network (a local video model\'s API, an all-in-one package) takes no key: give its provider `ready: () => true` '
   + 'and call its address with fetch; it is connected at once, free, and its models are on the canvas. ComfyUI needs no provider: the person adds a workflow '
   + 'exported from it (Workflow → Export (API)) in Settings → Services → ComfyUI, and each is a model (--via comfyui). '
-  + 'Try it with `openfilm media get <verb> --via <id>`.';
+  + 'For ComfyUI tts use --via comfyui --text without --voice. The workflow supplies its own voice. Try it with `openfilm media get <verb> --via <id>`.';
 
 /** How long the person has to answer a question about spending. */
 const ASK_WAIT_MS = 15 * 60_000;
@@ -293,19 +308,24 @@ const OUT_IS_A_NAME = '--out is a name, without a folder or an extension, up to 
  * The verb's options from what the CLI sent (`{ name: string | true | (string | true)[] }`): known, typed, checked and
  * with their defaults. Paths must be files of the project of the right kind. Throws a GetError (exit 2) saying what is
  * wrong.
- * @param {string} root @param {string} verb @param {Record<string, unknown>} given
+ * @param {string} root @param {string} verb @param {Record<string, unknown>} given @param {string} [via]
  */
-export async function checkArgs(root, verb, given) {
+export async function checkArgs(root, verb, given, via) {
   /* the services, from their plugins, before any is named or chosen */
   await servicesReady();
   const spec = VERBS[verb];
   if (!spec) throw usage(`there is no ${verb || 'verb'}; there is ${Object.keys(VERBS).join(', ')}`);
-  const all = Object.entries(spec.options).map(([n, o]) => flagHelp(n, o)).join(' ');
   /** @type {Record<string, unknown>} */
   const args = {};
   for (const [flag, raw] of Object.entries(given)) {
     const name = spec.options[flag] ? flag : Object.keys(spec.options).find((n) => spec.options[n].alias === flag);
-    if (!name) throw usage(`${verb} has no --${flag}; it takes ${all}`);
+    if (!name) {
+      // Only look up the provider when usage depends on it and the caller needs help.
+      const provider = Object.values(spec.options).some((o) => o.optIn)
+        ? await chooseProvider(/** @type {Verb} */ (verb), { via }).catch(() => null) : null;
+      const all = Object.entries(shownOptions(spec.options, provider, verb)).map(([n, o]) => flagHelp(n, o)).join(' ');
+      throw usage(`${verb} has no --${flag}; it takes ${all}`);
+    }
     const option = spec.options[name];
     const values = Array.isArray(raw) ? raw : [raw];
     if (values.length > 1 && !option.repeat) throw usage(`--${name} is given once`);
@@ -328,6 +348,8 @@ export async function checkArgs(root, verb, given) {
   }
   for (const [name, option] of Object.entries(spec.options)) {
     if (args[name] === undefined && option.default !== undefined) args[name] = option.default;
+    // A ComfyUI speech workflow contains its own speaker or reference recording.
+    if (verb === 'tts' && via === 'comfyui' && name === 'voice') continue;
     if (args[name] === undefined && option.required) throw usage(`${verb} needs ${flagHelp(name, option)}`);
   }
   if (typeof args.out === 'string') {
@@ -337,16 +359,19 @@ export async function checkArgs(root, verb, given) {
   if (args.out !== undefined && (!isOutputName(args.out) || /\.[a-z0-9]{2,4}$/i.test(args.out))) throw usage(OUT_IS_A_NAME);
   for (const [name, option] of Object.entries(spec.options)) {
     if (!option.path || args[name] === undefined) continue;
-    for (const rel of /** @type {string[]} */ ([args[name]].flat())) await projectFile(root, rel, name, option.path);
+    for (const rel of /** @type {string[]} */ ([args[name]].flat())) await projectFile(root, verb, rel, name, option.path);
   }
   if (typeof args.from === 'number' && typeof args.to === 'number' && !(args.to - args.from >= STS_LEAST_S)) throw usage(`--to comes at least ${STS_LEAST_S} s after --from`);
-  if (args['last-frame'] && !args['first-frame']) throw usage('--last-frame needs --first-frame');
+  if (verb === 'video') {
+    if (args.draft && Object.keys(given).some((name) => name !== 'draft' && name !== 'out')) throw usage('Give only --draft and --out to finish a draft.');
+    if (!args.prompt && !args.draft && !args['first-frame'] && !args['last-frame']) throw usage('video needs --prompt <text>');
+  }
   if (args['first-frame'] && args['input-reference']) throw usage('--first-frame and --input-reference do not go together');
   return args;
 }
 
-/** A file of the project the option names, of the kind it wants. @param {string} root @param {string} rel @param {string} name @param {'speech' | 'picture' | 'clip'} want */
-async function projectFile(root, rel, name, want) {
+/** A file of the project the option names, of the kind it wants. @param {string} root @param {string} verb @param {string} rel @param {string} name @param {'speech' | 'picture' | 'clip'} want */
+async function projectFile(root, verb, rel, name, want) {
   let abs;
   try { abs = readable(root, rel); } catch { throw usage(`--${name} ${rel} is not a path inside the project`); }
   if (!(await stat(abs).catch(() => null))?.isFile()) throw usage(`--${name} ${rel} is not in the project`);
@@ -354,9 +379,15 @@ async function projectFile(root, rel, name, want) {
   if (want === 'speech' ? kind !== 'sound' && kind !== 'video' : want === 'clip' ? kind !== 'video' : kind !== 'still') {
     throw usage(`--${name} wants ${want === 'speech' ? 'a sound or video file' : want === 'clip' ? 'a video file' : 'a picture'}; ${basename(rel)} is not one`);
   }
-  /* a recording's transcript is written beside it, and files and folders starting with a dot are the tools' (.git) */
-  if (want === 'speech' && relative(root, abs).split(sep).some((part) => part.startsWith('.'))) {
+  /* a recording's transcript is written beside it, and files and folders starting with a dot are the tools' (.git);
+     `..` is not one: a timeline names the recordings of the project around it so (`../../assets/a.wav`) */
+  if (want === 'speech' && relative(root, abs).split(sep).some((part) => part !== '..' && part.startsWith('.'))) {
     throw usage(`--${name} ${rel} belongs to the tools (a name starting with a dot), and its transcript would go beside it: copy it elsewhere in the project first`);
+  }
+  /* nor beside one in a linked folder, where nothing is written: said before the service is asked, and paid. Only the
+     transcript of `asr` goes there: a voice changed or a picture made to speak is a file of the project's own */
+  if (verb === 'asr' && want === 'speech') {
+    try { inside(root, transcriptPath(rel)); } catch { throw usage(`--${name} ${rel} is in a linked folder, and its transcript would go beside it: copy it into the project first`); }
   }
 }
 
@@ -382,7 +413,7 @@ async function projectFile(root, rel, name, want) {
  * @param {{ via?: string, model?: string, yes?: boolean, ask?: Ask, tell?: (notice: Notice) => void, made?: (root: string) => void, signal?: AbortSignal, recoverOnly?: boolean }} [options] `recoverOnly`: only collect a run already taken (pendingRuns), never start one
  */
 export async function runGet(root, verb, given, { via, model, yes = false, ask, tell, made, signal = new AbortController().signal, recoverOnly = false } = {}) {
-  const args = await checkArgs(root, verb, given);
+  const args = await checkArgs(root, verb, given, via);
   const fresh = args.fresh === true;
   delete args.fresh;
   if (verb === 'call') {
@@ -433,6 +464,25 @@ export async function runGet(root, verb, given, { via, model, yes = false, ask, 
     sampleOf = join(voiceFolder(voice.uid), 'sample.wav');
     if (voice.language) args.language = voice.language;
   }
+  /* A provider draft belongs to the service that made it, even if the default has changed.
+     Only the provider gets the draft id. The public request and the inspector use the project path. */
+  let draft;
+  if (verb === 'video' && typeof args.draft === 'string') {
+    draft = await videoDraft(root, args.draft);
+    if (!draft) throw usage('--draft needs an original Kling 4.5 Preview 480p draft from this project.');
+    if ((via && via !== draft.via) || (model && model !== draft.model && !(via === undefined && model === 'fal/kling-4.5-preview'))) {
+      throw usage('--draft needs the same Kling 4.5 Preview service that made the clip.');
+    }
+    if (!recoverOnly && draft.expiresAt <= Date.now()) throw usage('This Kling draft has expired.');
+    if (String(args.out).normalize('NFC').toLowerCase() === outName(args.draft).normalize('NFC').toLowerCase()) {
+      throw usage('Give the final clip a different --out to keep the draft.');
+    }
+    via = draft.via;
+    model = draft.model;
+    args.duration = draft.seconds;
+    args.resolution = '1080p';
+    if (draft.prompt) args.prompt = draft.prompt;
+  }
   /* a model named by its key with no --via (`elevenlabs/eleven_v4`, as Studio's model tags name them): its first ready
      way, the person's own key before their credits (providers/catalog.mjs) */
   if (model !== undefined && via === undefined) {
@@ -445,8 +495,15 @@ export async function runGet(root, verb, given, { via, model, yes = false, ask, 
     throw usage(audio ? `${e.message} Stop and tell the person before using another service.` : e.message);
   });
   if (!provider) {
+    const gone = via === undefined ? choiceGone(verb, settings) : null;
+    if (gone) throw new GetError(gone);
     if (audio) throw new GetError(`${notConnected([verb])} Tell the person, or use the free library.`);
     throw new GetError(`${notConnected([verb])} Tell the person. Until then, make it in code, or use a service the person has a key for (with its API docs), and save it under assets/.`);
+  }
+
+  /* an opt-in option goes only to a provider that takes it: for any other it is dropped, and its request is as before */
+  for (const [name, option] of Object.entries(VERBS[verb].options)) {
+    if (option.optIn && !takes(provider, verb, name)) delete args[name];
   }
 
   if (verb === 'sts' && sampleOf && provider.id !== 'openfilm' && !provider.clones) {
@@ -501,10 +558,28 @@ export async function runGet(root, verb, given, { via, model, yes = false, ask, 
   }
   const videoSpec = verb === 'video' ? (offered.find((m) => m.id === runModel) ?? offered[0])?.spec : undefined;
   if (verb === 'video') {
+    if (isKlingPreview(provider.id, runModel)) {
+      if (Number(args.duration) < 3) throw usage('Kling 4.5 Preview needs --duration 3 to 45.');
+      args.resolution ??= '480p';
+      if (args.resolution !== '480p' && args.resolution !== '1080p') throw usage('Kling 4.5 Preview needs --resolution 480p or 1080p.');
+      if (args.video || args.voice || args['input-reference']) throw usage('Kling 4.5 Preview takes a prompt, a first or last frame, or a draft.');
+    } else {
+      if (args['last-frame'] && !args['first-frame']) throw usage('--last-frame needs --first-frame');
+      if (!args.prompt) throw usage('video needs --prompt <text>');
+      if (Number(args.duration) > 30) throw usage('--duration for this model is at most 30 seconds.');
+    }
     for (const [flag, count] of /** @type {const} */ ([['video', videoSpec?.clip], ['voice', videoSpec?.voice]])) {
       const files = args[flag];
       const max = typeof count === 'number' ? count : 1;
       if (Array.isArray(files) && files.length > max) throw usage(`--${flag} accepts up to ${max} inputs with this model.`);
+    }
+    /* a recording the lips follow, asked of a model of OpenFilm's service that makes none: said before the person is asked to
+       approve it, and nothing is sent (the service refuses it too, before its charge) */
+    if (typeof args.audio === 'string' && provider.id === 'openfilm' && videoSpec?.needs !== 'audio') {
+      const speaks = offered.filter((m) => m.spec?.needs === 'audio').map((m) => m.id);
+      throw usage(`--audio: ${(offered.find((m) => m.id === runModel) ?? offered[0])?.name ?? 'this model'} cannot make lips follow a recording word for word. ${speaks.length ? `Use --model ${speaks.join(' or ')}`
+        : 'No model of OpenFilm\'s service does: that takes the person\'s own fal key (--via fal --model omnihuman-v2 or kling-avatar-v2)'}, `
+        + 'or write the words in the prompt, in quotes, and the person speaks them; --voice gives a recording of whose voice it is. Nothing was made or charged.');
     }
   }
 
@@ -535,7 +610,7 @@ export async function runGet(root, verb, given, { via, model, yes = false, ask, 
     /* what was asked, kept with a paid run's saved request: asked again from the project to recover it (pendingRuns) */
     about: { verb, args: Object.fromEntries(Object.entries(given).filter(([name]) => name !== 'fresh')), via: provider.id, model: runModel ?? null },
     /* only what was already taken is collected: a run never taken is not started (and paid) from here */
-    ...(recoverOnly ? { recoverOnly: true } : {}),
+    ...(recoverOnly ? { recoverOnly: true, ...(provider.id === 'openfilm' ? {} : { patience: COLLECT_PATIENCE }) } : {}),
     ...(provider.id === 'openfilm' ? { fresh, openInput: async (/** @type {string} */ path) => {
       const made = speech && path === args.src ? speech : null;
       if (!made && (!sampleOf || path !== SAMPLE_INPUT)) return mediaInput(root, path, { speech: verb === 'asr' && path === args.src, signal: clock.signal });
@@ -548,6 +623,8 @@ export async function runGet(root, verb, given, { via, model, yes = false, ask, 
   let journal = null;
   let previousAudio = false;
   let submittedAudio = false;
+  /* the service has taken the job (now, or before a restart) and it is written down: it may be paid for */
+  let taken = false;
   /** @type {RunResult | undefined} */
   let result;
   try {
@@ -570,55 +647,64 @@ export async function runGet(root, verb, given, { via, model, yes = false, ask, 
     const ownAudio = audio && provider.id !== 'openfilm';
     if (resumable(provider.id, verb) || ownAudio) {
       const identity = { verb, args: { ...args, fresh: undefined }, model: runModel ?? null, inputs: await inputVersions(root, spec, args) };
-      const request = mediaTransfer(root, clock.signal)
-        .then((transfer) => transfer?.request(`${provider.id}\0${keyTag(keyValue)}`, identity, fresh, ctx.about) ?? null);
-      journal = await (ownAudio ? request : request.catch(() => null));
-      if (ownAudio && !journal) throw new GetError('Could not record this audio request in the project. No generation was submitted.');
-      if (journal) {
-        const run = journal;
-        Object.assign(ctx, { resume: run.reply?.job, checkpoint: (/** @type {unknown} */ job) => run.remember({ job }) });
-        if (ownAudio && run.resumed && !run.reply?.job) {
-          previousAudio = true;
-          throw new GetError(`An earlier ${provider.name} request may have been charged. Check the original outcome with the provider. Use --fresh only after the person explicitly asks for another take.`);
-        }
+      // Refuse a second submission if the original record is locked, damaged or past its deadline.
+      const transfer = await mediaTransfer(root, clock.signal);
+      if (!transfer) throw new GetError('Could not record this media request in the project. No generation was submitted.');
+      journal = await transfer.request(`${provider.id}\0${keyTag(keyValue)}`, identity, fresh && !recoverOnly, ctx.about);
+      const run = journal;
+      taken = Boolean(run.reply?.job);
+      Object.assign(ctx, { resume: run.reply?.job, checkpoint: async (/** @type {unknown} */ job) => { await run.remember({ job }); taken = true; } });
+      if (ownAudio && run.resumed && !run.reply?.job) {
+        previousAudio = true;
+        throw new GetError(`An earlier ${provider.name} request may have been charged. Check the original outcome with the provider. Use --fresh only after the person explicitly asks for another take.`);
       }
-      if (recoverOnly && !journal?.reply?.job) {
-        throw new GetError(`${provider.name} never took this run, so there is nothing to collect and nothing was paid. Make it again to have it.`);
+      if (recoverOnly && !journal.reply?.job) {
+        throw new GetError(`${provider.name} has no job of this run to collect with the key in use. Make it again to have it.`);
       }
     }
     submittedAudio = audio;
-    result = await provider.run(/** @type {Verb} */ (verb), args, ctx);
+    const request = draft ? { ...args, draftId: draft.id, prompt: undefined } : args;
+    result = await provider.run(/** @type {Verb} */ (verb), request, ctx);
     const files = await land(root, verb, args, result);
     if (verb === 'sts') await partTranscript(root, args, files);
     /* how each was made, kept with the project (media-made.mjs): a generated file's name says nothing of it */
     const noted = await noteMade(root, { verb, args, paths: Object.keys(spec.options).filter((name) => spec.options[name].path), via: provider.id, by: provider.name,
       model: runModel, files, index: result.index });
     if (noted) made?.(root);
-    const receipt = await receiptFor(root, verb, args, result.receipt);
+    const credited = await addCredits(root, creditsOf(result.index, files)).catch(() => false);
+    const receipt = { ...await receiptFor(root, verb, args, result.receipt), ...(credited ? { creditsIn: CREDITS_FILE } : {}) };
     await result.complete?.();
     await journal?.finish();
     const other = madeWith(provider, runModel, offered, settings, kind, verb);
     return [...said, show(other ? { ...receipt, madeWith: other } : receipt)].join('\n');
   } catch (e) {
-    /* a job known to be over (refused, or failed at the provider) is let go; one cut off or never reached is kept */
+    /* a job known to be over (refused, failed or gone at the provider) is let go; one cut off or never reached is kept,
+       and so is one the service took whatever else went wrong (a gateway's 502, the file cut off or not saved) */
     const unknown = clock.signal.aborted || /** @type {{ unreached?: boolean, mediaUncertain?: boolean }} */ (e)?.unreached
       || /** @type {{ mediaUncertain?: boolean }} */ (e)?.mediaUncertain || /** @type {Error} */ (e)?.name === 'AbortError';
     const refusal = /** @type {{ status?: number, code?: string, rejected?: boolean }} */ (e);
     const status = refusal?.status ?? 0;
-    const uncertainAudio = submittedAudio && (unknown || result !== undefined ||
-      (!refusal?.rejected && refusal?.code !== 'balance' && (!status || status === 408 || status >= 500)));
-    if (journal && !unknown && !previousAudio && !uncertainAudio) await journal.finish().catch(() => {});
+    const over = result === undefined && (refusal?.rejected === true
+      || (status >= 400 && status < 500 && !NOT_OVER.has(status) && refusal?.code !== 'balance'));
+    const uncertainAudio = submittedAudio && (unknown || (taken ? !over : result !== undefined ||
+      (!refusal?.rejected && refusal?.code !== 'balance' && (!status || status === 408 || status >= 500))));
+    const kept = taken && (unknown || !over);
+    const collect = kept && journal ? collectAdvice(journal.expiresAt) : '';
+    if (journal && !kept && !unknown && !previousAudio && !uncertainAudio) await journal.finish().catch(() => {});
     if (clock.timedOut() && !audio) throw new GetError(provider.id === 'openfilm'
       ? `OpenFilm did not deliver this within ${waitSec} s. The task may already be complete and paid. Run the same command to recover its original result; use --fresh only when the person intentionally wants another paid take.`
-      : `${provider.name} did not finish within ${waitSec} s, so Studio stopped waiting. Nothing landed in the project; try again later.`);
+      : `${provider.name} did not finish within ${waitSec} s, so Studio stopped waiting. Nothing landed in the project; ${kept ? collect : 'try again later.'}`);
+    /* a job it took is there to collect once the balance is */
+    const [stopped, next] = kept ? [`${provider.name} took this run, but what it made is not here yet:`, `Stop and tell them; once that is done, ${collect}`]
+      : ['This did not run:', 'Nothing was made. Stop and tell them; do not run it again until they say so.'];
     if (/** @type {{ code?: string, limit?: boolean }} */ (e)?.code === 'balance' && /** @type {{ limit?: boolean }} */ (e).limit) {
-      throw new GetError(`This did not run: the ${provider.name} key reached the spending limit set on it. The person can raise or remove that limit where `
-        + `the key was made (${provider.keysUrl}), or use another key. Nothing was made. Stop and tell them; do not run it again until they say so.`, 1, 'balance');
+      throw new GetError(`${stopped} the ${provider.name} key reached the spending limit set on it. The person can raise or remove that limit where `
+        + `the key was made (${provider.keysUrl})${kept ? '' : ', or use another key'}. ${next}`, 1, 'balance');
     }
     if (/** @type {{ code?: string }} */ (e)?.code === 'balance') {
       tell?.({ kind: 'balance', provider: provider.name, providerId: provider.id });
-      throw new GetError(`This did not run: ${provider.name} doesn't have enough balance. The person can top it up at ${provider.billingUrl}, `
-        + 'or switch to another service. Nothing was made. Stop and tell them; do not run it again until they say so.', 1, 'balance');
+      throw new GetError(`${stopped} ${provider.name} doesn't have enough balance. The person can top it up at ${provider.billingUrl}`
+        + `${kept ? '' : ', or switch to another service'}. ${next}`, 1, 'balance');
     }
     if (audio && submittedAudio) {
       const reason = e instanceof Error && e.message ? e.message : `${provider.name} did not return audio.`;
@@ -629,6 +715,7 @@ export async function runGet(root, verb, given, { via, model, yes = false, ask, 
         ? `${reason} The request may already have been charged. ${recovery} Do not submit a new take or switch services without the person’s approval.`
         : `${reason} Tell the person and wait before trying again or switching services.`);
     }
+    if (kept && !clock.signal.aborted) throw new GetError(`${errorText(e).trim().replace(/[^.!?]$/, '$&.')} ${provider.name} took this run and may charge for it; ${collect}`);
     throw e;
   } finally {
     await result?.cleanup?.();
@@ -677,8 +764,21 @@ export async function recoverRuns(root, { made, signal } = {}) {
  * run of theirs, or only those named (Google runs only a video in the background, Alibaba Cloud a long transcription).
  * @type {Map<string, string[] | null>}
  */
-const RESUMABLE = new Map([['fal', null], ['openrouter', null], ['volcengine', null], ['google', ['video']], ['dashscope', ['asr', 'music', 'sfx']]]);
+const RESUMABLE = new Map([['fal', null], ['openrouter', null], ['volcengine', null], ['google', ['video']], ['dashscope', ['asr', 'sfx']]]);
 const resumable = (/** @type {string} */ id, /** @type {string} */ verb) => RESUMABLE.has(id) && (RESUMABLE.get(id)?.includes(verb) ?? true);
+
+/** Refusals that say nothing of the job asked after: the key not accepted now, a request too slow, too early or one too many. */
+const NOT_OVER = new Set([401, 408, 425, 429]);
+
+/** What the agent does about a run its service took and Studio has not saved. */
+function collectAdvice(/** @type {number} */ expiresAt) {
+  if (Date.now() >= expiresAt) return 'the recovery window has closed. Check the original job before authorizing another paid take with --fresh.';
+  return `run the same command again before ${new Date(expiresAt).toISOString()} (24 hours from the original request), with the same service and key, to collect what it made without paying again. `
+    + 'Another key or service, a new output name (as Make on the canvas gives) or --fresh makes and charges a new one.';
+}
+
+/** How long a service that is away is asked again while runs are collected, one after another, for someone who waits. */
+const COLLECT_PATIENCE = 10_000;
 
 /** A key's short, one-way tag: a record is the key's, without the key written anywhere. @param {string} key */
 const keyTag = (key) => createHash('sha256').update(key).digest('hex').slice(0, 16);
@@ -922,12 +1022,44 @@ async function land(root, verb, args, result) {
 }
 
 /**
+ * One thing a search found and the person picked (the Library's free footage, stock.mjs): got and landed as a run's
+ * finds are, on record and with its credit. A look needs no choice of a service, and neither does taking what it showed.
+ * @param {string} root @param {Provider} provider @param {Verb} verb @param {Record<string, unknown>} args @param {{ made?: (root: string) => void, signal: AbortSignal }} o
+ */
+export async function getFound(root, provider, verb, args, { made, signal }) {
+  const result = await provider.run(verb, args, { door: doorFor(provider, providerKey(provider, await providerSettings())?.key ?? ''), root, signal, say: () => {}, read: (path) => readInput(root, path, false, signal) });
+  try {
+    const files = await land(root, verb, args, result);
+    if (await noteMade(root, { verb, args, paths: [], via: provider.id, by: provider.name, files, index: result.index })) made?.(root);
+    await addCredits(root, creditsOf(result.index, files)).catch(() => false);
+    await result.complete?.();
+    return { files, index: result.index };
+  } finally { await result.cleanup?.(); }
+}
+
+/**
+ * What was found where each thing has a licence of its own (a public collection, common.mjs Found): its credit, page and
+ * licence, for the project's CREDITS.md. @param {RunResult['index']} index @param {string[]} landed
+ */
+function creditsOf(index, landed) {
+  return (index ?? []).flatMap((row) => {
+    const from = /** @type {{ credit?: string, license?: string, sourceUrl?: string } | undefined} */ (row?.from);
+    if (!from?.credit || !from.license || typeof row.src !== 'string' || !landed.includes(row.src)) return [];
+    return [{ of: row.src, says: [`${from.credit}.`, from.sourceUrl, /^https?:/.test(from.license) ? from.license : ''].filter(Boolean).join(' ') }];
+  });
+}
+
+/**
  * The receipt as the agent reads it. Voice-over and transcripts say the same few things whoever made them: what was
  * said comes from the transcript, when there is one. What the provider sent beyond that stays out of the agent's way.
  * @param {string} root @param {string} verb @param {Record<string, unknown>} args @param {Record<string, unknown> | unknown[]} receipt
  */
 async function receiptFor(root, verb, args, receipt) {
   const facts = Array.isArray(receipt) ? { results: receipt } : receipt ?? {};
+  if (verb === 'video' && 'draftId' in facts) {
+    const { draftId, ...visible } = facts;
+    return visible;
+  }
   if (verb !== 'tts' && verb !== 'asr') return facts;
   return speechReceipt(root, verb, String(verb === 'asr' ? args.src : facts.src ?? ''), facts);
 }
@@ -955,6 +1087,21 @@ function show(receipt) {
 /* ── what there is, and subtitle translation ─────────────────────────────── */
 
 /**
+ * Whether `provider` says it takes the option `name` of `verb` (its `takes`).
+ * @param {{ takes?: Partial<Record<string, string[]>> } | null | undefined} provider @param {string} verb @param {string} name
+ */
+const takes = (provider, verb, name) => Boolean(provider?.takes?.[verb]?.includes(name));
+
+/**
+ * A verb's options as the agent is shown them: an opt-in option (`optIn`) only while the provider that would serve it
+ * takes it, else left out, so that for every other provider the options are exactly what they were.
+ * @param {Record<string, Option>} options @param {{ takes?: Partial<Record<string, string[]>> } | null} provider @param {string} verb
+ */
+function shownOptions(options, provider, verb) {
+  return Object.fromEntries(Object.entries(options).flatMap(([name, { optIn, ...option }]) => (optIn && !takes(provider, verb, name) ? [] : [[name, option]])));
+}
+
+/**
  * What the agent can get here now: the verbs something connected makes, with their options, and `note`, what is not
  * connected (null: everything is). With nothing connected, no verbs and a note saying what to do instead. `only`: that
  * one verb, connected or not. `web`: with web search and reading web pages (WEB_VERBS), for an agent without its own.
@@ -972,14 +1119,19 @@ export async function catalog(only, { web = false } = {}) {
   const listed = Object.entries(VERBS).filter(([verb]) => (only === undefined
     ? (verb === 'call' ? own.length > 0 : (web || !WEB_VERBS.includes(verb)) && offered(verb))
     : verb === only));
-  const all = await Promise.all(listed.map(async ([verb, spec]) => ({
-    verb, help: verb === 'call' && own.length ? `${spec.help} The person's services: ${servicesHelp(own).join('; ')}` : spec.help,
-    ...(spec.dir ? { dir: spec.dir } : {}), options: spec.options,
-    usable: verb === 'call' ? own.length > 0 : Boolean(await chooseProvider(/** @type {Verb} */ (verb), { settings })),
-  })));
-  const missing = all.filter((v) => !v.usable && v.verb !== 'call').map((v) => v.verb);
-  if (only === undefined && !all.some((v) => v.usable)) return { verbs: [], note: nothing(), services: services() };
-  const notes = [...(missing.length ? [notConnected(missing)] : []), ...(only === 'call' && !own.length ? [NO_OWN_SERVICES] : [])];
+  const all = await Promise.all(listed.map(async ([verb, spec]) => {
+    const provider = verb === 'call' ? null : await chooseProvider(/** @type {Verb} */ (verb), { settings });
+    return {
+      verb, help: verb === 'call' && own.length ? `${spec.help} The person's services: ${servicesHelp(own).join('; ')}` : spec.help,
+      ...(spec.dir ? { dir: spec.dir } : {}), options: shownOptions(spec.options, provider, verb),
+      usable: verb === 'call' ? own.length > 0 : Boolean(provider),
+    };
+  }));
+  const lacking = all.filter((v) => !v.usable && v.verb !== 'call').map((v) => v.verb);
+  const missing = lacking.filter((verb) => !choiceGone(verb, settings));
+  const gone = [...new Set(lacking.flatMap((verb) => choiceGone(verb, settings) ?? []))];
+  if (only === undefined && !all.some((v) => v.usable)) return { verbs: [], note: [...gone, nothing()].join(' '), services: services() };
+  const notes = [...gone, ...(missing.length ? [notConnected(missing)] : []), ...(only === 'call' && !own.length ? [NO_OWN_SERVICES] : [])];
   return {
     verbs: all.filter((v) => only !== undefined || v.usable).map(({ usable: _, ...v }) => v),
     note: notes.length ? notes.join(' ') : null,
@@ -1094,20 +1246,22 @@ export async function subtitleTranscriber() {
  * one page answers (or 15 minutes pass, or the run is called off); then `{ type: 'asked', id }` so every page drops it.
  * A Notice is told the same way, as `{ type: 'notice', notice }`, and wants no answer.
  * `roots`: the projects pages are watching now.
- * @typedef {{ type: 'ask', ask: Spend & { id: string } } | { type: 'asked', id: string } | { type: 'notice', notice: Notice & { id: string } }} AskEvent
+ * @typedef {{ type: 'ask', ask: Spend & { id: string, sessionId?: string } } | { type: 'asked', id: string } | { type: 'notice', notice: Notice & { id: string } }} AskEvent
  * @param {{ emit: (root: string, event: AskEvent) => void, roots: () => string[] }} pages
  */
 export function createAsks(pages) {
-  /** @type {Map<string, { root: string, event: { type: 'ask', ask: Spend & { id: string } }, settle: (answer: SpendAnswer) => void }>} */
+  /** @type {Map<string, { root: string, event: { type: 'ask', ask: Spend & { id: string, sessionId?: string } }, settle: (answer: SpendAnswer) => void }>} */
   const waiting = new Map();
   const real = (/** @type {string} */ path) => { try { return realpathSync(path); } catch { return resolve(path); } };
   return {
     /** @param {string} root @param {Spend} spend @param {AbortSignal} [signal] @returns {Promise<SpendAnswer | null>} */
     ask(root, spend, signal) {
+      if (signal?.aborted) return Promise.resolve('timeout');
       const shown = pages.roots().find((r) => real(r) === real(root));
       if (!shown) return Promise.resolve(null);
       const id = randomUUID();
-      const event = /** @type {const} */ ({ type: 'ask', ask: { id, ...spend } });
+      const sessionId = writingSession();
+      const event = /** @type {const} */ ({ type: 'ask', ask: { id, ...spend, ...(sessionId ? { sessionId } : {}) } });
       return new Promise((done) => {
         const settle = (/** @type {SpendAnswer} */ answer) => {
           clearTimeout(timer);
@@ -1181,9 +1335,10 @@ export async function quoteGet(verb, args, { via, model } = {}) {
  *   POST /api/get/library   { verb, args } → { code, lines }: a search of OpenFilm's own library (src/library-search.mjs),
  *                           answered with the library and its model kept loaded here, so it takes milliseconds
  * @param {Req} req @param {Res} res @param {string[]} parts the path after /api/get @param {ReturnType<typeof createAsks>} asks
+ * @param {'person' | 'agent'} caller authenticated by Studio
  * @param {(root: string) => void} [made] told once how the files a run landed were made is on record (media-made.mjs)
  */
-export async function getRoute(req, res, parts, asks, made) {
+export async function getRoute(req, res, parts, asks, caller, made) {
   await servicesReady();
   if (!parts.length && req.method === 'GET') {
     const query = new URL(req.url ?? '', 'http://studio').searchParams;
@@ -1231,8 +1386,12 @@ export async function getRoute(req, res, parts, asks, made) {
     const text = await runGet(root, String(body.verb ?? ''), given, {
       ...(typeof body.via === 'string' && body.via ? { via: body.via } : {}),
       ...(typeof body.model === 'string' && body.model ? { model: body.model } : {}),
-      yes: body.yes === true,
-      ask: (spend) => asks.ask(root, spend, controller.signal),
+      yes: caller === 'person' && body.yes === true,
+      ask: async (spend) => {
+        const answer = await asks.ask(root, spend, controller.signal);
+        if (caller === 'agent' && answer === null) throw new GetError('Open the project in Studio to confirm this paid video. Nothing was submitted or charged.');
+        return answer;
+      },
       tell: (notice) => asks.tell(root, notice),
       ...(made ? { made } : {}),
       signal: controller.signal,

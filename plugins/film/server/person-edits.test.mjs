@@ -8,6 +8,7 @@ import { startStudio } from 'openfilm/server';
 import { filmHtml, readFilmFile } from '../lib/film-doc.mjs';
 import { changeProjectFilm, editProjectFilm, settleProjectFilm } from './film.mjs';
 import * as personEdits from './person-edits.mjs';
+import { createTimeline, deleteTimeline, makeMainTimeline } from './timelines.mjs';
 
 /** The note for `agent` (an agent in a terminal by default), passed on: it is told. The line, or null. */
 const tell = (root, agent = 'pid:1') => {
@@ -200,7 +201,7 @@ test('the person\'s edits since the agent last looked are told once, as the curr
   assert.equal(tell(root), null);
   await editProjectFilm(root, null, [{ op: 'props', edits: [{ clip: 'title', prop: 'at', value: 4 }, { clip: 'music', prop: 'volumeKeys', value: [[0, 1], [6.3, 5]] }] }]);
   const line = tell(root);
-  assert.match(line, /The person changed these in Studio since you last looked: (?=.*clip title at)(?=.*clip music (fades and )?volume over time)/);
+  assert.match(line, /The person changed these in Studio since you last looked: (?=.*clip title at)(?=.*clip music fades, volume over time and audio)/);
   assert.match(line, /take them as the current state rather than undoing them/);
   assert.doesNotMatch(line, /stand over what you wrote/);
   assert.equal(tell(root), null);
@@ -225,7 +226,7 @@ test('told of the person\'s edits since it last looked, the agent\'s change to t
   assert.equal(tell(root), null);
   /* the person draws the music's volume over time and fades it in: its own entry, new */
   await editProjectFilm(root, null, [{ op: 'props', edits: [{ clip: 'music', prop: 'volumeKeys', value: [[0, 1], [6.5, 0.5]] }, { clip: 'music', prop: 'fade', value: [1, 0] }] }]);
-  assert.match(tell(root), /since you last looked: clip music fades and volume over time/);
+  assert.match(tell(root), /since you last looked: clip music fades, volume over time and audio/);
   /* the agent reads the film again and adds the fade out it was asked for: as near to the version before the person's
      edit as to theirs, which without the note would go to the person */
   write(root, F([page('title', { at: 1 })], [music({ overrides: [{ fade: [1, 2], volume: [[0, 1], [6.5, 0.5]] }] })]));
@@ -429,6 +430,41 @@ test('N5: a version the person saves does not end the keeping: an older copy aft
   write(made.path, start);
   await settleProjectFilm(made.path);
   assert.equal(clip(read(made.path), 't').at, 4);
+});
+
+test('going back straight after the agent wrote from an older copy: the version of what was there has the person\'s edit; one refused lets go of nothing', { timeout: 30_000 }, async () => {
+  const start = F([page('t', { at: 1 }), page('u', { at: 5 })]);
+  const agents = F([page('t', { at: 1 }), page('u', { at: 5 }), page('v', { at: 9 })]);
+  const prepared = async (name) => {
+    const { project: made } = await (await api('/api/projects', { method: 'POST', body: { path: join(scratch, name) } })).json();
+    write(made.path, start);
+    const now = await (await api(`/api/projects/${made.id}`)).json();
+    const { commit } = await (await api(`/api/projects/${made.id}/history/save`, { method: 'POST', body: { message: 'One' } })).json();
+    const edited = await api(`/api/plugins/film/projects/${made.id}/edit`, { method: 'POST', body: { base: now.rev, ops: [{ op: 'set', clip: 't', field: 'at', value: 4 }] } });
+    assert.equal(edited.status, 200);
+    return { made, commit, history: (path, body) => api(`/api/projects/${made.id}/history/${path}`, { method: 'POST', body }) };
+  };
+  for (const [way, run] of [
+    ['checkout', (p) => p.history('checkout', { commit: p.commit })],
+    ['discard', (p) => p.history('discard')],
+    ['files', (p) => p.history('files', { commit: p.commit, paths: ['film.html'] })],
+  ]) {
+    const p = await prepared(`Back ${way}`);
+    write(p.made.path, agents);
+    const done = await (await run(p)).json();
+    assert.ok(done.before, way);
+    assert.equal(clip(read(p.made.path), 't').at, 1, `${way}: the film is as the version has it`);
+    /* the edit let go: the restored film is not written over with it */
+    await settleProjectFilm(p.made.path);
+    assert.equal(clip(read(p.made.path), 't').at, 1, way);
+    assert.equal((await p.history('checkout', { commit: done.before })).status, 200);
+    assert.deepEqual(clips(p.made.path).map((c) => [c.id, c.at]), [['t', 4], ['u', 5], ['v', 9]], `${way}: what was there has both`);
+  }
+  const p = await prepared('Refused');
+  assert.equal((await p.history('checkout', { commit: '0'.repeat(40) })).status, 404);
+  write(p.made.path, agents);
+  await settleProjectFilm(p.made.path);
+  assert.deepEqual(clips(p.made.path).map((c) => [c.id, c.at]), [['t', 4], ['u', 5], ['v', 9]]);
 });
 
 test('N6: a note never passed on does not count: an older copy is put right, an hour on', async () => {
@@ -1029,4 +1065,158 @@ test('the films inside a project (a cover) are in the note of the project: once 
   await settleProjectFilm(cover);
   assert.deepEqual(clip(read(cover), 'title').box, { x: 900, y: 500, w: 640, h: 360 }, 'the agent\'s move stands');
   assert.equal(tell(root, 'pid:7'), null);
+});
+
+for (const [how, leave] of /** @type {const} */ ([
+  ['renamed', (id) => api(`/api/projects/${id}`, { method: 'PATCH', body: { name: 'Birthday' } })],
+  ['deleted', (id) => api(`/api/projects/${id}`, { method: 'DELETE' })],
+])) {
+  test(`in Studio: a project ${how}, then a new one in the folder it had: none of its clips come into the new one's film`, { timeout: 30_000 }, async () => {
+    const make = async (path = '/api/projects', body = { name: `Reused ${how}` }) => (await (await api(path, { method: 'POST', body })).json()).project;
+    const one = await make();
+    write(one.path, F([page('title')]));
+    await settleProjectFilm(one.path);
+    await editProjectFilm(one.path, null, [{ op: 'insert', clip: page('party', { at: 4 }), track: 0 }]);
+    assert.equal((await leave(one.id)).status, 200);
+    const two = await make();
+    assert.equal(two.path, one.path, 'the same folder');
+    write(two.path, F([page('logo')]));
+    await settleProjectFilm(two.path);
+    assert.deepEqual(ids(read(two.path)), [['logo']]);
+  });
+}
+
+test('in Studio: a copy of a project deleted, then copied again: the second has none of the first one\'s clips', { timeout: 30_000 }, async () => {
+  const { project: of } = await (await api('/api/projects', { method: 'POST', body: { name: 'Copied' } })).json();
+  write(of.path, F([page('title')]));
+  const copy = async () => (await (await api(`/api/projects/${of.id}/duplicate`, { method: 'POST', body: {} })).json()).project;
+  const one = await copy();
+  await settleProjectFilm(one.path);
+  await editProjectFilm(one.path, null, [{ op: 'insert', clip: page('party', { at: 4 }), track: 0 }]);
+  await api(`/api/projects/${one.id}`, { method: 'DELETE' });
+  const two = await copy();
+  assert.equal(two.path, one.path, 'the same folder');
+  await settleProjectFilm(two.path);
+  assert.deepEqual(ids(read(two.path)), [['title']]);
+});
+
+test('in Studio: a project renamed keeps what the person did over an agent\'s write from before it, and the agent is told', { timeout: 30_000 }, async () => {
+  const { project: made } = await (await api('/api/projects', { method: 'POST', body: { name: 'Before' } })).json();
+  const agentFilm = F([page('title'), page('card', { at: 4 })]);
+  write(made.path, agentFilm);
+  await settleProjectFilm(made.path);
+  tell(made.path);
+  await editProjectFilm(made.path, null, [{ op: 'set', clip: 'card', field: 'at', value: 7 }]);
+  const { project: now } = await (await api(`/api/projects/${made.id}`, { method: 'PATCH', body: { name: 'After' } })).json();
+  assert.notEqual(now.path, made.path);
+  assert.match(tell(now.path) ?? '', /card/);
+  agentFilm.tracks[0].clips[0].box.w = 800;
+  write(now.path, agentFilm);
+  await settleProjectFilm(now.path);
+  assert.equal(clip(read(now.path), 'title').box.w, 800, 'the agent\'s');
+  assert.equal(clip(read(now.path), 'card').at, 7, 'the person\'s');
+});
+
+test('in Studio: a project renamed with a timeline open in it: what the person did in the timeline stays too', { timeout: 30_000 }, async () => {
+  const { project: made } = await (await api('/api/projects', { method: 'POST', body: { name: 'Two films' } })).json();
+  write(made.path, F([page('one')]));
+  const folder = await createTimeline(made.path, { name: 'Two' });
+  const { project: open } = await (await api('/api/projects', { method: 'POST', body: { path: join(made.path, folder) } })).json();
+  const agentFilm = F([page('title'), page('card', { at: 4 })]);
+  write(open.path, agentFilm);
+  await settleProjectFilm(open.path);
+  await editProjectFilm(open.path, null, [{ op: 'set', clip: 'card', field: 'at', value: 7 }]);
+  const { project: now } = await (await api(`/api/projects/${made.id}`, { method: 'PATCH', body: { name: 'Two films after' } })).json();
+  const timeline = join(now.path, folder);
+  agentFilm.tracks[0].clips[0].box.w = 800;
+  write(timeline, agentFilm);
+  await settleProjectFilm(timeline);
+  assert.equal(clip(read(timeline), 'title').box.w, 800, 'the agent\'s');
+  assert.equal(clip(read(timeline), 'card').at, 7, 'the person\'s');
+});
+
+test('a timeline made the main one: each film keeps its own clips, those put in by hand too, and so does one in a folder used before', async () => {
+  const root = await project(F([page('one')]));
+  await editProjectFilm(root, null, [{ op: 'insert', clip: page('one-by-hand', { at: 5 }), track: 0 }]);
+  const folder = await createTimeline(root, { name: 'Two' });
+  const other = join(root, folder);
+  write(other, F([page('two')]));
+  await settleProjectFilm(other);
+  await editProjectFilm(other, null, [{ op: 'insert', clip: page('two-by-hand', { at: 5 }), track: 0 }]);
+  /* a third holds the second as a clip, put in by hand: it follows it to where it is now */
+  const third = join(root, await createTimeline(root, { name: 'Three' }));
+  write(third, F([page('three')]));
+  await settleProjectFilm(third);
+  await editProjectFilm(third, null, [{ op: 'insert', clip: { id: 'held', src: '../Two/film.html', time: [0, 5], at: 5 }, track: 0 }]);
+  await makeMainTimeline(root, folder);
+  for (const at of [root, other, third]) await settleProjectFilm(at);
+  assert.deepEqual(ids(read(root)), [['two', 'two-by-hand']]);
+  assert.deepEqual(ids(read(other)), [['one', 'one-by-hand']]);
+  assert.equal(clip(read(third), 'held').src, '../../film.html');
+  /* a compound clip in it, changed by hand */
+  const part = join(other, 'parts/group');
+  mkdirSync(part, { recursive: true });
+  write(part, F([page('first')]));
+  await settleProjectFilm(part);
+  await editProjectFilm(part, null, [{ op: 'insert', clip: page('first-by-hand', { at: 5 }), track: 0 }]);
+  await deleteTimeline(root, folder);
+  assert.equal(await createTimeline(root, { name: 'Two' }), folder, 'the same folder');
+  write(other, F([page('new')]));
+  await settleProjectFilm(other);
+  assert.deepEqual(ids(read(other)), [['new']]);
+  mkdirSync(part, { recursive: true });
+  write(part, F([page('second')]));
+  await settleProjectFilm(part);
+  assert.deepEqual(ids(read(part)), [['second']]);
+});
+
+test('changing the main timeline leaves the separate pages and their pending edits in each folder', async () => {
+  const root = await project(F([page('one')]));
+  const folder = await createTimeline(root, { name: 'Two' });
+  const other = join(root, folder);
+  write(other, F([page('two')]));
+  const third = join(root, await createTimeline(root, { name: 'Three' }));
+  write(third, F([{ id: 'held', src: '../Two/film.html', time: [0, 5] }]));
+  const places = [root, other, third];
+  for (const [i, at] of places.entries()) {
+    const ours = '<h1>person ' + i + '</h1>\n<section>before</section>\n';
+    writeFileSync(join(at, 'title.html'), ours);
+    personEdits.filesWritten(at, { 'title.html': '<h1>old</h1>\n<section>before</section>\n' }, { 'title.html': ours });
+  }
+  await makeMainTimeline(root, folder);
+  for (const [i, at] of places.entries()) {
+    writeFileSync(join(at, 'title.html'), '<h1>old</h1>\n<section>agent</section>\n');
+    await personEdits.settleFiles(at, ['title.html']);
+    assert.equal(readFileSync(join(at, 'title.html'), 'utf8'), '<h1>person ' + i + '</h1>\n<section>agent</section>\n');
+    assert.match(tell(at) ?? '', /title\.html/);
+  }
+});
+
+test('a late acknowledgement belongs to the film which issued the note, even after a rename or reuse', async () => {
+  const agent = 'pid:late';
+  const root = await project(F([page('main')]));
+  const folder = await createTimeline(root, { name: 'Next' });
+  const pending = () => {
+    personEdits.studioWrote(root, 'title', 'Old notification.');
+    return personEdits.noteFor(root, agent).id;
+  };
+  const stale = pending();
+  await makeMainTimeline(root, folder);
+  personEdits.studioWrote(root, 'title', 'New notification.');
+  personEdits.noteSaid(stale);
+  assert.match(tell(root, agent) ?? '', /New notification/);
+
+  const previous = pending();
+  personEdits.forgetWithin(root);
+  personEdits.studioWrote(root, 'title', 'New project.');
+  personEdits.noteSaid(previous);
+  assert.match(tell(root, agent) ?? '', /New project/);
+
+  const current = pending();
+  const to = join(scratch, 'renamed');
+  personEdits.folderMoved(root, to);
+  personEdits.studioWrote(root, 'title', 'Reused folder.');
+  assert.ok(personEdits.noteSaid(current));
+  assert.equal(tell(to, agent), null);
+  assert.match(tell(root, agent) ?? '', /Reused folder/);
 });

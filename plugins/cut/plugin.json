@@ -342,7 +342,7 @@
             "ko": "영상에 넣기",
             "es": "Poner en el vídeo"
           },
-          "description": "Put files of the project into the film: each a clip at the end of the track its kind goes on (a video or a picture on the last picture track, a sound on the last sound track), one after the other; a picture stays 4 s. A web page is not taken: write its clip into film.html yourself. Says each new clip as a link, film.html#<id>, with where it is.",
+          "description": "Put files of the project into the film: each a clip at the end of the track its kind goes on (a video or a picture on the last picture track, a sound on the last sound track), one after the other; a picture stays 4 s. With end, a video or a picture goes after everything the main track shows, pages too. Only a part of a file is named by its seconds, clip.mp4#t=3,6.5 (of a picture, how long it stays: photo.png#t=0,6). A web page is not taken: write its clip into film.html yourself. Says each new clip as a link, film.html#<id>, with where it is.",
           "effects": "write",
           "args": [
             "files"
@@ -351,15 +351,20 @@
             "type": "object",
             "properties": {
               "files": {
-                "description": "The files, by their paths in the project (or from where it is asked).",
+                "description": "The files, by their paths in the project (or from where it is asked); only a part of one with its seconds after it, clip.mp4#t=3,6.5.",
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 200,
                 "items": {
+                  "format": "project-file",
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 400
                 }
+              },
+              "end": {
+                "description": "After everything the main track (the last picture track) shows, whatever that is: a film of pages goes on with it. Without it a video or a picture leaves pages alone and has a track of its own beside them.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -425,11 +430,23 @@
             "premiere": ["mod+k"],
             "fcp": ["mod+b"],
             "title": {
-              "en": "Split at playhead",
-              "zh-CN": "在播放头处分割",
-              "ja": "再生ヘッドで分割",
-              "ko": "재생 헤드에서 분할",
-              "es": "Dividir en el cabezal"
+              "en": "Split at preview or playhead",
+              "zh-CN": "在鼠标预览或播放头处分割",
+              "ja": "プレビュー位置または再生ヘッドで分割",
+              "ko": "미리보기 또는 재생 헤드에서 분할",
+              "es": "Dividir en la vista previa o el cabezal"
+            }
+          },
+          {
+            "id": "freeze-frame",
+            "tab": "timeline",
+            "keys": ["shift+f"],
+            "title": {
+              "en": "Freeze selected video frame",
+              "zh-CN": "定格所选视频帧",
+              "ja": "選択した動画のフレームを固定",
+              "ko": "선택한 동영상 프레임 고정",
+              "es": "Congelar fotograma del vídeo seleccionado"
             }
           },
           {
@@ -826,6 +843,30 @@
               "ja": "カラー補正の前後を比較",
               "ko": "색보정 전후 비교",
               "es": "Antes / después del color"
+            }
+          },
+          {
+            "id": "mark-picture",
+            "tab": "player",
+            "keys": ["h"],
+            "title": {
+              "en": "Mark the picture for the chat",
+              "zh-CN": "标注画面",
+              "ja": "画面をマークしてチャットへ",
+              "ko": "화면을 표시해 채팅에 추가",
+              "es": "Marcar la imagen para el chat"
+            }
+          },
+          {
+            "id": "safe-area",
+            "tab": "player",
+            "keys": ["shift+g"],
+            "title": {
+              "en": "Show / hide the safe area",
+              "zh-CN": "显示 / 隐藏安全框",
+              "ja": "セーフエリアの表示 / 非表示",
+              "ko": "안전 영역 보기 / 숨기기",
+              "es": "Mostrar / ocultar la zona segura"
             }
           },
           {
@@ -1412,7 +1453,7 @@
           {
             "id": "nudge",
             "tab": "other",
-            "keys": ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"],
+            "keys": ["mod+ArrowUp", "mod+ArrowDown", "mod+ArrowLeft", "mod+ArrowRight"],
             "title": {
               "en": "Move selected element 1 px",
               "zh-CN": "将所选元素移动 1 px",
@@ -1424,7 +1465,7 @@
           {
             "id": "nudge-fast",
             "tab": "other",
-            "keys": ["shift+ArrowUp", "shift+ArrowDown", "shift+ArrowLeft", "shift+ArrowRight"],
+            "keys": ["mod+shift+ArrowUp", "mod+shift+ArrowDown", "mod+shift+ArrowLeft", "mod+shift+ArrowRight"],
             "title": {
               "en": "Move selected element 10 px",
               "zh-CN": "将所选元素移动 10 px",

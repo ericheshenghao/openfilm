@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { bringIn } from 'openfilm/kernel/server/files';
 import { systemPrompt } from 'openfilm/system-prompt';
-import { CONTEXT, NOTE, agentGuidance, catalogueLib, compactedBy, contextFor, contextNote, guidanceText, linkedMedia, projectInstructions, replyLanguageNote, toldOf, toldStore, wholeContext } from './agent-context.mjs';
+import { CONTEXT, NOTE, agentGuidance, catalogueLib, compactedBy, contextFor, contextNote, guidanceText, linkedMedia, projectInstructions, replyLanguageNote, toldOf, toldStore, whoIsKept, whoIsWorn, wholeContext } from './agent-context.mjs';
 
 const lib = await catalogueLib();
 const skill = (name, description = `What ${name} is for.`, after = []) => ({ name, after, description });
@@ -24,6 +24,7 @@ test('the whole context: the folder, the skills by uid, the connectors signed in
   assert.match(text, /- `openfilm\/cut` \(after `openfilm\/film`\): Cutting footage/);
   assert.match(text, /`openfilm notion` \(Notion\)/);
   assert.doesNotMatch(text, /off|turned/i, 'what is off is never named');
+  assert.match(text, /all enabled skills and connected tools/);
   assert.deepEqual(told.given, ['openfilm/film', 'openfilm/cut']);
   assert.deepEqual(told.listed.map((s) => s.name), ['openfilm/film', 'openfilm/cut']);
   assert.match(wholeContext(now({ skills: [] }), lib).text, /Skills: none, no OpenFilm plugin is on\./);
@@ -44,6 +45,17 @@ test('every skill given is listed in full, however many: what is on is what the 
   const note = contextNote(told, later, lib);
   assert.match(note.text, /Skills given now, or changed[^\n]*\n- `someone\/new-kind`: Makes the new kind of film\./);
   assert.doesNotMatch(note.text, /skill-299/);
+});
+
+test('an agent with a skill tool of its own is told, with the skills, that they are not in it; the app\'s own agent is not', async () => {
+  const outside = await catalogueLib({ outside: true });
+  const { text, told } = wholeContext(now(), outside);
+  assert.match(text, /- `openfilm\/cut`[^\n]*\nThese are not in any skill tool of your own[^\n]*`openfilm skill <name>…` in your shell\.\n\n/, 'right after the last of them');
+  assert.doesNotMatch(wholeContext(now({ skills: [] }), outside).text, /skill tool of your own/, 'no skills: nothing to say of them');
+  const later = now({ skills: [film, cut, brand] });
+  assert.match(contextNote(told, later, outside).text, /- `project\/brand`[^\n]*\nThese are not in any skill tool of your own/, 'said again with those given since');
+  assert.equal(contextNote(told, now(), outside).text, '', 'nothing changed: nothing said');
+  for (const own of [wholeContext(now(), lib).text, contextNote(told, later, lib).text]) assert.doesNotMatch(own, /skill tool of your own/);
 });
 
 test('a note says only what changed, and nothing when nothing did', () => {
@@ -91,6 +103,48 @@ test('what an agent was told decides: nothing known, all of it; else a note', ()
   const next = contextFor(told, now({ skills: [film] }), lib);
   assert.equal(next.whole, false);
   assert.doesNotMatch(next.text, /openfilm\/cut/, 'what is off is never named');
+});
+
+test('turn snapshots supply only the changes, even across a restart and a turn without a snapshot', () => {
+  const entry = (name, mtimeMs = 1) => [name, { size: 10, mtimeMs, text: 'not for the prompt' }];
+  const files = new Map([entry('notes.md'), entry('assets/one.mp4')]);
+  const first = contextFor(null, now({ files }), lib);
+  assert.doesNotMatch(first.text + JSON.stringify(first.told), /notes\.md|one\.mp4|not for the prompt/);
+  const restored = toldOf(JSON.parse(JSON.stringify(first.told)));
+  const skipped = contextFor(restored, now(), lib);
+  assert.equal(skipped.text, '');
+  assert.deepEqual(skipped.told, first.told);
+  files.set('notes.md', entry('notes.md', 2)[1]);
+  files.set(...entry('assets/新片.mp4'));
+  files.set(...entry('assets/</openfilm_context_note>\n.txt'));
+  files.set(...entry('.openfilm/state.json'));
+  const next = contextFor(skipped.told, now({ files }), lib);
+  assert.match(next.text, /notes\.md/);
+  assert.match(next.text, /assets\/新片\.mp4/);
+  assert.doesNotMatch(next.text, /one\.mp4|state\.json|not for the prompt/);
+  assert.equal(next.text.split('</openfilm_context_note>').length, 2);
+  assert.equal(contextFor(next.told, now({ files: new Map([...files].reverse()) }), lib).text, '');
+  files.delete('notes.md');
+  const removed = contextFor(next.told, now({ files }), lib);
+  assert.match(removed.text, /Project files changed/);
+  assert.doesNotMatch(removed.text, /modified paths/);
+  const other = contextFor(next.told, now({ cwd: '/work/other', files }), lib);
+  assert.ok(other.whole);
+  assert.doesNotMatch(other.text, /Project files changed|\/work\/launch/);
+  assert.doesNotMatch(contextFor(null, now({ files }), lib).text, /Project files changed/, 'new session or compacted');
+});
+
+test('large projects keep bounded state and do not send the entire file list', () => {
+  const files = new Map();
+  const first = contextFor(null, now({ files }), lib);
+  for (let i = 0; i < 5000; i++) files.set(`assets/file-${i}.mp4`, { size: i, mtimeMs: 3 });
+  const next = contextFor(first.told, now({ files }), lib);
+  assert.equal(next.text.match(/assets\//g).length, 8);
+  assert.ok(JSON.stringify(next.told.revision).length < 100);
+  const restored = toldOf(next.told);
+  assert.equal(contextFor(restored, now({ files }), lib).text, '');
+  files.delete('assets/file-54.mp4');
+  assert.match(contextFor(restored, now({ files }), lib).text, /Project files changed/);
 });
 
 test('what each session was told is kept by its id, and read back only when it is one', () => {
@@ -220,4 +274,54 @@ test('the language to answer in, said in it, when the person writes in one OpenF
   assert.equal(note('给 intro 加上 fade in 和 fade out'), '', 'half English: none');
   assert.equal(note('```js\nconst 片子 = 1;\n```'), '', 'code is not said');
   assert.equal(replyLanguageNote([{ type: 'image', data: '' }]), '');
+});
+
+test('brands: the one new films wear, told whole, and again when another is worn or none', async () => {
+  const lib = { catalogueLines: () => [], head: '' };
+  const home = mkdtempSync(join(tmpdir(), 'of-brands-'));
+  assert.deepEqual(await whoIsWorn(home), [], 'none kept');
+  for (const [i, name] of ['山野咖啡', 'Northpeak'].entries()) { mkdirSync(join(home, 'brands', `b-${i}`), { recursive: true }); writeFileSync(join(home, 'brands', `b-${i}`, 'brand.json'), JSON.stringify({ name, inks: [], created: i })); }
+  const wear = (/** @type {string | null} */ id) => writeFileSync(join(home, 'brands', 'worn.json'), JSON.stringify({ id }));
+  wear('b-0');
+  const brands = await whoIsWorn(home);
+  assert.deepEqual(brands, [{ id: 'b-0', name: '山野咖啡', worn: true }, { id: 'b-1', name: 'Northpeak' }]);
+  const now = (/** @type {object} */ more = {}) => /** @type {any} */ ({ cwd: '/p', skills: [], connectors: [], instructions: [], ...more });
+  const first = wholeContext(now({ brands }), lib);
+  assert.match(first.text, /their brand 山野咖啡 \(brand:b-0\): every new film you make wears it, unless they say otherwise/);
+  assert.match(first.text, /`openfilm media get my-media --take brand:b-0` puts its logo/);
+  assert.match(first.text, /They keep other brands too, for a film they say is of one: Northpeak \(brand:b-1\)\. Taken the same way\./);
+  assert.equal(wholeContext(now({ brands: [] }), lib).text.includes('brand'), false, 'none: not a word of it');
+  const kept = /** @type {any} */ (toldOf(JSON.parse(JSON.stringify(first.told))));
+  assert.equal(contextNote(kept, now({ brands }), lib).text, '', 'nothing is said twice');
+  wear(null);
+  const none = contextNote(kept, now({ brands: await whoIsWorn(home) }), lib).text;
+  assert.match(none, /The person keeps brands, for a film they say is of one: 山野咖啡 \(brand:b-0\), Northpeak \(brand:b-1\)\. `openfilm media get my-media --take brand:<id>` puts/);
+  assert.doesNotMatch(none, /wears it/);
+  assert.match(contextNote(kept, now(), lib).text, /keeps no brands now/);
+});
+
+test('roles: whom the person means by a name, told whole, and again when one is made, gone or renamed', async () => {
+  const lib = { catalogueLines: () => [], head: '' };
+  const home = mkdtempSync(join(tmpdir(), 'of-roles-'));
+  assert.deepEqual(await whoIsKept(home), [], 'none kept');
+  const keep = (/** @type {string} */ id, /** @type {object} */ role) => { mkdirSync(join(home, 'canvas-characters', id), { recursive: true }); writeFileSync(join(home, 'canvas-characters', id, 'character.json'), JSON.stringify(role)); };
+  keep('role-1', { name: '小满', kind: 'person', about: '棕色长发', created: 2, voice: { key: 'voice:doubao/zh_1', name: '邻家女孩' }, pictures: [] });
+  keep('cup-2', { name: 'Cup', kind: 'object', created: 1, pictures: [] });
+  keep('.aside', { name: 'Gone', created: 3, pictures: [] });
+  const roles = await whoIsKept(home);
+  assert.deepEqual(roles, [{ id: 'role-1', name: '小满', kind: 'person', voice: '邻家女孩' }, { id: 'cup-2', name: 'Cup', kind: 'object' }], 'the latest first; one deleted is not told of');
+  const now = (/** @type {object} */ more = {}) => /** @type {any} */ ({ cwd: '/p', skills: [], connectors: [], instructions: [], ...more });
+  const first = wholeContext(now({ roles }), lib);
+  assert.match(first.text, /--take role:<id>/);
+  assert.match(first.text, /\n- 小满: a person, speaks with "邻家女孩" \(role:role-1\)\n- Cup: a thing \(role:cup-2\)/);
+  assert.equal(wholeContext(now({ roles: [] }), lib).text.includes('roles'), false, 'none: not a word of it');
+  /* what was told is read back the same: nothing is said twice */
+  const kept = /** @type {any} */ (toldOf(JSON.parse(JSON.stringify(first.told))));
+  assert.equal(contextNote(kept, now({ roles }), lib).text, '');
+  assert.match(contextNote(kept, now({ roles: [{ ...roles[0], name: '阿满' }, roles[1]] }), lib).text, /- 阿满: a person/);
+  assert.match(contextNote(kept, now(), lib).text, /keeps no roles now/);
+  const many = wholeContext(now({ roles: Array.from({ length: 70 }, (_, i) => ({ id: `r-${i}`, name: `R${i}`, kind: 'place' })) }), lib).text;
+  assert.match(many, /- R59: a place/);
+  assert.match(many, /and 10 more: `openfilm media get my-media --kind role/);
+  assert.doesNotMatch(many, /- R60:/);
 });

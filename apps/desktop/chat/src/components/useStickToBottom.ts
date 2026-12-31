@@ -75,12 +75,13 @@ export const StickToBottomContext = React.createContext<StickToBottom | null>(nu
  *
  * The view follows the bottom, so a status line that goes or a row that folds would pull the whole column down
  * and the next row would push it back up: a jiggle on every step. The turn keeps the tallest height it has had
- * until it settles, then takes its own height again; a width change measures afresh, since text wraps differently.
+ * while it runs. Keep a short hold under the answer until the next message so a folded tool row doesn't
+ * move what the person is reading. Release a larger gap, or any hold after text reflows at a new width.
  *
  * A hold, never extra room. The turn used to be given at least the whole viewport, so every message sent went to
  * the top of the view with the conversation gone above it and an empty screen below. Now a message sent goes
- * under the last one, as in Claude's and Codex's apps, and the view moves only as far as the new lines need
- * (River, 2026-12-10: messages are not pushed to the top on every send).
+ * under the last one, and the view moves only as far as the new lines need (River, 2026-12-10: messages are not pushed
+ * to the top on every send).
  */
 export function useLiveTurnHold(
   pinIfFollowing: () => void,
@@ -90,33 +91,28 @@ export function useLiveTurnHold(
   const observer = React.useRef<ResizeObserver | null>(null);
   const activeRef = React.useRef(active);
   activeRef.current = active;
-  const tallest = React.useRef(0);
   const width = React.useRef(0);
 
   const measure = React.useCallback(() => {
     const node = lastTurn.current;
     if (!node) return;
-    if (!activeRef.current) {
-      tallest.current = 0;
-      if (node.style.minHeight) {
-        node.style.minHeight = '';
-        pinIfFollowing();
-      }
-      return;
-    }
     const box = node.getBoundingClientRect();
     if (!box.width) return;
-    if (width.current !== box.width) {
-      width.current = box.width;
-      tallest.current = 0;
+    const reflow = width.current !== box.width;
+    width.current = box.width;
+    if (reflow) node.style.minHeight = '';
+    const held = Number.parseFloat(node.style.minHeight) || 0;
+    if (!activeRef.current) {
+      if (!held) return;
       node.style.minHeight = '';
+      const gap = held - node.getBoundingClientRect().height;
+      if (gap > 0 && gap <= NEAR_BOTTOM_PX) node.style.minHeight = `${held}px`;
+      pinIfFollowing();
+      return;
     }
-    /* Taller than the hold: the content grew past it, so that is the new hold */
-    const height = node.getBoundingClientRect().height;
-    if (height > (Number.parseFloat(node.style.minHeight) || 0)) tallest.current = Math.max(tallest.current, height);
-    const next = tallest.current ? `${tallest.current}px` : '';
-    if (node.style.minHeight !== next) {
-      node.style.minHeight = next;
+    const height = reflow ? node.getBoundingClientRect().height : box.height;
+    if (height > held) {
+      node.style.minHeight = `${height}px`;
       pinIfFollowing();
     }
   }, [pinIfFollowing]);
@@ -141,7 +137,6 @@ export function useLiveTurnHold(
     if (previous && previous !== node) {
       observer.current?.unobserve(previous);
       previous.style.minHeight = '';
-      tallest.current = 0;
       width.current = 0;
     }
     lastTurn.current = node;

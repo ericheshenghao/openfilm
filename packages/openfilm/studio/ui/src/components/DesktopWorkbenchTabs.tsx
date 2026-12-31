@@ -4,16 +4,16 @@
  * here meanwhile, and is back where it was when that window closes.
  */
 import * as React from 'react';
-import { Clapperboard, Plus, SquareArrowOutUpRight, X } from 'lucide-react';
+import { Plus, SquareArrowOutUpRight, X } from 'lucide-react';
 import { useT } from '@/i18n';
 import { studioHost } from '@/lib/host';
 import { menuStep } from '@/lib/menu-position';
 import { workbenchTabsKey } from '@/lib/workbench-start';
 import { canOwnWindow, useAway } from '@/lib/workbench-windows';
 import { ContextMenu, type ContextMenuEntry } from './ContextMenu';
-import type { Plugin } from '@/lib/plugins';
-import { usePluginWords } from './library/PluginsPane';
-import { PLUGIN_ICONS } from './WorkbenchMark';
+import { workbenchNow, type Plugin } from '@/lib/plugins';
+import { usePluginWords } from './PluginWords';
+import { pluginIcon } from './WorkbenchMark';
 import tabStyles from './ProjectTabs.module.css';
 import styles from './DesktopWorkbenchTabs.module.css';
 
@@ -23,7 +23,7 @@ function readTabs(key: string): string[] | null {
     const raw = localStorage.getItem(key);
     if (raw === null) return null;
     const names: unknown = JSON.parse(raw);
-    return Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === 'string' && n.length > 0))] : null;
+    return Array.isArray(names) ? [...new Set(names.filter((n): n is string => typeof n === 'string' && n.length > 0).map(workbenchNow))] : null;
   } catch { return null; }
 }
 
@@ -100,7 +100,7 @@ export function DesktopWorkbenchTabs({ projectId, pageProjectId = projectId, con
   const away = useAway(projectId);
   const tabs = names.flatMap(name => {
     const plugin = available.get(name);
-    return plugin && !away.has(name) ? [{ name, title: words(plugin).title, Icon: PLUGIN_ICONS[plugin.icon ?? ''] ?? Clapperboard }] : [];
+    return plugin && !away.has(name) ? [{ name, title: words(plugin).title, Icon: pluginIcon(plugin) }] : [];
   });
   /* the one shown gone into a window of its own: the tab beside it comes forward; none left, the new tab, and the chat
      alone in the window. One back from its window while none is shown here: shown again */
@@ -124,7 +124,7 @@ export function DesktopWorkbenchTabs({ projectId, pageProjectId = projectId, con
     if (disabled || !canOwnWindow()) return;
     studioHost?.windows?.open({ projectId, page: pageProjectId, workbench: name, at: at ?? null });
   };
-  const [menu, setMenu] = React.useState<{ name: string; x: number; y: number } | null>(null);
+  const [menu, setMenu] = React.useState<{ name: string; x: number; y: number; inline?: boolean } | null>(null);
   /* the pointer left the page while a tab is dragged (where it is dropped is read from the drop itself, when it says) */
   const leftPage = React.useRef(false);
   const newTabTitle = t('canvas.newWorkbenchTab');
@@ -139,11 +139,15 @@ export function DesktopWorkbenchTabs({ projectId, pageProjectId = projectId, con
     wasNewTabActive.current = newTabActive;
   }, [now, tabs.length, newTabActive]);
   const focus = (name: string) => list.current?.querySelector<HTMLButtonElement>(`[data-workbench-tab="${CSS.escape(name)}"]`)?.focus();
+  const removeTabs = (removed: Set<string>) => {
+    change(before => before.filter(name => !removed.has(name)));
+    for (const name of removed) studioHost?.workbenchClosed?.(name);
+  };
   const close = (index: number) => {
     if (disabled) return;
     const name = tabs[index].name;
     const adjacent = tabs[index + 1] ?? tabs[index - 1];
-    change(before => before.filter(item => item !== name));
+    removeTabs(new Set([name]));
     /* the last one closed: the new tab is all that is left, in front (its search takes the keys) */
     if (!adjacent) { onOpenNewTab(); return; }
     if (now === name) onPick(adjacent.name, { keepNewTab: newTabActive });
@@ -224,7 +228,7 @@ export function DesktopWorkbenchTabs({ projectId, pageProjectId = projectId, con
   const closeGroup = (targets: typeof tabs, includingNew: boolean) => {
     if (disabled || !menu || menuTab < 0) return;
     const removed = new Set(targets.map((tab) => tab.name));
-    change(before => before.filter(name => !removed.has(name)));
+    removeTabs(removed);
     if ((now && removed.has(now)) || (includingNew && newTabActive)) onPick(menu.name, { keepNewTab: !includingNew && newTabActive });
     if (includingNew && newTab) onCloseNewTab();
     if (!includingNew && newTabActive) newTabButton.current?.focus();
@@ -240,6 +244,23 @@ export function DesktopWorkbenchTabs({ projectId, pageProjectId = projectId, con
     { id: 'close-right', label: t('workbenchTabs.closeRight'), disabled: !right.length && !newTab, onSelect: () => closeGroup(right, true) },
     { id: 'close-others', label: t('workbenchTabs.closeOthers'), disabled: !left.length && !right.length && !newTab, onSelect: () => closeGroup([...left, ...right], true) },
   ] : [];
+  /* Ask before mounting the DOM menu. Even one frame of overlap makes the Browser hide its page.
+     Look up the action again on selection in case the tabs changed while the menu was open. */
+  const tabMenu = studioHost?.windows?.tabMenu;
+  const currentEntries = React.useEffectEvent(() => menuEntries);
+  React.useEffect(() => {
+    if (!menu || menu.inline || !tabMenu) return;
+    const items = currentEntries().map(entry => 'separator' in entry ? null : { id: entry.id, label: entry.label, disabled: entry.disabled });
+    let cancelled = false;
+    void tabMenu({ x: menu.x, y: menu.y, items }).catch(() => false as const).then(id => {
+      if (cancelled) return;
+      if (id === false) { setMenu({ ...menu, inline: true }); return; }
+      setMenu(null);
+      const chosen = currentEntries().find(entry => entry.id === id);
+      if (chosen && !('separator' in chosen) && !chosen.disabled) chosen.onSelect?.();
+    });
+    return () => { cancelled = true; };
+  }, [menu, tabMenu]);
   if (!now || (!tabs.length && !newTab)) return null;
   /* where the dragged tab would land, unless that is where it is */
   const from = dragging ? tabs.findIndex(tab => tab.name === dragging.name) : -1;
@@ -285,6 +306,6 @@ export function DesktopWorkbenchTabs({ projectId, pageProjectId = projectId, con
     </div>
     <button type="button" className={tabStyles.add} data-add-workbench disabled={disabled}
       aria-label={newTabTitle} title={newTabTitle} onClick={onOpenNewTab}><Plus size={16} aria-hidden /></button>
-    {menu && menuEntries.length ? <ContextMenu x={menu.x} y={menu.y} items={menuEntries} onClose={() => setMenu(null)} /> : null}
+    {menu && (!tabMenu || menu.inline) && menuEntries.length ? <ContextMenu x={menu.x} y={menu.y} items={menuEntries} onClose={() => setMenu(null)} /> : null}
   </div>;
 }

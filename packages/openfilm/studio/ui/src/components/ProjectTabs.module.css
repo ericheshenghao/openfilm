@@ -40,7 +40,9 @@
   border-inline-start: 1px solid var(--frame-line);
 }
 .header[data-editor-hidden] .chatHeader { flex: 1; max-width: none; }
-.header[data-editor-hidden] .editorHeader { display: none; }
+.header[data-editor-hidden] .editorHeader, .header[data-chat-start] .editorHeader { display: none; }
+/* The empty composer runs under this drag region, as it does on Chat's home. */
+.header[data-chat-start] { background: transparent; border-bottom-color: transparent; }
 /* docked, the steps are at the sidebar's top right: the corner is the window's controls and the sidebar's button */
 .header[data-sidebar-docked] { --corner-width: calc(var(--corner-inset) + 26px); }
 /* full screen (no window controls at the left; Windows too): the docked sidebar's button 13 px from its left */
@@ -107,6 +109,7 @@
 .chatTitle > * { min-width: 0; max-width: 100%; pointer-events: auto; }
 /* where the chat puts its title and its menu (lib/host conversations.setTitleSlot) */
 .titleSlot { display: flex; flex: 1; align-items: center; }
+.titleSlot[hidden] { display: none; }
 /* a sidebar page (the projects, the Community) in place of the chat and the editor: the bar keeps only its corner */
 .header[data-side-page] :is(.chatHeader, .editorHeader) { display: none; }
 /* and no bar of its own: the page runs to the window's top and drags the window itself (components/SidePage), so the
@@ -128,10 +131,14 @@
   app-region: no-drag;
 }
 .sidebar[data-docked] { box-shadow: none; }
+/* while the home's picture goes on behind it (chat-home/HomeWall), the docked one is glass over it */
+:global(:root[data-home-under]) .sidebar[data-docked] { background: none; border-right-color: color-mix(in srgb, var(--text) 8%, transparent); }
+:global(:root[data-home-under]) .sidebar[data-docked]::before { content: ''; position: absolute; z-index: -1; inset: 0; background: color-mix(in srgb, var(--bg-titlebar) 58%, transparent); backdrop-filter: blur(46px) saturate(1.7); }
 /* the docked sidebar's edge (components/SidebarEdge): 7 px to catch; as the workspace's other seams, nothing lights up
    when it is pointed at or dragged, only a line in the accent while the keyboard is on it */
 .sidebarEdge { position: absolute; right: -4px; bottom: 0; z-index: 3; width: 7px; cursor: col-resize; outline: none; touch-action: none; }
-.sidebarEdge::after { content: ''; position: absolute; inset: 0 3px 0 2px; background: transparent; }
+.sidebarEdge::after { content: ''; position: absolute; inset: 0 3px 0 2px; background: transparent; transition: background-color .15s; }
+.sidebarEdge:hover::after { background: var(--border-strong); }
 .sidebarEdge:focus-visible::after { background: var(--accent); }
 @media (prefers-reduced-motion: no-preference) {
   .sidebar:not([data-docked]) { animation: revealSidebar 120ms ease-out; }
@@ -163,6 +170,6 @@
 .asking { background:var(--warn); }
 .progress { margin-right:5px; font-size:9px; font-variant-numeric:tabular-nums; color:var(--text-muted); }
 .rename { position:absolute; left:31px; top:0; width:calc(100% - 38px); min-width:0; height:100%; padding:0; border:0; border-radius:0; outline:none; box-shadow:none; background:transparent; color:var(--text); font-size:12px; line-height:20px; user-select:text; }
-.rename::selection { background:Highlight; color:HighlightText; }
+.rename::selection { background:var(--name-lit); }
 .tabRename { width:calc(100% - 62px); }
 .select:focus-visible,.close:focus-visible { box-shadow:inset 0 0 0 1px var(--accent); }

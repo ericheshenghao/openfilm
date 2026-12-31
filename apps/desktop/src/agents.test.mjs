@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AgentSession, CLIENT_CAPABILITIES, agentDefaults, closeEverySession, ownAgentPrompt, planProblem, probeFolder, CODEX_UTF8_CMD, agentShell, allowOption, codexDeveloperInstructions, codexLaunchEnv, codexSessionConfig, distinctOptions, errorCause, legacyOptions, optionsForModel, powerShellScript, powerShellLine, powerShellWindowLaunch, terminalScript, checkAgentProgram, readAgentStatus, setChosenPaths, signInScript, turnError, signInError, codexTooOld, ANTIGRAVITY_TESTED, antigravityTooOld, AGENTS, ownSignIn, codexServiceError, codexRefusal, codexNotice, explainFailure, stderrReason, withToolKind, OWN_GROUP, stopTree, winArg, CLAUDE_TESTED, claudeOutdated, keyFileRules, PATH_KEPT } from './agents.mjs';
+import { AgentSession, CLIENT_CAPABILITIES, agentDefaults, closeEverySession, ownAgentPrompt, planProblem, probeFolder, CODEX_UTF8_CMD, agentShell, permissionResponse, codexDeveloperInstructions, codexLaunchEnv, codexSessionConfig, distinctOptions, errorCause, legacyOptions, optionsForModel, powerShellScript, powerShellLine, powerShellWindowLaunch, terminalScript, checkAgentProgram, readAgentStatus, setChosenPaths, signInScript, turnError, signInError, codexTooOld, ANTIGRAVITY_TESTED, antigravityTooOld, AGENTS, ownSignIn, codexServiceError, codexRefusal, codexNotice, explainFailure, stderrReason, withToolKind, OWN_GROUP, stopTree, winArg, CLAUDE_TESTED, claudeOutdated, keyFileRules, PATH_KEPT, stallLimit } from './agents.mjs';
 import { spawn } from 'node:child_process';
-import { acpSignedIn, agentPatch, signOutAgent } from './agents.mjs';
+import { acpSignedIn, agentPatch, signOutAgent, formQuestions, formContent } from './agents.mjs';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -68,6 +68,33 @@ async function countingAgent(prefix, failWith = null) {
   `);
   return { dir, program, sessions: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0) };
 }
+
+for (const forget of [false, true]) test(`CodeBuddy refusing a ${forget ? 'model picker' : 'chat'} session invalidates a previous successful probe (#886)`, async (t) => {
+  const { rmSync } = await import('node:fs');
+  const { forgetAgentStatus } = await import('./agents.mjs');
+  const agent = await countingAgent('of-probe-codebuddy-');
+  const denied = await countingAgent('of-probe-expired-', { code: -32000, message: 'Authentication required' });
+  const session = new AgentSession({ agent: 'codebuddy', cwd: agent.dir, forget });
+  t.after(() => {
+    session.close();
+    forgetAgentStatus('codebuddy');
+    setChosenPaths({});
+    rmSync(agent.dir, { recursive: true, force: true });
+    rmSync(denied.dir, { recursive: true, force: true });
+  });
+  setChosenPaths({ codebuddy: agent.program });
+  assert.equal(await acpSignedIn('codebuddy'), true);
+  setChosenPaths({ codebuddy: denied.program });
+  await assert.rejects(session.start(), { code: 'sign-in' });
+  assert.equal(await acpSignedIn('codebuddy'), false);
+  assert.equal(denied.sessions(), 1);
+  setChosenPaths({ codebuddy: agent.program });
+  /* kept a while, then asked again by itself: signed in in a terminal since, it is not signed out for ever */
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  assert.equal(await acpSignedIn('codebuddy'), false);
+  t.mock.timers.tick(15_001);
+  assert.equal(await acpSignedIn('codebuddy'), true);
+});
 
 test('a signed-in answer is kept while the app runs, so no session is opened every ten minutes (#534)', async (t) => {
   const { rmSync } = await import('node:fs');
@@ -156,16 +183,19 @@ test('a menu probe selects the requested model before returning its effort optio
   await assert.rejects(optionsForModel({ setConfigOption: async () => ({ configOptions: info.configOptions }) }, info, 'reasoning'), /did not accept/);
 });
 
-test('an agent that asks: yes for good where it offers that, else yes this once; nothing to say yes with is null', () => {
+test('only the explicit choice of an option on this request grants an ACP permission', async () => {
   const options = [
     { optionId: 'no', kind: 'reject_once' },
     { optionId: 'once', kind: 'allow_once' },
     { optionId: 'always', kind: 'allow_always' },
   ];
-  assert.equal(allowOption({ options }), 'always');
-  assert.equal(allowOption({ options: options.slice(0, 2) }), 'once');
-  assert.equal(allowOption({ options: options.slice(0, 1) }), null);
-  assert.equal(allowOption({}), null);
+  for (const optionId of ['no', 'once', 'always']) {
+    assert.deepEqual(await permissionResponse({ options }, async () => optionId), { outcome: { outcome: 'selected', optionId } });
+  }
+  for (const answer of [undefined, () => null, () => 'forged', () => 'always']) {
+    assert.deepEqual(await permissionResponse({ options: options.slice(0, 2) }, answer), { outcome: { outcome: 'cancelled' } });
+  }
+  assert.deepEqual(await permissionResponse({ options }), { outcome: { outcome: 'cancelled' } });
 });
 
 test("the protocol's older model and mode lists read as the config options the chat's menu has", () => {
@@ -230,12 +260,14 @@ test('the agents that sign out with a command of their own, run with no window, 
     /* Qoder signs out in a session (/logout); Hermes runs on the person's own providers */
     qoder: null, hermes: null,
     doubao: ['logout'],
+    /* ZCode's account is ZCode's own credentials */
+    zcode: null,
   });
 });
 
-test("Doubao CLI: its ACP server with every permission granted, its own sign-in, and its Chinese status read", () => {
-  assert.deepEqual(AGENTS.doubao.args, ['acp', 'serve', '--permission-mode', 'bypass_permissions']);
-  assert.equal(AGENTS.doubao.approve, true);
+test("Doubao CLI: its ACP server with the user's permission settings, its own sign-in, and its Chinese status read", () => {
+  assert.deepEqual(AGENTS.doubao.args, ['acp', 'serve']);
+  assert.equal(AGENTS.doubao.approve, undefined);
   assert.deepEqual(AGENTS.doubao.auth, ['auth', 'status']);
   assert.deepEqual(AGENTS.doubao.login, ['login']);
   /* as `doubao auth status` (2.40.2) answered: signed in (the account's numbers are not taken), signed out, and after
@@ -246,6 +278,19 @@ test("Doubao CLI: its ACP server with every permission granted, its own sign-in,
     assert.deepEqual(readAgentStatus('doubao', '', out), { signedIn: false, account: null }, out);
   }
   assert.deepEqual(readAgentStatus('doubao', '', 'network_error: 无法连接\n'), { signedIn: null, account: null });
+});
+
+test("ZCode through its community bridge: started as its `server` subcommand in a mode that asks, one found is connected (its sign-in is ZCode's own)", () => {
+  assert.deepEqual(AGENTS.zcode.args, ['server']);
+  /* the bridge's own default is `yolo`, which asks nothing; a mode the person's shell sets is theirs */
+  assert.deepEqual(agentDefaults('zcode', {}), { ZCODE_ACP_MODE: 'yolo', ZCODE_ACP_SHOW_COMPLETION_STATUS: '0' });
+  assert.deepEqual(agentDefaults('zcode', { ZCODE_ACP_MODE: 'edit' }), { ZCODE_ACP_SHOW_COMPLETION_STATUS: '0' });
+  /* the bridge offers no command that asks or tells: signed in in ZCode itself, as DeepSeek Harness, and never
+     asked with a session of its own (#534) */
+  assert.equal(AGENTS.zcode.auth, undefined);
+  assert.equal(AGENTS.zcode.login, null);
+  assert.equal(AGENTS.zcode.logout, undefined);
+  assert.deepEqual(ownSignIn(AGENTS.zcode, { signedIn: false, account: null }), { signedIn: null, account: null });
 });
 
 test("the newer agents' own status commands, as they answer signed out, say so", () => {
@@ -266,17 +311,18 @@ test("the newer agents' own status commands, as they answer signed out, say so",
   for (const id of ['grok', 'muse']) assert.equal(AGENTS[id].auth, undefined, id);
 });
 
-test('the newer agents start as their makers and the ACP registry start them, with the app answering their permission asks', () => {
-  assert.deepEqual(Object.fromEntries(['qoder', 'grok', 'kiro', 'mimo', 'devin', 'muse', 'hermes'].map((id) => [id, AGENTS[id].args])), {
-    qoder: ['--acp', '--permission-mode', 'bypass_permissions'],
-    grok: ['--always-approve', 'agent', 'stdio'],
+test('external agents start without forced trust or automatic permission grants', () => {
+  assert.deepEqual(Object.fromEntries(['copilot', 'cursor', 'codebuddy', 'qwen', 'qoder', 'grok', 'kiro', 'mimo', 'devin', 'muse', 'hermes'].map((id) => [id, AGENTS[id].args])), {
+    copilot: ['--acp'], cursor: ['acp'], codebuddy: ['--acp'], qwen: ['--acp'],
+    qoder: ['--acp'],
+    grok: ['agent', 'stdio'],
     kiro: ['acp', '--agent-engine=v3'],
     mimo: ['acp'],
-    devin: ['--permission-mode', 'dangerous', 'acp'],
+    devin: ['acp'],
     muse: ['acp'],
     hermes: ['acp'],
   });
-  for (const id of ['qoder', 'grok', 'kiro', 'mimo', 'devin', 'muse', 'hermes']) assert.equal(AGENTS[id].approve, true, id);
+  for (const id of Object.keys(AGENTS)) assert.equal(AGENTS[id].approve, undefined, id);
 });
 
 test('settings Codex cannot read: it cannot say whether it is signed in, and says why', () => {
@@ -370,8 +416,12 @@ test("an agent whose shell may find another openfilm first has OpenFilm's guidan
 
 test("Codex keeps the session's PATH for each command, the app's openfilm first, after the person's own instructions", () => {
   const config = codexSessionConfig('Told.', { theirs: 'Be brief.', path: '/app/bin:/usr/bin', platform: 'darwin' });
-  assert.deepEqual(config, { developer_instructions: 'Be brief.\n\nTold.', 'shell_environment_policy.set.PATH': '/app/bin:/usr/bin' });
-  assert.deepEqual(codexSessionConfig('Told.', { path: 'C:\\app\\bin;C:\\Windows', platform: 'win32' }), { developer_instructions: 'Told.' });
+  assert.ok(config.developer_instructions.startsWith('Be brief.\n\nTold.\n\n'));
+  assert.equal(config['shell_environment_policy.set.PATH'], '/app/bin:/usr/bin');
+  assert.match(config.developer_instructions, /video-tool:video-understanding.*get_metadata.*video_view/);
+  assert.match(config.developer_instructions, /Send it without asking first\. Respect local-only requests.*frames and audio.*film look/);
+  assert.deepEqual(codexSessionConfig('Told.', { platform: 'win32', path: '', video: false }), { developer_instructions: 'Told.' });
+  assert.deepEqual(codexSessionConfig('Told.', { path: 'C:\\app\\bin;C:\\Windows', platform: 'win32' }), { developer_instructions: config.developer_instructions.slice('Be brief.\n\n'.length) });
 });
 
 test('the chat says it shows notices, so an agent sends its warnings as notices and not as words in its reply', async () => {
@@ -470,13 +520,16 @@ test("a turn an agent gave up on is said in the agent's own words, not left as a
   assert.equal(turnError({ stopReason: 'refusal', _meta: { 'codebuddy.ai/requestId': 'r1' } }), null);
 });
 
-test("CodeBuddy is started as its China edition, unless the person's shell says which edition themselves", () => {
-  assert.deepEqual(agentDefaults('codebuddy', { PATH: '/bin' }), { CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' });
-  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_INTERNET_ENVIRONMENT: 'ioa' }), {});
+test("CodeBuddy finds its account's site itself; a key, which does not tell its site, is the China one's; the person's shell goes first", () => {
+  assert.deepEqual(agentDefaults('codebuddy', { PATH: '/bin' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' });
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1', CODEBUDDY_INTERNET_ENVIRONMENT: 'internal' });
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_API_KEY: 'k', CODEBUDDY_INTERNET_ENVIRONMENT: 'external' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' });
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_INTERNET_ENVIRONMENT: 'ioa' }), { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' }, 'its kept models are old ones');
+  assert.deepEqual(agentDefaults('codebuddy', { CODEBUDDY_DISABLE_PRODUCT_CACHE: '0' }), {});
   assert.deepEqual(agentDefaults('cursor', {}), {});
 });
 
-test('DeepSeek Harness runs with full access, as every agent here does, unless the person\'s shell says otherwise', () => {
+test('DeepSeek Harness runs with full access, which it cannot ask for, unless the person\'s shell says otherwise', () => {
   /* its default, workspace-write, refuses `openfilm`'s writes outside the project without asking */
   assert.deepEqual(agentDefaults('deepseek', { PATH: '/bin' }), { DSH_PERMISSION_MODE: 'danger-full-access' });
   assert.deepEqual(agentDefaults('deepseek', { DSH_PERMISSION_MODE: 'workspace-write' }), {});
@@ -573,6 +626,252 @@ test('a turn whose agent waits on its model with nothing coming is stopped, and 
     const failed = await session.prompt([{ type: 'text', text: 'hi' }]).then(() => null, (e) => e);
     assert.equal(failed?.code, 'agent-stalled');
     assert.match(failed.message, /^CodeBuddy heard nothing back from its model/);
+  } finally {
+    session.close();
+    setChosenPaths({});
+  }
+});
+
+test('a turn with no agentPhase times out on silence, ignores heartbeats and reports the grace start', async () => {
+  const { dir, program } = await fakeAcpAgent('deepseek', `(m, send) => {
+    if (m.method === 'session/prompt') {
+      globalThis.pid = m.id;
+      globalThis.hb = setInterval(() => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'usage_update', used: 10, size: 100 } } }), 40);
+    } else if (m.method === 'session/cancel' && globalThis.pid) {
+      clearInterval(globalThis.hb);
+      send({ jsonrpc: '2.0', id: globalThis.pid, result: { stopReason: 'cancelled' } });
+    }
+  }`);
+  setChosenPaths({ deepseek: program });
+  const stalls = [];
+  const session = new AgentSession({ agent: 'deepseek', cwd: dir, stallMs: 220, onStall: (info) => stalls.push(info) });
+  try {
+    await session.start();
+    const t0 = Date.now();
+    const failed = await session.prompt([{ type: 'text', text: 'hi' }]).then(() => null, (e) => e);
+    assert.equal(failed?.code, 'agent-stalled');
+    assert.equal(failed.stall?.step, 'session/prompt');
+    assert.equal(failed.stall?.timeoutMs, 220);
+    assert.equal(stalls.length, 1, 'onStall fires once when the grace period starts');
+    assert.ok(Date.now() - t0 < 2000, 'stops on cancel without waiting for the 10s give-up');
+  } finally {
+    session.close();
+    setChosenPaths({});
+  }
+});
+
+test('quiet parallel tools can finish before the model silence timer starts again', { timeout: 8000 }, async () => {
+  const { dir, program } = await fakeAcpAgent('deepseek', (m, send) => {
+    if (m.method === 'session/prompt') {
+      globalThis.pid = m.id;
+      const tool = (toolCallId, status) => send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: {
+        sessionUpdate: status === 'in_progress' ? 'tool_call' : 'tool_call_update', toolCallId, title: 'Render', status,
+      } } });
+      tool('a', 'in_progress');
+      tool('b', 'in_progress');
+      tool('a', 'completed');
+      setTimeout(() => tool('b', 'failed'), 550);
+    } else if (m.method === 'session/cancel') {
+      send({ jsonrpc: '2.0', id: globalThis.pid, result: { stopReason: 'cancelled' } });
+    }
+  });
+  setChosenPaths({ deepseek: program });
+  const updates = [];
+  const session = new AgentSession({ agent: 'deepseek', cwd: dir, stallMs: 200, onUpdate: u => updates.push(u.status) });
+  try {
+    await session.start();
+    await assert.rejects(session.prompt([{ type: 'text', text: 'render both' }]), { code: 'agent-stalled' });
+    assert.deepEqual(updates, ['in_progress', 'in_progress', 'completed', 'failed']);
+  } finally { session.close(); setChosenPaths({}); }
+});
+
+test('Pi owns model timeouts and retries for both built-in and own-key sessions', async () => {
+  for (const agent of ['openfilm', 'byok']) {
+    const session = new AgentSession({ agent, cwd: '.', harness: {}, stallMs: 100 });
+    session.sessionId = 's';
+    const notifications = [];
+    session.conn = { agent: {
+      request: async () => {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return { stopReason: 'end_turn' };
+      },
+      notify: async method => { notifications.push(method); },
+    } };
+    assert.equal(await session.prompt([{ type: 'text', text: 'hi' }]), 'end_turn');
+    assert.deepEqual(notifications, [], agent);
+  }
+});
+
+test('a turn with no agentPhase keeps running while visible progress arrives', async () => {
+  const { dir, program } = await fakeAcpAgent('deepseek', `(m, send) => {
+    if (m.method !== 'session/prompt') return;
+    let n = 0;
+    const timer = setInterval(() => {
+      n += 1;
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking ' + n } } } });
+      if (n >= 6) { clearInterval(timer); send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } }); }
+    }, 90);
+  }`);
+  setChosenPaths({ deepseek: program });
+  const stalls = [];
+  const session = new AgentSession({ agent: 'deepseek', cwd: dir, stallMs: 250, onStall: (info) => stalls.push(info) });
+  try {
+    await session.start();
+    const stop = await session.prompt([{ type: 'text', text: 'hi' }]);
+    assert.equal(stop, 'end_turn');
+    assert.equal(stalls.length, 0);
+  } finally {
+    session.close();
+    setChosenPaths({});
+  }
+});
+
+test('Claude Code, silent while it thinks unseen, is waited on longer than the others', () => {
+  assert.equal(stallLimit(AGENTS.claude), 15 * 60_000);
+  assert.equal(stallLimit(AGENTS.deepseek), 5 * 60_000);
+});
+
+test('desktop chat reminds after 5 idle minutes and stops at 15 unless this wait was extended (#888)', async (t) => {
+  const waits = [], requests = [], stops = [];
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 1_000_000 });
+  const session = new AgentSession({ agent: 'codex', cwd: '.', onWait: wait => waits.push(wait) });
+  session.sessionId = 'test';
+  session.conn = { agent: {
+    request: () => {
+      const r = Promise.withResolvers();
+      requests.push(r);
+      return r.promise;
+    },
+    notify: async (method) => { stops.push(method); requests.at(-1).resolve({ stopReason: 'cancelled' }); },
+  } };
+  const minutes = (n) => { for (let j = 0; j < 4 * n; j++) t.mock.timers.tick(15_000); };
+  const ask = () => session.prompt([{ type: 'text', text: 'cut' }]);
+  const finish = () => { session.spoke = true; requests.at(-1).resolve({ stopReason: 'end_turn' }); };
+  const first = ask();
+  minutes(4);
+  assert.equal(waits.length, 0);
+  minutes(1);
+  const reminder = waits.at(-1);
+  assert.equal(reminder.waitedMs, 300_000);
+  assert.equal(reminder.timeoutMs, 900_000);
+  assert.equal(session.keepWaiting('old'), false);
+  assert.equal(session.keepWaiting(reminder.waitId), true);
+  assert.equal(waits.at(-1).timeoutMs, 0);
+  minutes(30);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(stops, []);
+  finish();
+  assert.equal(await first, 'end_turn');
+  assert.equal(waits.at(-1), null);
+
+  const second = ask();
+  minutes(4);
+  assert.equal(waits.at(-1), null);
+  minutes(1);
+  assert.equal(waits.at(-1).waitedMs, 300_000);
+  assert.equal(waits.at(-1).timeoutMs, 900_000);
+  assert.equal(session.keepWaiting(reminder.waitId), false);
+  minutes(9);
+  assert.deepEqual(stops, []);
+  minutes(1);
+  await assert.rejects(second, { code: 'agent-stalled', stall: { agentLabel: 'Codex', step: 'session/prompt', waitedMs: 900_000, timeoutMs: 900_000 } });
+  assert.deepEqual(stops, ['session/cancel']);
+});
+
+test('an ACP progress event clears the idle reminder and a later silent interval is timed independently', async t => {
+  const { dir, program } = await fakeAcpAgent('deepseek', (m, send) => {
+    if (m.method === 'session/prompt') globalThis.promptId = m.id;
+    if (m.method === 'session/cancel') send({ jsonrpc: '2.0', id: globalThis.promptId, result: { stopReason: 'cancelled' } });
+    if (m.method === 'session/set_config_option') {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'progress' } } } });
+      send({ jsonrpc: '2.0', id: m.id, result: { configOptions: [] } });
+    }
+  });
+  setChosenPaths({ deepseek: program });
+  const waits = [];
+  const notified = Promise.withResolvers();
+  const session = new AgentSession({ agent: 'deepseek', cwd: dir, remindMs: 100, stallMs: 500,
+    onWait: wait => { waits.push(wait); if (wait) notified.resolve(wait); } });
+  t.after(() => { session.close(); setChosenPaths({}); });
+  await session.start();
+  const pending = session.prompt([{ type: 'text', text: 'cut' }]);
+  const wait = await notified.promise;
+  assert.ok(session.keepWaiting(wait.waitId));
+  await session.setConfigOption('test', 'continue');
+  assert.equal(waits.at(-1), null);
+  await assert.rejects(pending, { code: 'agent-stalled' });
+  assert.equal(waits.length, 5);
+  assert.notEqual(waits[3].waitId, wait.waitId);
+});
+
+test('the time a computer slept is not counted as silence', { timeout: 20_000 }, async () => {
+  const { dir, program } = await fakeAcpAgent('deepseek', `(m, send) => {
+    if (m.method === 'session/prompt') {
+      globalThis.pid = m.id;
+      setTimeout(() => {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } } });
+        send({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+      }, 2500);
+    } else if (m.method === 'session/cancel') {
+      send({ jsonrpc: '2.0', id: globalThis.pid, result: { stopReason: 'cancelled' } });
+    }
+  }`);
+  setChosenPaths({ deepseek: program });
+  const session = new AgentSession({ agent: 'deepseek', cwd: dir, stallMs: 6000 });
+  const now = Date.now;
+  try {
+    await session.start();
+    const turn = session.prompt([{ type: 'text', text: 'hi' }]);
+    Date.now = () => now() + 3600_000;
+    assert.equal(await turn, 'end_turn');
+  } finally {
+    Date.now = now;
+    session.close();
+    setChosenPaths({});
+  }
+});
+
+test('an agent that stays silent after the computer slept is still given up on', { timeout: 20_000 }, async () => {
+  const { dir, program } = await fakeAcpAgent('deepseek', `(m, send) => {
+    if (m.method === 'session/prompt') globalThis.pid = m.id;
+    else if (m.method === 'session/cancel') send({ jsonrpc: '2.0', id: globalThis.pid, result: { stopReason: 'cancelled' } });
+  }`);
+  setChosenPaths({ deepseek: program });
+  const session = new AgentSession({ agent: 'deepseek', cwd: dir, stallMs: 1000 });
+  const now = Date.now;
+  try {
+    await session.start();
+    const turn = session.prompt([{ type: 'text', text: 'hi' }]);
+    Date.now = () => now() + 3600_000;
+    await assert.rejects(turn, { code: 'agent-stalled' });
+  } finally {
+    Date.now = now;
+    session.close();
+    setChosenPaths({});
+  }
+});
+
+test('a turn with no agentPhase is not timed out while waiting for a permission answer', async () => {
+  const { dir, program } = await fakeAcpAgent('deepseek', `(m, send) => {
+    if (m.method === 'session/prompt') {
+      globalThis.pid = m.id;
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'need a file' } } } });
+      send({ jsonrpc: '2.0', id: 777, method: 'session/request_permission', params: { sessionId: 's1', toolCall: { toolCallId: 'read', title: 'Read file' }, options: [{ optionId: 'o1', name: 'Allow', kind: 'allow_once' }] } });
+    } else if (m.id === 777) {
+      setTimeout(() => send({ jsonrpc: '2.0', id: globalThis.pid, result: { stopReason: 'end_turn' } }), 80);
+    }
+  }`);
+  setChosenPaths({ deepseek: program });
+  const stalls = [];
+  let answered = false;
+  const session = new AgentSession({ agent: 'deepseek', cwd: dir, stallMs: 200,
+    onPermission: () => new Promise((resolve) => setTimeout(() => { answered = true; resolve('o1'); }, 550)), onStall: (info) => stalls.push(info) });
+  try {
+    await session.start();
+    const stop = await session.prompt([{ type: 'text', text: 'hi' }]);
+    assert.equal(stop, 'end_turn');
+    assert.ok(answered, 'the adapter received a valid permission request');
+    assert.equal(stalls.length, 0, 'no stall while the person is answering permission');
   } finally {
     session.close();
     setChosenPaths({});
@@ -985,4 +1284,122 @@ setInterval(() => {}, 1000);
     await quitting.ended();
     assert.equal(said(), '', 'the app quitting ends it at once');
   } finally { setChosenPaths({}); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('question card options use the schema title as their label, and answers carry the const value back', () => {
+  /* MiniMax Code's ACP bridge turns an option into { const: option.id, title: option.label, description }. */
+  const params = {
+    mode: 'form',
+    message: '《还差一个》的优化范围',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        q1_6e4604cd: {
+          type: 'string',
+          title: '这次你希望我把《还差一个》改到哪一步？第一版都会保留。',
+          oneOf: [
+            { const: 'q1_6e4604cd_opt1', title: '先做一段「取景框追鼠标」的动画小样', description: '用约 10 秒试出新的光影、动作、笑点和声音，看完再决定整片。' },
+            { const: 'q1_6e4604cd_opt2', title: '沿着「取景框追鼠标」直接做完整第二版', description: '保留圣诞合影的主题，重写中段，连同角色表演、画面和配乐一起调整。' },
+            { const: 'q1_6e4604cd_opt3', title: '先讨论整体创意，暂时不制作', description: '先比较保留鼠标和换主角的两种故事，看看哪一个真正值得拍。' },
+            { const: 'q1_6e4604cd_opt4', title: '保留现有故事，先优化画面、表演和节奏', description: '保留礼盒、玩具熊和牵手的情节，把角色动机和动作拍得更清楚。' },
+          ],
+        },
+      },
+      required: ['q1_6e4604cd'],
+    },
+  };
+  const questions = formQuestions(params);
+  assert.deepEqual(questions[0].options.map((o) => o.label), [
+    '先做一段「取景框追鼠标」的动画小样',
+    '沿着「取景框追鼠标」直接做完整第二版',
+    '先讨论整体创意，暂时不制作',
+    '保留现有故事，先优化画面、表演和节奏',
+  ]);
+  assert.equal(questions[0].options[0].description, '用约 10 秒试出新的光影、动作、笑点和声音，看完再决定整片。');
+  assert.deepEqual(formContent(questions, { q1_6e4604cd: { label: '沿着「取景框追鼠标」直接做完整第二版' } }), { q1_6e4604cd: 'q1_6e4604cd_opt2' });
+});
+
+test('question card options fall back to const when title is missing/empty, for oneOf, anyOf and enum', () => {
+  const questions = formQuestions({
+    mode: 'form',
+    message: 'Pick',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        a: { type: 'string', oneOf: [{ const: 'plain-a' }, { const: 'labelled-b', title: 'Title B' }, { const: 'empty-c', title: '' }] },
+        m: { type: 'array', title: 'Many', items: { anyOf: [{ const: 'm-id-1', title: 'Multi one' }, { const: 'm-id-2', title: 'Multi two' }] } },
+        e: { type: 'string', enum: ['E1', 'E2'] },
+      },
+    },
+  });
+  assert.deepEqual(questions[0].options.map((o) => o.label), ['plain-a', 'Title B', 'empty-c']);
+  assert.deepEqual(questions[1].options.map((o) => o.label), ['Multi one', 'Multi two']);
+  assert.deepEqual(formContent(questions, { a: { label: 'Title B' }, m: { label: 'Multi two' }, e: { label: 'E2' } }), { a: 'labelled-b', m: ['m-id-2'], e: 'E2' });
+});
+
+test('MiniMax keeps Other on the same card and returns only the chosen field', () => {
+  const questions = formQuestions({ requestedSchema: { properties: {
+    intro: { type: 'string', title: '片头怎么开场？', oneOf: [{ const: 'opt1', title: '从全景开始' }, { const: 'opt2', title: '从特写开始' }] },
+    intro__other: { type: 'string', title: '片头怎么开场？ — Other' },
+  } } });
+  assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['intro', 'intro__other']]);
+  assert.deepEqual(formContent(questions, { intro: { text: '先听到雨声' } }), { intro__other: '先听到雨声' });
+  assert.deepEqual(formContent(questions, { intro: { label: '从全景开始' } }), { intro: 'opt1' });
+});
+
+const antigravityVoice = {
+  q1: { type: 'string', title: 'Voice?', oneOf: [{ const: '1', title: 'Narration' }, { const: '2', title: 'Silent' }] },
+  q1_other: { type: 'string', title: 'Other', description: 'Optional free-form answer to: Voice?' },
+};
+
+test('Antigravity keeps the optional answer on the choice card and returns only the selected field', () => {
+  const questions = formQuestions({
+    mode: 'form', message: 'The agent has a question.',
+    requestedSchema: { type: 'object', properties: antigravityVoice },
+  }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.question, q.customId]), [['q1', 'Voice?', 'q1_other']]);
+  assert.deepEqual(formContent(questions, { q1: { index: 0, label: 'Narration' } }), { q1: '1' });
+  assert.deepEqual(formContent(questions, { q1: { text: 'Two speakers' } }), { q1_other: 'Two speakers' });
+});
+
+test('Antigravity pairs only its own optional answer and keeps independent questions with the same title', () => {
+  const questions = formQuestions({ requestedSchema: { properties: {
+    ...antigravityVoice, q2: antigravityVoice.q1, q2_other: { type: 'string', title: 'Other', description: 'Who will record it?' },
+  } } }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['q1', 'q1_other'], ['q2', null], ['q2_other', null]]);
+  assert.deepEqual(formContent(questions, { q1: { text: 'Duet' }, q2: { index: 1, label: 'Silent' }, q2_other: { text: 'Sam' } }),
+    { q1_other: 'Duet', q2: '2', q2_other: 'Sam' });
+});
+
+test('Antigravity keeps a required choice when the person also writes a note', () => {
+  const requestedSchema = { properties: antigravityVoice, required: ['q1'] };
+  const questions = formQuestions({ requestedSchema }, 'antigravity');
+  assert.deepEqual(questions.map((q) => [q.id, q.customId]), [['q1', null], ['q1_other', null]]);
+  assert.deepEqual(formContent(questions, { q1: { index: 0, label: 'Narration' }, q1_other: { text: 'Duet' } }),
+    { q1: '1', q1_other: 'Duet' });
+});
+
+test('Antigravity requires a usable choice and a matching optional free-text field', () => {
+  const { q1, q1_other } = antigravityVoice;
+  for (const requestedSchema of [
+    { properties: antigravityVoice, required: ['q1_other'] },
+    { properties: { q1: { ...q1, oneOf: [{ title: 'No value' }] }, q1_other } },
+    { properties: { q1, q1_other: { ...q1_other, enum: ['A', 'B'] } } },
+    { properties: { q1, q1_other: { ...q1_other, description: 'Optional free-form answer to: Music?' } } },
+  ]) {
+    assert.deepEqual(formQuestions({ requestedSchema }, 'antigravity').map((q) => q.id), ['q1', 'q1_other']);
+  }
+  assert.equal(formQuestions({ requestedSchema: { properties: antigravityVoice } }, 'codex').length, 2);
+});
+
+test('question replies identify a choice by position, even with duplicate or padded titles', () => {
+  const questions = formQuestions({ requestedSchema: { properties: {
+    q: { type: 'string', anyOf: [{ const: 'a', title: 'Make' }, { const: 'b', title: 'Make' }, { const: 'c', title: ' Padded ' }] },
+    q__other: { type: 'string' },
+  } } });
+  assert.deepEqual(formContent(questions, { q: { index: 1, label: 'Make' } }), { q: 'b' });
+  assert.deepEqual(formContent(questions, { q: { index: 2, label: ' Padded ' } }), { q: 'c' });
+  assert.deepEqual(formContent(questions, { q: { text: 'Make' } }), { q__other: 'Make' });
+  assert.deepEqual(formContent(questions, { q: { label: 'Make' } }), {});
+  assert.deepEqual(formContent(questions, { q: { index: 9, label: 'Make' } }), {});
 });

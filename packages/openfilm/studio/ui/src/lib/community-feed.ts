@@ -49,16 +49,17 @@ export const feedApi = {
   },
 };
 
-/* how many there are in all of each, and how many of the newest the index carries; none while it carries them all */
-let totals: { films?: number; posts?: number; head: number } = { head: 0 };
+/* The two requests finish independently. An unpaged index must not clear the other one's cursor. */
+let totals: Partial<Record<FeedKind, { total: number; head: number }>> = {};
 
 /**
  * What Studio said of how many there are past the index (`more` beside the films or the posts it gave): kept, so the
  * lists know there is more to read. @param more `{ films?, posts?, head }`, absent while the index carries them all
  */
 export function heardTotals(kind: FeedKind, more: { films?: number; posts?: number; head?: number } | null | undefined): void {
-  const total = kind === 'films' ? more?.films : more?.posts;
-  totals = { ...totals, [kind]: typeof total === 'number' ? total : undefined, head: more?.head ?? (more ? totals.head : 0) };
+  const total = more?.[kind];
+  if (typeof total === 'number') totals[kind] = { total, head: more?.head ?? totals[kind]?.head ?? 0 };
+  else delete totals[kind];
   heard.add(kind);
   /* a maker's page opened before it was known */
   for (const key of [...waitingOwners]) {
@@ -73,7 +74,10 @@ const heard = new Set<FeedKind>();
 const waitingOwners = new Set<string>();
 
 /** Whether there are more of `kind` than the index carries. */
-export const pastHead = (kind: FeedKind): boolean => totals.head > 0 && (totals[kind] ?? 0) > totals.head;
+export function pastHead(kind: FeedKind): boolean {
+  const index = totals[kind];
+  return !!index && index.head > 0 && index.total > index.head;
+}
 
 /* those read past the head, by key, for every list */
 const extra = { films: new Map<string, Example>(), posts: new Map<string, CommunityTutorial>() };
@@ -112,7 +116,7 @@ export const filmsLeft = (): boolean => pastHead('films') && filmsCursor !== 'en
 export function moreFilms(): Promise<void> {
   if (!filmsLeft()) return Promise.resolve();
   const started = generation;
-  filmsReading ??= feedApi.page<Example>({ kind: 'films', sort: 'new', cursor: filmsCursor ?? String(totals.head), limit: 30 })
+  filmsReading ??= feedApi.page<Example>({ kind: 'films', sort: 'new', cursor: filmsCursor ?? String(totals.films!.head), limit: 30 })
     .then((page) => {
       if (generation !== started) return;
       filmsCursor = page.next ?? 'end';
@@ -164,9 +168,11 @@ export async function byIds(kind: FeedKind, ids: readonly string[]): Promise<voi
  * (`on`); null while the first page is read. `more()` reads the next; `done` once none are left. Each read is kept for
  * every list too (an article opened from here is found).
  */
-export function usePostPages(on: boolean, sort: PostSort, within: TopWithin, board: string | null): { posts: CommunityTutorial[] | null; more: () => void; done: boolean } {
-  const era = useCommunityIndexEra();
-  const [state, setState] = React.useState<{ key: string; posts: CommunityTutorial[]; next: string | null; reading: boolean }>({ key: '', posts: [], next: '0', reading: false });
+export function usePostPages(on: boolean, sort: PostSort, within: TopWithin, board: string | null): { posts: CommunityTutorial[] | null; more: () => void; done: boolean; failed: boolean } {
+  // Notify the view when the index changes. Appending a page also notifies subscribers, but
+  // only a new server generation (in key) or a change of filters should restart pagination.
+  useCommunityIndexEra();
+  const [state, setState] = React.useState<{ key: string; posts: CommunityTutorial[]; next: string | null; reading: boolean; failed?: boolean }>({ key: '', posts: [], next: '0', reading: false });
   const key = on ? `${sort}|${sort === 'top' ? within : ''}|${board ?? ''}|${generation}` : '';
   const reading = React.useRef<string | null>(null);
   const read = React.useCallback((from: { posts: CommunityTutorial[]; next: string | null }) => {
@@ -174,7 +180,7 @@ export function usePostPages(on: boolean, sort: PostSort, within: TopWithin, boa
     const at = `${key}@${from.next}`;
     if (reading.current === at) return;
     reading.current = at;
-    setState((s) => (s.key === key ? { ...s, reading: true } : s));
+    setState((s) => (s.key === key ? { ...s, reading: true, failed: false } : s));
     void feedApi.page<CommunityTutorial>({ kind: 'posts', sort, within, board, cursor: from.next, limit: 30 }).then((page) => {
       add('posts', page.items);
       setState((s) => {
@@ -182,19 +188,20 @@ export function usePostPages(on: boolean, sort: PostSort, within: TopWithin, boa
         const have = new Set(from.posts.map(postKey));
         return { key, posts: [...from.posts, ...page.items.filter((p) => !have.has(postKey(p)))], next: page.next, reading: false };
       });
-    }, () => setState((s) => (s.key === key ? { ...s, reading: false } : s))).finally(() => { if (reading.current === at) reading.current = null; });
+    }, () => setState((s) => (s.key === key ? { ...s, reading: false, failed: true } : s))).finally(() => { if (reading.current === at) reading.current = null; });
   }, [on, key, sort, within, board]);
   /* asked anew: the first page */
   React.useEffect(() => {
     if (!on) return;
     setState({ key, posts: [], next: '0', reading: true });
     read({ posts: [], next: '0' });
-  }, [on, key, era]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [on, key, read]);
   const now = state.key === key ? state : null;
   return {
     posts: !on ? null : now && (now.posts.length || !now.reading) ? now.posts : null,
     more: () => { if (now && !now.reading) read(now); },
     done: !on || (now ? now.next === null : false),
+    failed: Boolean(now?.failed),
   };
 }
 
@@ -230,7 +237,7 @@ export function useNearEnd(fn: () => void, on: boolean, count: number): React.Re
 
 /** For tests: everything kept here forgotten. */
 export function forgetFeed(): void {
-  totals = { head: 0 };
+  totals = {};
   heard.clear();
   waitingOwners.clear();
   extra.films.clear();

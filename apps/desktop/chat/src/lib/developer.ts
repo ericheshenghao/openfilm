@@ -1,7 +1,7 @@
 /**
  * Settings → Developer, as the chat follows it: `logs` on, each turn shows its full log (components/TurnLog.tsx);
  * `changes` on (unless turned off), what each turn changed in the files, under its reply (components/FileChangesList).
- * The app keeps the choice; Studio's Settings switches it.
+ * The app keeps the choice; Settings switches it, for Chat and Studio alike: a conversation is the same in both.
  */
 import React from 'react';
 import { app, type DeveloperPrefs } from '../app-bridge';

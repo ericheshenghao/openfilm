@@ -2,6 +2,7 @@
  * Exports run on this machine, in Studio's server (plugins/film/server/exports.mjs): the dialog queues them, the tray
  * follows them (the project's event stream says every change of a job), cancels them, and opens what they made.
  */
+import { receipt } from './keepsake-live.ts';
 import type { FilmFrameFill, FilmFrameId } from './film-frame';
 import type { ExportQuality, ExportVideoCodec } from './export-spec';
 
@@ -19,8 +20,8 @@ export type NleAlpha = 'auto' | 'png' | 'prores' | 'prores4444';
 export type ExportRequest = { range?: [number, number]; ranges?: [number, number][]; label?: string; name?: string } & (
   /* `bitrate`: the picture's bits a second, held on the processor, in place of `quality` (a delivery's rate or size);
      `maxrate`: its peaks (a size's are held to its bitrate) */
-  | (Framing & { kind: 'video'; codec: ExportVideoCodec; hardware?: boolean; shortEdge?: number; fps: number; quality?: ExportQuality; bitrate?: number; maxrate?: number; audio: boolean;
-    clip?: string; scale?: number; preset?: string; sidecar?: 'srt' | 'vtt'; sidecarTracks?: 'visible'; loudness?: number;
+  | (Framing & { kind: 'video'; codec: ExportVideoCodec; hdr?: 'hlg'; hardware?: boolean; shortEdge?: number; fps: number; quality?: ExportQuality; bitrate?: number; maxrate?: number; audio: boolean;
+    clip?: string; scale?: number; preset?: string; sidecar?: 'srt' | 'vtt' | 'txt'; timecodes?: boolean; sidecarTracks?: 'visible'; loudness?: number;
     /** a cover of the film (`covers/<name>`) drawn as the first frame (h264 and hevc) */
     cover?: string })
   | (Framing & { kind: 'gif'; width: number; fps: number })
@@ -29,7 +30,7 @@ export type ExportRequest = { range?: [number, number]; ranges?: [number, number
   | (Framing & { kind: 'stills'; as?: 'files' | 'zip'; format: 'png' | 'jpg'; shortEdge: number; at?: number[] })
   | (Framing & { kind: 'poster'; format: 'png' | 'jpg'; shortEdge: number; at?: number })
   | { kind: 'subtitles'; format: 'srt' | 'vtt'; sidecarTracks?: 'visible' }
-  | { kind: 'subtitles'; format: 'txt'; sidecarTracks?: never }
+  | { kind: 'subtitles'; format: 'txt'; timecodes?: boolean; sidecarTracks?: never }
   | (Framing & { kind: 'slides'; format: 'pptx' | 'pdf'; shortEdge: number; at?: number[] })
   /* for an editing program: an XML and media folder; `media: 'link'` points at the sources where they are instead of cloning them */
   | { kind: 'nle'; format?: 'xml' | 'fcpxml' | 'otio' | 'jianying' | 'capcut'; fps: number; audio: 'clips' | 'stems'; media?: 'copy' | 'link';
@@ -63,8 +64,10 @@ export interface ExportJob {
   /** What the dialog called it ("YouTube", "ProRes 4444", "Full mix"…); empty for an export asked elsewhere. */
   label: string;
   kind: ExportRequest['kind'];
+  /** The queued timeline is fixed. Its source files are still read during export. */
+  timelineCaptured?: boolean;
   /** Use the requested format to explain a draft fallback, even when the job has no display label. */
-  ask?: { kind: ExportRequest['kind']; format?: string };
+  ask?: { kind: ExportRequest['kind']; format?: string; timelines?: readonly string[] };
   status: ExportJobStatus;
   phase: ExportPhase | null;
   phaseAt?: number | null;
@@ -110,12 +113,12 @@ export interface ExportJob {
   timelineFailure?: 'noAudio' | 'outsideTimeline' | 'emptyTimeline';
   /** An unavailable stream selected on a clip in an editing-project export. */
   missingAudioTrack?: { clip: string; source: string; requested: number; available: number };
-  /** A media source the editing project could not carry. */
-  pageReadyFailure?: { clip: string; source: string };
+  /** The page could not register its frame function or finish loading. */
+  pageReadyFailure?: { clip: string; source: string; reason?: 'script' | 'missingScript' | 'timeout' };
   /** A pooled renderer stopped on this NLE clip, optionally at a known instant on the individual render clock. */
   rendererClipFailure?: { clip: string; source: string; renderTime?: number };
   pageFrameFailure?: { clip: string; source: string; time: number };
-  unavailableMedia?: { clip: string; source: string; reason: 'location' | 'missing' | 'unreadable' | 'noAudio' | 'trimPastEnd' };
+  unavailableMedia?: { clip: string; source: string; reason: 'location' | 'missing' | 'unreadable' | 'noAudio' | 'trimPastEnd' | 'probeStart' | 'probeParse'; probeDetail?: string };
   /** The frames are drawn without a graphics chip (no driver that reaches it): the export is slow. */
   software?: boolean;
   /** Shared browser limit selected for an editing-project export. */
@@ -137,6 +140,7 @@ export interface ExportCapabilities {
   h264VideoToolbox?: boolean;
   h264EncoderChoice?: boolean;
   hevcEncoderChoice?: boolean;
+  hevcHlg?: boolean;
   proresEncoderChoice?: boolean;
   hevc: boolean;
   /** HEVC held to a bitrate (libx265) */
@@ -166,6 +170,11 @@ export function listExports(projectId: string, includeHistory = false): Promise<
   return call(`${endpoint(projectId)}?view=${includeHistory ? 'history' : 'queue'}`, { cache: 'no-store' });
 }
 
+/** The exports of the project's other timelines, since Studio started: a page shows them beside its own. */
+export function listTimelineExports(projectId: string): Promise<{ exports: ExportJob[] }> {
+  return call(`${endpoint(projectId)}?view=timelines`, { cache: 'no-store' });
+}
+
 export function exportSettings(projectId: string, signal: AbortSignal): Promise<{ folder: string; can: ExportCapabilities; drafts: { jianying: boolean; capcut: boolean } }> {
   return call(`${endpoint(projectId)}?view=settings`, { signal, cache: 'no-store' });
 }
@@ -188,19 +197,35 @@ export async function probeFps(projectId: string, path: string): Promise<number 
 
 /** Queue exports, all or none. `folder`: where to write them (absolute, or ~/…); missing = the default folder. */
 export async function startExports(projectId: string, jobs: readonly ExportRequest[], folder?: string, filmRev?: string): Promise<ExportJob[]> {
+  const record = receipt(projectId);
+  let queue: ((jobs: ExportJob[]) => void) | undefined;
+  record?.((session) => {
+    const snapshots = jobs.map((ask) => session.capture(ask));
+    queue = (results) => results.forEach((job, index) => session.queue(job.id, snapshots[index] ?? null, jobs[index]));
+  });
   const body = await call<{ exports: ExportJob[] }>(endpoint(projectId), { method: 'POST', json: { jobs, folder, filmRev } });
+  record?.(() => queue?.(body.exports));
   return body.exports;
 }
 
 /** A failed export asked again as it was, to the same folder and name: it goes on from the parts it finished. Asked
  * twice, the export it was asked again as. */
 export async function exportAgain(projectId: string, jobId: string): Promise<ExportJob> {
+  const record = receipt(projectId);
+  let queued: ((job: ExportJob) => void) | undefined;
+  record?.((session) => { queued = session.retry(jobId); });
   const body = await call<{ export: ExportJob }>(`${endpoint(projectId)}/${encodeURIComponent(jobId)}/again`, { method: 'POST', json: {} });
+  record?.(() => queued?.(body.export));
   return body.export;
 }
 
 export async function cancelExport(projectId: string, jobId: string): Promise<void> {
   await call(`${endpoint(projectId)}/${encodeURIComponent(jobId)}`, { method: 'DELETE' });
+}
+
+/** A stalled foreground seek can briefly share the video decoder with this job. */
+export async function notifyExportSeek(projectId: string, jobId: string): Promise<void> {
+  await call(`${endpoint(projectId)}/${encodeURIComponent(jobId)}/seeking`, { method: 'POST', json: {} });
 }
 
 /** Show the export's file in the system's file manager. */

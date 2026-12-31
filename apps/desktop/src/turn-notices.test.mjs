@@ -67,3 +67,24 @@ test('export completion reminders are a separate explicit choice in the Mac pref
   assert.equal(readPreferences(dir).notifyExports, true);
   assert.equal(readPreferences(dir).notify, false);
 });
+
+test('desktop preferences ignore old agent timers on disk and from the renderer', async t => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { readPreferences, registerChatIpc } = await import('./chat-ipc.mjs');
+  const dataDir = mkdtempSync(join(tmpdir(), 'of-wait-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const file = join(dataDir, 'preferences.json');
+  const defaults = readPreferences(dataDir);
+  writeFileSync(file, JSON.stringify({ agentWaitMinutes: 0, agentReminderMinutes: 2, notify: true }));
+  assert.deepEqual(readPreferences(dataDir), { ...defaults, notify: true });
+
+  const handlers = new Map();
+  registerChatIpc({ handle: (name, fn) => handlers.set(name, fn) }, {
+    trusted: () => true, dataDir, tell: () => {}, log: () => {},
+  });
+  const prefs = await handlers.get('desktop:prefs:set')({}, { agentWaitMinutes: 30, agentReminderMinutes: 10, changes: false });
+  assert.deepEqual(prefs, { ...defaults, notify: true, changes: false });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), prefs);
+});

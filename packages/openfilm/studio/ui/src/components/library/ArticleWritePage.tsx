@@ -1,6 +1,6 @@
 /**
  * Writing an article (Write article in the Posts page's box, or Publish ▾ Post), laid out as it will be read (library/
- * ArticlePage) and as X's article editor (River, 2026-12-05: the cover at the top, in the reading page and here): its
+ * ArticlePage; River, 2026-12-05: the cover at the top, in the reading page and here): its
  * cover at the top of the column (none yet, its place to add one: a press, or a picture dropped on it), a title, a line
  * of what it is about if they like, then its blocks (library/ArticleBlockEditor). A cover is a picture of the author's
  * own (picked, dropped or from a link: library/ArticleCoverPicker); one published with none is read as words. With no
@@ -9,7 +9,7 @@
  * own), Import (Markdown, a web page, Word, Notion's export), Preview (the page as it will read) and Publish, the one
  * way out: a window over the page (closed by its × or Esc, nothing in it
  * lost) with the post as Posts will show it, its cover, More options (the language it is written in, its other
- * languages, tags, licence, what changed); no board or topic to choose, as the Posts show none (River, 2026-12-05), the word that it is the author's (said once, then
+ * languages, tags, licence, what changed); the kind of post and an optional film, the word that it is the author's (said once, then
  * remembered), what still stops it in one line, and Publish; on its way, how far it is. Published, the page becomes
  * the article's own.
  *
@@ -35,8 +35,9 @@ import { usePublicMaker } from '@/lib/community-profiles';
 import { showPluginsLine } from '@/lib/plugins-window';
 import { askPublishKind, takeAskedBoard } from '@/lib/community-share';
 import { ago } from './CommunitySocial';
+import { filmEntry, useFilms } from '@/lib/film-pages';
 import { ARTICLE_TYPES, articleAgain, postKind, refreshArticles, tutorialsApi, type ArticleType } from '@/lib/community-tutorials';
-import { AUDIO_EXT, MEDIA_PATH, VIDEO_EXT, articleSlug, docToMarkdown, mediaOf, plainText, type DocBlock } from '@/lib/article-doc';
+import { AUDIO_EXT, MEDIA_PATH, VIDEO_EXT, oversizedArticleVideo, articleSlug, docToMarkdown, mediaOf, plainText, type DocBlock } from '@/lib/article-doc';
 import { importFile } from '@/lib/article-import';
 import { translateArticle } from '@/lib/article-translate';
 import { TranslateError } from '@/lib/community-tutorials';
@@ -55,17 +56,18 @@ import { ArticleMark, nameIsHandle } from './ArticlesPage';
 import { MakerMark } from './CommunityHome';
 import { MakerPicture } from './WorkPage';
 import { ContextMenu } from '../ContextMenu';
+import { Choose } from './social/Choose';
 import { Toast, useToast } from '../Toast';
 import type { ArticleEditor } from './article-blocks';
 import styles from './ArticleWritePage.module.css';
 
-const ArticleBlockEditor = React.lazy(() => import('./ArticleBlockEditor'));
+import { ArticleBlockEditor } from './article-block-editor-load';
 
 /** An article being written, as this computer keeps it. */
 interface ArticleDraft {
   /** its name in the Community once it was shared (its next version keeps it) */
   name: string | null;
-  title: string; about: string; type: ArticleType; tags: string; license: 'CC0-1.0' | 'CC-BY-4.0';
+  title: string; about: string; type: ArticleType; film?: string; tags: string; license: 'CC0-1.0' | 'CC-BY-4.0';
   /** its cover, `pictures/<sha256>.jpg`; none: a post of words only */
   cover: string | null;
   /** the default cover it is (lib/article-covers), when it is one */
@@ -122,7 +124,7 @@ function clearDraft(of: string | null) {
   try { localStorage.removeItem(draftAt(of)); if (!of) localStorage.removeItem(OLD_DRAFT_AT); } catch { /* off */ }
 }
 
-/* new posts' drafts, as Reddit keeps them: each 发帖 starts a new one, and those written before wait in the Drafts
+/* new posts' drafts: each 发帖 starts a new one, and those written before wait in the Drafts
    menu, the latest first (twenty at most). The one draft kept before there were many is the first of them. */
 const DRAFTS_AT = 'openfilm.post-drafts';
 interface KeptDraft { id: string; at: number; draft: Partial<ArticleDraft> }
@@ -156,6 +158,7 @@ export function draftMediaUrl(path: string): string {
 
 /** A picture, clip or sound put into the article, kept by Studio: → what the article names it by. */
 export async function keepArticleMedia(file: File): Promise<string> {
+  if (oversizedArticleVideo(file)) throw new RangeError('article-video');
   if (file.type.startsWith('video/') || VIDEO_EXT.test(file.name) || file.type.startsWith('audio/') || AUDIO_EXT.test(file.name)) {
     const kept = await tutorialsApi.keepMedia(file);
     return `pictures/${kept.id}.${kept.ext}`;
@@ -164,7 +167,7 @@ export async function keepArticleMedia(file: File): Promise<string> {
   return `pictures/${(await tutorialsApi.keepPicture(file)).id}.jpg`;
 }
 
-/** Autosizing words: a title or a line, as Notion's page heads are. */
+/** Words in a box that grows with them: a title or a line. */
 function Words({ value, onChange, placeholder, className, max, onEnter }: { value: string; onChange: (v: string) => void; placeholder: string; className: string; max: number; onEnter?: () => void }) {
   const ref = React.useRef<HTMLTextAreaElement>(null);
   React.useLayoutEffect(() => { const el = ref.current; if (el) { el.style.height = '0px'; el.style.height = `${el.scrollHeight}px`; } }, [value]);
@@ -311,6 +314,13 @@ export function ArticleWritePage({ of = null, start = null }: { of?: string | nu
     return () => { live = false; };
   }, [opening, of]);
   const me = you.who?.profile?.name ?? null;
+  const films = useFilms(dialog && (w.type === 'review' || w.type === 'making-of') ? undefined : null);
+  const entries = new Map((films ?? []).flatMap(film => {
+    const id = filmEntry(film);
+    if (!id || (w.type === 'making-of' && film.owner !== me)) return [];
+    return [[id, film.title + ' · @' + film.owner] as const];
+  }));
+  if (w.film && !entries.has(w.film)) entries.set(w.film, w.film.replace(/^example:/, '@'));
   /* signed in with no Community page yet: one made for them (a name of OpenFilm's picking, theirs to change), once */
   const [making, setMaking] = React.useState(false);
   const madeOnce = React.useRef(false);
@@ -324,10 +334,16 @@ export function ArticleWritePage({ of = null, start = null }: { of?: string | nu
   const signIn = () => askSignIn('publish', { then: () => { you.read(); setDialog(true); } });
   const profile = usePublicMaker(me ?? '');
 
+  const showUploadError = toast.showError;
   const upload = React.useCallback(async (file: File) => {
     try { return await keepArticleMedia(file); }
-    catch (e) { toast.showError(e instanceof Error && e.message === 'kind' ? t('articleEditor.kindRefused') : t('articleEditor.uploadFailed')); throw e; }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    catch (e) {
+      showUploadError(e instanceof RangeError && e.message === 'article-video'
+        ? t('articleEditor.videoLarge').replace('{size}', `${Math.ceil(file.size / 1024 ** 2).toLocaleString(language)} MiB`)
+        : e instanceof Error && e.message === 'kind' ? t('articleEditor.kindRefused') : t('articleEditor.uploadFailed'));
+      throw e;
+    }
+  }, [language, t, showUploadError]);
   const resolve = React.useCallback(async (url: string) => draftMediaUrl(url), []);
 
   /* the cover: one of the defaults (kept as any picture is), a picture of one's own, or one from a link, each shown in
@@ -424,7 +440,7 @@ export function ArticleWritePage({ of = null, start = null }: { of?: string | nu
         return [code, { title: v.title.trim(), about: v.about.trim() || excerptOf(plainText(v.blocks)), ...(words.trim() ? { body: words, doc: { v: 1, blocks: v.blocks } } : {}) }];
       }));
       return tutorialsApi.share({
-        language: writtenIn, agreed: true, name, title: w.title.trim(), about: w.about.trim() || excerptOf(plainText(w.blocks)), body, type: w.type,
+        language: writtenIn, agreed: true, name, title: w.title.trim(), about: w.about.trim() || excerptOf(plainText(w.blocks)), body, type: w.type, ...(w.film ? { film: w.film } : {}),
         tags: w.tags.split(/[,，、#\s]+/).map((x) => x.trim()).filter(Boolean).slice(0, 8), license: w.license,
         ...(cover ? { cover: MEDIA_PATH.exec(cover)![1]!, ...(w.coverStyle ? { coverDrawn: true } : {}) } : {}), pictures: all.filter((p) => p !== cover).map((p) => ({ id: MEDIA_PATH.exec(p)![1]!, as: p })),
         doc: { v: 1, blocks: w.blocks },
@@ -635,6 +651,18 @@ export function ArticleWritePage({ of = null, start = null }: { of?: string | nu
                       <button type="button" onClick={openCovers} disabled={coverBusy} data-cover-choose="">{t(w.cover ? 'articleEditor.changeCover' : 'articleEditor.coverChoose')}</button>
                     </div>
                   </div></div>
+                <label className={styles.field}><span>{t('articleEditor.postType')}</span>
+                  <Choose label={t('articleEditor.postType')} value={w.type} disabled={sending}
+                    choices={ARTICLE_TYPES.map(value => ({ value, label: t(`articleEditor.post_${value}`) }))}
+                    onPick={value => set({ type: value as ArticleType, film: undefined })} />
+                </label>
+                {w.type === 'making-of' || w.type === 'review' || w.film ? (
+                  <label className={styles.field}><span>{t('articleEditor.relatedFilm')}</span>
+                    <Choose label={t('articleEditor.relatedFilm')} value={w.film ?? ''} disabled={sending}
+                      choices={[{ value: '', label: t('articleEditor.noFilm') }, ...[...entries].map(([value, label]) => ({ value, label }))]}
+                      onPick={value => set({ film: value || undefined })} />
+                  </label>
+                ) : null}
                 <button type="button" className={styles.more} aria-expanded={more} onClick={() => setMore((m) => !m)} data-article-more="">
                   {t('articleEditor.moreOptions')}<ChevronDown size={14} aria-hidden />
                 </button>

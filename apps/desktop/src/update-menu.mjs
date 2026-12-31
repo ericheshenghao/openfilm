@@ -27,7 +27,7 @@ export function createManualUpdateCheck({ controller, showMessage, focusWindow, 
       const version = state.availableVersion ?? '';
       if (state.status === 'installing') return;
       if (state.status === 'current') {
-        await say({ type: 'info', message: fill(words.upToDate), detail: fill(state.channel === 'beta' ? words.betaVersion : words.version, { version: state.version }) });
+        await say({ type: 'info', message: fill(words.upToDate), detail: fill(state.isBetaBuild ? words.betaVersion : words.version, { version: state.version }) });
       } else if (state.status === 'ready') {
         focusWindow();
         const { response } = await say({
@@ -37,6 +37,13 @@ export function createManualUpdateCheck({ controller, showMessage, focusWindow, 
         if (response !== 0) return;
         const result = await controller.restart();
         if (!result.ok && words.errors[result.error]) await say({ type: 'warning', message: words.notRestarting, detail: error(result.error) });
+      } else if (state.manual && state.status === 'available') {
+        focusWindow();
+        const { response } = await say({
+          type: 'info', message: fill(words.available, { version }), detail: words.availableDetail,
+          buttons: [words.download, words.later], defaultId: 0, cancelId: 1,
+        });
+        if (response === 0) await controller.restart();
       } else if (['checking', 'available', 'downloading', 'staging'].includes(state.status)) {
         const progress = state.status === 'downloading' && state.progress ? ` (${Math.round(state.progress)}%)` : '';
         await say({ type: 'info', message: `${fill(words.downloading, { version })}${progress}`, detail: words.downloadingDetail });

@@ -11,7 +11,7 @@ import { providerOrder, type OwnProvider, type ProviderVerb, type ProvidersState
 
 export type Pays = 'key' | 'credits' | 'free';
 /** One way a model can be run: who runs it (`via`), its id there, who pays, whether it can run now. */
-export interface Way { via: string; model: string; pays: Pays; ready: boolean; spec?: import('./make').ModelSpec }
+export interface Way { via: string; model: string; pays: Pays; ready: boolean; spec?: import('./make').ModelSpec; /** below its maker's price for a time; null: it is not; undefined: the service does not say */ offer?: import('./home-cards').Offer | null }
 /** A model, one per model whoever runs it: `key` is `<maker>/<its id there>`; its ways, the person's own key first. */
 export interface CatalogModel { key: string; name: string; maker: string; ways: Way[]; recommended?: true; clones?: 'also' | 'only'; dialogue?: true }
 /** What a kind of media is made with now: a model and the way it runs (`via` null: it cannot run now), turned off, or nothing. */
@@ -24,6 +24,25 @@ export const CREDITS = 'openfilm';
 
 /** A model's key from who runs it and its id there (catalog.mjs `keyOf`). */
 export const keyOf = (via: string, model?: string | null) => (!model ? via : via === CREDITS ? model : `${via}/${model}`);
+
+/** A catalog key starts with the service, which may run many brands. Match the model family across services
+ * and versions, including the same key paid for with credits. A service listed on its own keeps its mark. */
+export function modelBrand(key: string): string | null {
+  const [service = '', ...parts] = key.replace(/^openfilm\//, '').split('/');
+  const model = parts.at(-1);
+  if (!model) return service;
+  if (/^(?:doubao-)?(?:seedance|seedream|seed-audio|omnihuman)\b/.test(model)) return 'bytedance';
+  if (/^(?:happy-?)?wan\b/.test(model)) return 'wan';
+  if (/^(?:hailuo|minimax-h3)\b/.test(model)) return 'hailuo';
+  if (/^gemini-nano-banana\b/.test(model)) return 'nanobanana';
+  if (/^(?:gpt-image|whisper)\b/.test(model)) return 'openai';
+  if (/^lyria\d*\b/.test(model)) return 'google';
+  if (parts.some(id => id.startsWith('stable-audio-'))) return 'stability';
+  const family = model.split('-')[0]!;
+  if (['kling', 'muse', 'heygen', 'grok', 'flux', 'gemini', 'luma', 'sync', 'qwen'].includes(family)) return family;
+  // These services publish their own models under the same brand.
+  return ['cartesia', 'doubao', 'elevenlabs', 'fishaudio', 'inworld', 'mimo', 'openai'].includes(service) ? service : null;
+}
 
 /** The way that runs `entry` now: the first ready one, or (`via`) only that one when it is ready. */
 export const wayOf = (entry: CatalogModel, via?: string | null) => entry.ways.find((w) => w.ready && (!via || w.via === via)) ?? null;
@@ -75,14 +94,14 @@ const kindOf = (verb: string) => (verb === 'voice' ? 'tts' : verb === 'web-fetch
 /**
  * A kind's models by service, as a model menu lists them: the connected services (OpenFilm's own first), each with its
  * models; then those not connected (the recommended first: lib/providers providerOrder), whose models connecting would
- * bring.
+ * bring. A model a newer one took the place of is not listed; what already makes with it shows it (shownPickOf).
  * `filter`: only the models a place can use.
  */
 export function menuGroupsOf(state: ProvidersState | null, verb: string, filter?: (model: MenuModel) => boolean) {
   const kind = kindOf(verb);
   const order = providerOrder((state?.providers ?? []).filter((p) => p.verbs.includes(kind)));
   const group = (p: OwnProvider) => {
-    const named = (p.models[kind] ?? []).map((m) => ({ id: m.id, name: m.name, ...(m.spec ? { spec: m.spec } : {}) }));
+    const named = (p.models[kind] ?? []).filter((m) => !m.legacy).map((m) => ({ id: m.id, name: m.name, ...(m.spec ? { spec: m.spec } : {}) }));
     const models: MenuModel[] = named.length ? named : [{ id: '', name: p.name }];
     return { id: p.id, name: p.name, models: filter ? models.filter(filter) : models };
   };

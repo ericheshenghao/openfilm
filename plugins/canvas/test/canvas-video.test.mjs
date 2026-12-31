@@ -348,12 +348,14 @@ test('a canvas video uploads in place and keeps its frame while playing, renamin
     await highlighted.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('[data-work-mode="canvas"]').count(), 1);
     /* the drawer elsewhere (the Library's files, then another kind): shown in Assets is this film's media again */
-    await library.locator('[data-rail-line="library:all"]').click();
+    const files = library.locator('[data-library-tab="files"]');
+    await files.click();
+    assert.equal(await files.getAttribute('aria-pressed'), 'true');
     await library.getByRole('button', { name: 'Effects', exact: true }).click();
     await reveal.click();
     await highlighted.waitFor();
-    assert.equal(await library.getByRole('button', { name: 'Media', exact: true }).getAttribute('aria-pressed'), 'true');
-    assert.equal(await library.locator('[data-rail-line="project"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await files.getAttribute('aria-pressed'), 'false');
+    assert.equal(await library.locator('[data-library-tab="project"]').getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('[data-work-mode="canvas"]').count(), 1);
 
     // Simulate a decoder refusing the original even though the codec check considers WebM playable.
@@ -403,10 +405,20 @@ test('a canvas video uploads in place and keeps its frame while playing, renamin
       }))));
       throw new Error(`Timeline video did not mount: ${JSON.stringify(diagnostics)}`, { cause: error });
     });
-    assert.ok(await timelineVideo.evaluate((v) => v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || new Promise((done) => {
-      v.addEventListener('loadeddata', () => done(true), { once: true });
-      window.setTimeout(() => done(false), 5000);
-    })));
+    // When the compatibility copy is ready the player can swap the film iframe.
+    // Check the current video's decoded frame instead of waiting on the old element.
+    const deadline = Date.now() + 5000;
+    let ready = false;
+    while (!ready && Date.now() < deadline) {
+      try {
+        ready = await timelineVideo.evaluate(v => v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA,
+          undefined, { timeout: Math.max(1, deadline - Date.now()) });
+      } catch (error) {
+        if (!/Frame was detached|Execution context was destroyed/.test(String(error))) throw error;
+      }
+      if (!ready) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(ready, 'the active timeline video has a decodable frame');
     assert.deepEqual(errors, []);
   } finally {
     releaseUpload?.();

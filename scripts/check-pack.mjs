@@ -14,10 +14,13 @@
  *   node scripts/check-pack.mjs
  */
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
+import { verifyPackageNotices } from './package-notices.mjs';
+import { modelWeights } from './model-weights.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const PACKAGES = [
@@ -26,6 +29,9 @@ const PACKAGES = [
 
 /** What a published package never holds. */
 const FORBIDDEN = [
+  [/^library\/(pairs|voices)\//, 'a voice sample without redistribution clearance'],
+  [modelWeights, 'a model weight file'],
+  [/^models\/(?!vision\/(?:README\.md|licenses\/[^/]+\.txt)$)/, 'model data outside the license notices'],
   [/(^|\/)(test|tests|fixtures?|__fixtures__)\//, 'a test folder'],
   [/\.test\.[cm]?[jt]sx?$/, 'a test'],
   [/(^|\/)tsconfig[^/]*\.json$/, 'a tsconfig'],
@@ -38,7 +44,17 @@ const FORBIDDEN = [
 
 const problems = [];
 const problem = (pkg, text) => problems.push(`${pkg}: ${text}`);
-const tar = (args) => execFileSync('tar', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+const tar = (args, encoding = 'utf8') => execFileSync('tar', args, { encoding, maxBuffer: 64 * 1024 * 1024 });
+
+// The release can be built on a Mac, so inspect the PE header without
+// executing the Windows helper. Reject stubs, Git LFS pointers and DLLs.
+function windowsX64Program(bytes) {
+  if (bytes.length < 64 || bytes.readUInt16LE(0) !== 0x5a4d) return false;
+  const pe = bytes.readUInt32LE(0x3c);
+  return pe >= 64 && pe + 26 <= bytes.length && bytes.readUInt32LE(pe) === 0x4550 &&
+    bytes.readUInt16LE(pe + 4) === 0x8664 && (bytes.readUInt16LE(pe + 22) & 0x2002) === 2 &&
+    bytes.readUInt16LE(pe + 24) === 0x20b;
+}
 
 /**
  * The repository's own faces of a package, which its tarball need not hold: the page side of Studio and of making
@@ -71,8 +87,11 @@ try {
     const dest = join(tmp, name.replace(/[@/]/g, '_'));
     execFileSync('pnpm', ['pack', '--pack-destination', dest], { cwd: pkgDir, stdio: ['ignore', 'ignore', 'inherit'], shell: process.platform === 'win32' });
     const tgz = join(dest, readdirSync(dest).find((f) => f.endsWith('.tgz')));
-    const files = tar(['-tzf', tgz]).trim().split('\n').map((f) => f.replace(/^package\//, ''));
-    const read = (file) => tar(['-xzOf', tgz, `package/${file}`]);
+    // Windows bsdtar terminates each entry with CRLF. Keep file names
+    // byte-for-byte intact apart from the line ending and package prefix.
+    console.log('Tarball SHA-256: ' + createHash('sha256').update(readFileSync(tgz)).digest('hex'));
+    const files = tar(['-tzf', tgz]).split(/\r?\n/).filter(Boolean).map((f) => f.replace(/^package\//, ''));
+    const read = (file, encoding = 'utf8') => tar(['-xzOf', tgz, `package/${file}`], encoding);
     const manifest = JSON.parse(read('package.json'));
 
     console.log(`\n${manifest.name}@${manifest.version}: ${files.length} files`);
@@ -91,6 +110,29 @@ try {
     for (const file of pointedAt(manifest)) if (!listed.has(file)) problem(name, `package.json points at ${file}, which is not in the package`);
 
     if (name === 'openfilm') {
+      const doubao = JSON.parse(read('plugins/doubao/plugin.json')).extensions['dev.openfilm'].service;
+      for (const voice of doubao.libraryVoices ?? []) {
+        if (voice.sample?.startsWith('pairs/') && !listed.has('library/' + voice.sample)) {
+          problem(name, 'missing local podcast preview advertised by Doubao: ' + voice.sample);
+        }
+      }
+      if (manifest.license !== 'MIT') problem(name, 'expected MIT for OpenFilm');
+      verifyPackageNotices((file) => listed.has(file) ? read(file, null) : null);
+
+      // These are loaded dynamically. The JS fallback can mask a broken package.
+      for (const file of ['src/hevc-index.wasm', 'src/hevc-index.win32-x64.node', 'plugins/film/lib/hevc-preview-surfaces.mjs']) {
+        if (!listed.has(file)) problem(name, `missing HEVC preview dependency ${file}`);
+      }
+      const helper = 'src/native-preview/openfilm-preview.exe';
+      if (manifest.exports?.['./kernel/native-preview'] !== `./${helper}`) problem(name, 'incorrect native preview export');
+      if (!listed.has(helper) || !windowsX64Program(read(helper, null))) problem(name, `missing or invalid x64 helper ${helper}`);
+      // Exports are made without these two as well, only slower: nothing else says that one is missing. Never without what
+      // the libraries in them ask to be passed on.
+      for (const kind of ['compose', 'grade']) {
+        const drawing = `src/native-${kind}/openfilm-${kind}.exe`, notices = `src/native-${kind}/NOTICE.txt`;
+        if (!listed.has(drawing) || !windowsX64Program(read(drawing, null))) problem(name, `missing or invalid x64 helper ${drawing}`);
+        if (!listed.has(notices)) problem(name, `missing ${notices}, the licenses of the libraries in ${drawing}`);
+      }
       const packed = JSON.parse(read('product.json'));
       const official = JSON.parse(readFileSync(join(pkgDir, 'product.official.json'), 'utf8'));
       if (!isDeepStrictEqual(packed, official)) problem(name, 'product.json in the package is not product.official.json');

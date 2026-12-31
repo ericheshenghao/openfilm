@@ -1,10 +1,11 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { renameWithRetry } from '../../../packages/openfilm/src/media-tools.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MediaError, frame, loudness, loudnessOf, mixLoudness, peakCounter, poster, probe, probedBefore, soundOf, soundsOfVideoFiles, strip, stripPicture, waveform } from '../../../packages/openfilm/studio/server/derived.mjs';
+import { MediaError, frame, loudness, loudnessOf, mixedWaveform, mixLoudness, peakCounter, poster, probe, probedBefore, roomIn, sceneCuts, soundOf, soundsOfVideoFiles, strip, stripPicture, waveform } from '../../../packages/openfilm/studio/server/derived.mjs';
 import { soundOnly } from '../../../plugins/film/lib/film-doc.mjs';
 
 let root;
@@ -194,7 +195,7 @@ test('a picture file\'s poster is the picture itself, small: a JPEG\'s too, turn
   head.writeUInt16BE(0xffe1, 0);
   head.writeUInt16BE(exif.length + 2, 2);
   writeFileSync(join(root, 'assets', 'upright.jpg'), Buffer.concat([plain.subarray(0, 2), head, exif, plain.subarray(2)]));
-  assert.deepEqual(sizeOf(await poster(root, 'assets/upright.jpg')), [480, 768], 'turned upright, as a browser shows it');
+  assert.deepEqual(sizeOf(await poster(root, 'assets/upright.jpg')), [400, 640], 'turned upright, as a browser shows it, and made no larger than it is');
   /* and its size is said as it is shown */
   const [plainFacts, uprightFacts] = [await probe(root, 'assets/photo.jpg'), await probe(root, 'assets/upright.jpg')];
   assert.deepEqual([plainFacts.width, plainFacts.height, plainFacts.duration], [640, 400, undefined]);
@@ -212,6 +213,71 @@ test('waveform: loud where the tone is, silent after', { skip: !hasFfmpeg && 'no
   assert.ok(peaks[10] > 0.05 && peaks[70] < 0.001, `${peaks[10]} ${peaks[70]}`);
 });
 
+test('waveform: detailed chunks seek in source time and keep adjacent clicks separate', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const rel = 'assets/clicks.wav';
+  const samples = new Int16Array(16 * 24000);
+  samples[15 * 24000 - 1] = 12;
+  samples[15 * 24000 + 24] = 1000;
+  samples[15 * 24000 + 96] = 500;
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', '-', join(root, rel)], { input: Buffer.from(samples.buffer) });
+  const overview = await waveform(root, rel);
+  assert.equal(overview.peaks.length, 16 * 40);
+  assert.equal(overview.peakMs, 25);
+  assert.equal(overview.chunkSeconds, 15);
+  assert.ok(overview.peaks[599] > 0 && overview.peaks[599] < 0.001);
+  const [first, last, again] = await Promise.all([0, 1, 1].map((chunk) => waveform(root, rel, 1, { chunk })));
+  assert.deepEqual(again, last);
+  assert.equal(first.peakMs, 1);
+  assert.equal(first.peaks.length, 15000);
+  assert.equal(first.peaks.at(-1), overview.peaks[599]);
+  assert.equal(last.peaks.length, 1000);
+  assert.deepEqual(last.peaks.slice(0, 6), [0, 0.03052, 0, 0, 0.01526, 0]);
+  assert.deepEqual(await waveform(root, rel), overview);
+  for (const chunk of [-1, 1.5, NaN, Infinity]) {
+    await assert.rejects(waveform(root, rel, 1, { chunk }), (e) => e instanceof MediaError && e.status === 400);
+  }
+});
+
+test('waveform: delayed sound stays on the video clock across the first detail boundary', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const rel = 'assets/delayed.mov';
+  const samples = new Int16Array(16 * 24000);
+  for (const ms of [2200, 14800, 15250]) samples[ms * 24] = 24000;
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=s=64x64:r=10:d=17',
+    '-f', 's16le', '-ar', '24000', '-ac', '1', '-i', '-', '-af', 'asetpts=PTS+0.5/TB',
+    '-c:v', 'libx264', '-c:a', 'pcm_s16le', join(root, rel)], { input: Buffer.from(samples.buffer) });
+  const [overview, first, second] = await Promise.all([null, 0, 1].map((chunk) => waveform(root, rel, 1, { chunk })));
+  const clicks = (wave) => wave.peaks.flatMap((p, i) => p > 0.1 ? [i * wave.peakMs] : []);
+  assert.deepEqual(clicks(overview), [2700, 15300, 15750]);
+  assert.equal(overview.duration, 16.5);
+  assert.equal(first.duration, 15);
+  assert.deepEqual(clicks(first), [2700]);
+  assert.deepEqual(clicks(second), [300, 750]);
+});
+
+test('waveform: a click just after a compressed chunk boundary survives seeking', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const samples = new Int16Array(16 * 48000);
+  samples[15001 * 48 + 12] = 30000;
+  for (const ext of ['mp3', 'm4a']) {
+    const rel = `assets/seek-click.${ext}`;
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 's16le', '-ar', '48000', '-ac', '1', '-i', '-', join(root, rel)], { input: Buffer.from(samples.buffer) });
+    const overview = await waveform(root, rel);
+    const detail = await waveform(root, rel, 1, { chunk: 1 });
+    const peak = overview.peaks[600];
+    assert.ok(peak > 0.1, ext);
+    assert.ok(Math.abs(detail.peaks[1] - peak) < 0.01, `${ext}: ${detail.peaks[1]} vs ${peak}`);
+  }
+});
+
+test('waveform: a short compound clip has fine detail at the source offset without requesting chunks', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const sound = { src: 'assets/tone.wav', at: 0.5, from: 0, to: 1, volume: 0.1, speed: 1 };
+  const wave = await mixedWaveform(root, [sound], 2);
+  assert.equal(wave.peaks.length, 2000);
+  assert.equal(wave.chunkSeconds, undefined);
+  assert.equal(wave.peaks[100], 0);
+  assert.ok(wave.peaks[750] > 0.005 && wave.peaks[750] < 0.02);
+  assert.equal(wave.peaks[1750], 0);
+});
+
 test('waveform: a recording longer than an hour (more samples than one read could hold) has its whole wave', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
   /* 75 minutes: a tone for the first minute and the last, silence between */
   execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=60:sample_rate=8000', '-f', 'lavfi', '-i', 'anullsrc=r=8000:cl=mono:d=4380',
@@ -223,17 +289,18 @@ test('waveform: a recording longer than an hour (more samples than one read coul
 });
 
 test('peaks counted a piece at a time are those of the whole, a piece ending inside a sample included', () => {
-  const samples = Int16Array.from({ length: 1000 }, (_, i) => Math.round(Math.sin(i / 7) * 30000 * (i < 500 ? 1 : 0.25)));
+  const samples = Int16Array.from({ length: 2900 }, (_, i) => Math.round(Math.sin(i / 7) * 30000 * (i < 1500 ? 1 : 0.25)));
   samples[3] = -32768;
   const bytes = Buffer.from(samples.buffer);
   const whole = peakCounter();
   whole.add(bytes);
   const pieces = peakCounter();
   for (let at = 0; at < bytes.length; at += 37) pieces.add(bytes.subarray(at, at + 37));
-  assert.deepEqual(pieces.done(), whole.done());
-  const { duration, peaks } = whole.done();
-  assert.equal(duration, 1000 / 8000);
-  assert.equal(peaks.length, 5, 'four whole windows of 200 samples and the last part of one');
+  const result = whole.done();
+  assert.deepEqual(pieces.done(), result);
+  const { duration, peaks } = result;
+  assert.equal(duration, samples.length / 24000);
+  assert.equal(peaks.length, 5, 'four whole windows of 600 samples and the last part of one');
   assert.equal(peaks[0], 1, 'the lowest sample is full scale');
   assert.ok(peaks[3] < 0.3, String(peaks[3]));
 });
@@ -277,6 +344,32 @@ test('a missing file is a 404, a file that is not media a 422', async () => {
   await assert.rejects(probe(root, 'assets/none.mp4'), (e) => e instanceof MediaError && e.status === 404);
   writeFileSync(join(root, 'assets', 'notes.mp4'), 'not a video');
   await assert.rejects(waveform(root, 'assets/notes.mp4'), (e) => e instanceof MediaError && (e.status === 422 || e.status === 501));
+});
+
+test('a folder moved away while something is being made of what is in it stays away: it does not stand there anew, empty', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const home = mkdtempSync(join(tmpdir(), 'of-derived-away-'));
+  const gone = join(home, 'gone');
+  await assert.rejects(roomIn(gone, '.openfilm', 'cache', 'posters'), (e) => e instanceof MediaError && e.status === 404);
+  assert.equal(existsSync(gone), false);
+  mkdirSync(gone);
+  for (let twice = 0; twice < 2; twice++) assert.equal(await roomIn(gone, join('.openfilm', 'cache'), 'posters'), join(gone, '.openfilm', 'cache', 'posters'));
+  assert.equal(existsSync(join(gone, '.openfilm', 'cache', 'posters')), true);
+
+  await Promise.all([0, 15, 30, 45, 60, 90, 120].map(async (after) => {
+    const here = join(home, `here ${after}`);
+    mkdirSync(here);
+    copyFileSync(join(root, 'assets', 'clip.mp4'), join(here, 'clip.mp4'));
+    const making = Promise.allSettled([poster(here, 'clip.mp4'), frame(here, 'clip.mp4', 1900, 320), strip(here, 'clip.mp4'), waveform(here, 'clip.mp4')]);
+    await new Promise((done) => { setTimeout(done, after); });
+    const away = join(home, `away ${after}`);
+    // Windows can deny the directory move while FFmpeg has a child open.
+    // Attempt at the original offset and retry only sharing violations.
+    if (process.platform === 'win32') await renameWithRetry(here, away, undefined, { delayMs: 15 });
+    else renameSync(here, away);
+    await making;
+    assert.ok(existsSync(join(away, 'clip.mp4')));
+    assert.equal(existsSync(here), false, `moved after ${after} ms`);
+  }));
 });
 
 /** Where the first loud sample of `file`'s sound is, in seconds (decoded by ffmpeg, as a browser decodes it). */
@@ -333,6 +426,8 @@ test('a recording with several sounds: probe counts them, and each has its own w
   const waves = [await waveform(root, 'assets/obs.mp4'), await waveform(root, 'assets/obs.mp4', 2), await waveform(root, 'assets/obs.mp4', 3)];
   const loudest = waves.map((w) => Math.max(...w.peaks));
   assert.ok(loudest[0] > 3 * loudest[1] && loudest[1] > 0.01 && loudest[2] === 0, `each its own: ${loudest}`);
+  const fine = await Promise.all([1, 2, 3].map((stream) => waveform(root, 'assets/obs.mp4', stream, { chunk: 0 })));
+  assert.deepEqual(fine.map((w) => Math.max(...w.peaks)), loudest);
   await assert.rejects(waveform(root, 'assets/obs.mp4', 4), (e) => e instanceof MediaError && e.status === 404);
   const [first, second, third] = [await loudness(root, 'assets/obs.mp4', 0, 2), await loudness(root, 'assets/obs.mp4', 0, 2, 2), await loudness(root, 'assets/obs.mp4', 0, 2, 3)];
   assert.ok(first.lufs > second.lufs + 10, `${first.lufs} against ${second.lufs}`);
@@ -343,4 +438,16 @@ test('a recording with several sounds: probe counts them, and each has its own w
   const level = (/** @type {string} */ file) => Number(/mean_volume: (-?[\d.]+) dB/.exec(spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' }).stderr)?.[1]);
   assert.ok(level(copies[0]) > level(copies[1]) + 10, `${level(copies[0])} against ${level(copies[1])}`);
   assert.equal(await soundOf(root, 'assets/obs.mp4', 4), null, 'a sound it does not hold');
+});
+
+test('hard cuts come back in source time and stay inside the trim', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
+  const file = 'assets/scenes.mp4';
+  execFileSync('ffmpeg', ['-v', 'error', ...['red', 'blue', 'white'].flatMap(color =>
+    ['-f', 'lavfi', '-i', `color=${color}:s=160x90:d=2:r=25`]),
+    '-filter_complex', '[0][1][2]concat=n=3:v=1:a=0', '-pix_fmt', 'yuv420p', join(root, file)]);
+  assert.deepEqual(await sceneCuts(root, file, 0.57, 5.5), [2, 4]);
+  assert.deepEqual(await sceneCuts(root, file, 2.5, 4.5), [4]);
+  assert.deepEqual(await sceneCuts(root, file, 2.5, 3.9), []);
+  await assert.rejects(sceneCuts(root, file, 1, 0), MediaError);
+  await assert.rejects(sceneCuts(root, file, 0, Infinity), MediaError);
 });

@@ -7,6 +7,7 @@ import { chromium } from 'playwright-core';
 import { filmHtml } from '../../plugins/film/lib/film-doc.mjs';
 import { openProject } from '../../packages/openfilm/studio/server/projects.mjs';
 import { startStudio } from '../../packages/openfilm/studio/server/server.mjs';
+import { signedInDesktop } from './community-account.mjs';
 
 test('project cards open on click and rename in place; desktop tabs keep switching and closing actions', { timeout: 60_000 }, async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'of-project-title-'));
@@ -24,7 +25,7 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
     await mkdir(recentRoot, { recursive: true });
     await writeFile(join(recentRoot, 'film.html'), filmHtml({ stage: { w: 1280, h: 720 }, tracks: [] }));
     await openProject(recentRoot);
-    studio = await startStudio({ port: 0, openBrowser: () => {} });
+    studio = await startStudio({ port: 0, openBrowser: () => {}, editorDir: process.env.OPENFILM_TEST_EDITOR_DIR });
     const coverRequest = async (suffix, body) => {
       const response = await fetch(`${studio.origin}/api/plugins/film/projects/${project.id}/covers${suffix}`, {
         method: 'POST', headers: { 'x-studio-key': studio.key, 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -64,6 +65,10 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
     const projects = page.getByRole('dialog', { name: 'Resource center', exact: true });
     await button.waitFor({ state: 'visible' });
     assert.equal(await arrow.isVisible(), true, 'the project arrow remains available');
+    /* Chat and Studio are the desktop app's (studio/ui lib/app-mode): in a browser there is one, with no sidebar and no room kept for one */
+    assert.equal(await page.locator('[data-app-mode]').count(), 0, 'nothing to switch between');
+    await page.locator('[data-timeline]').waitFor();
+    assert.equal((await page.locator('[data-timeline]').boundingBox()).x, 0, 'the editor has the whole width');
     await button.click();
     await card.waitFor({ state: 'visible' });
     await card.hover();
@@ -151,9 +156,13 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
 
     await page.getByRole('button', { name: 'Export', exact: true }).click();
     const exports = page.getByRole('dialog', { name: 'Export', exact: true });
-    await exports.getByRole('button', { name: 'Share to the Community…', exact: true }).waitFor();
-    await page.keyboard.press('Escape');
+    const share = exports.getByRole('button', { name: 'Share to the Community…', exact: true });
+    await exports.waitFor();
+    /* without an account it is there too, and asks for a sign-in */
+    await share.click();
     await exports.waitFor({ state: 'detached' });
+    await page.locator('[data-sign-in-ask="publish"] [data-sign-in-later]').click();
+    await page.locator('[data-sign-in-ask]').waitFor({ state: 'detached' });
 
     const before = await button.boundingBox();
     const titleBefore = await title.boundingBox();
@@ -213,10 +222,15 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
         },
       };
     }, { id: project.id });
+    await signedInDesktop(page);
     await page.reload();
     const tabs = page.locator('[data-project-tabs]');
     await tabs.getByRole('tab', { name: 'Renamed in place', exact: true }).waitFor();
     assert.equal(await arrow.count(), 0, 'desktop projects use tabs instead of the browser card arrow');
+    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    await share.waitFor();
+    await page.keyboard.press('Escape');
+    await exports.waitFor({ state: 'detached' });
     await tabs.getByRole('tab', { name: 'Other open film', exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.tabEvents), ['show:other']);
     await tabs.locator('[data-project-tab="other"]').getByRole('button').last().click();
@@ -259,5 +273,67 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
     await studio?.close();
     for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
     await rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test('renaming from another timeline changes the project, keeps the timeline and its preview open (#724)', { timeout: 45_000 }, async () => {
+  const scratch = await mkdtemp(join(tmpdir(), 'of-timeline-title-'));
+  const names = ['HOME', 'SHARED_HOME', 'LIBRARY', 'SAVED', 'EXPORTS'];
+  const saved = new Map(names.map(n => [n, process.env[`OPENFILM_${n}`]]));
+  for (const n of names) process.env[`OPENFILM_${n}`] = join(scratch, n.toLowerCase());
+  let studio, browser;
+  try {
+    const root = join(process.env.OPENFILM_LIBRARY, 'Draft');
+    const sub = join('timelines', 'Cut B');
+    await mkdir(join(root, sub), { recursive: true });
+    for (const dir of [root, join(root, sub)]) {
+      await writeFile(join(dir, 'film.html'), filmHtml({ stage: { w: 640, h: 360 }, tracks: [] }));
+    }
+    const project = await openProject(root);
+    const timeline = await openProject(join(root, sub));
+    let working = [timeline.path];
+    studio = await startStudio({ port: 0, openBrowser: () => {}, working: () => working });
+    const rename = name => fetch(`${studio.origin}/api/projects/${project.id}`, {
+      method: 'PATCH', headers: { 'x-studio-key': studio.key, 'content-type': 'application/json' }, body: JSON.stringify({ name }),
+    });
+    const busy = await rename('Not yet');
+    assert.equal(busy.status, 409);
+    assert.equal((await busy.json()).code, 'agent-running', 'a running agent on a timeline protects its parent');
+    working = [];
+    const read = async () => (await fetch(`${studio.origin}/api/projects/${timeline.id}`, { headers: { 'x-studio-key': studio.key } })).json();
+    const before = await read();
+    assert.equal(before.outer?.id, project.id);
+    browser = await chromium.launch({ headless: true, args: ['--use-angle=swiftshader'] });
+    const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, locale: 'en-US' });
+    page.setDefaultTimeout(8000);
+    await page.goto(`${studio.origin}/projects/${timeline.id}?key=${studio.key}`);
+    const title = page.locator('[data-project-title-name]');
+    await page.waitForFunction(() => document.querySelector('[data-project-title-name]')?.textContent === 'Draft');
+    await title.press('F2');
+    const field = page.locator('[data-project-title] input');
+    await field.fill('成片 01');
+    const sent = page.waitForResponse(r => r.request().method() === 'PATCH' && r.url().includes('/api/projects/'));
+    await field.press('Enter');
+    const response = await sent;
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).project.id, project.id, 'edit the project whose name is shown');
+    await page.waitForFunction(() => document.querySelector('[data-project-title-name]')?.textContent === '成片 01');
+    assert.equal((await fetch(before.folder + 'film.html')).status, 200, 'the existing timeline preview still resolves');
+    const after = await read();
+    assert.equal(after.project.id, timeline.id);
+    assert.equal(after.project.name, 'Cut B');
+    assert.equal(after.outer.name, '成片 01');
+    assert.equal(after.folder, before.folder);
+    assert.ok(after.project.path.endsWith(join('成片 01', sub)));
+
+    assert.equal((await rename('Final')).status, 200, 'rename from the projects list in another window');
+    await page.waitForFunction(() => document.querySelector('[data-project-title-name]')?.textContent === 'Final');
+    assert.equal(new URL(page.url()).pathname, `/projects/${timeline.id}`);
+    assert.equal((await fetch(before.folder + 'film.html')).status, 200);
+  } finally {
+    await browser?.close();
+    await studio?.close();
+    for (const [n, old] of saved) { if (old === undefined) delete process.env[`OPENFILM_${n}`]; else process.env[`OPENFILM_${n}`] = old; }
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

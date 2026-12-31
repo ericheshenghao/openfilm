@@ -212,13 +212,21 @@
   /** The box of an element's own words on its page (the union of their lines' boxes). */
   const wordsRect = (el) => {
     const range = el.ownerDocument.createRange();
+    // Font fallback can give a text Range taller than its CSS line box.
+    // Keep the selection centred on each line. A rotated bounding box
+    // includes horizontal extent, so it must retain the measured bounds.
+    const style = css(el);
+    const line = Math.max(parseFloat(style.fontSize), parseFloat(style.lineHeight));
+    const cap = line > 0 && style.writingMode === 'horizontal-tb' && Math.abs(totalTurn(el) % 360) < 0.01 && el.offsetHeight
+      ? line * el.getBoundingClientRect().height / el.offsetHeight : Infinity;
     let l = Infinity; let t = Infinity; let r = -Infinity; let b = -Infinity;
     for (const n of el.childNodes) {
       if (n.nodeType !== 3 || !n.data.trim()) continue;
       range.selectNodeContents(n);
       for (const x of range.getClientRects()) {
         if (x.width < 0.5 && x.height < 0.5) continue;
-        l = Math.min(l, x.left); t = Math.min(t, x.top); r = Math.max(r, x.right); b = Math.max(b, x.bottom);
+        const inset = Math.max(0, x.height - cap) / 2;
+        l = Math.min(l, x.left); t = Math.min(t, x.top + inset); r = Math.max(r, x.right); b = Math.max(b, x.bottom - inset);
       }
     }
     if (l < r && t < b) return { left: l, top: t, width: r - l, height: b - t };
@@ -822,6 +830,16 @@
   };
   /* what a block keeps when the line it is written in changes: its look (the type it takes from the line) and its place */
   const INHERITED = ['color', 'WebkitTextFillColor', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'wordSpacing', 'textTransform', 'textAlign', 'textShadow', 'fontVariant'];
+  // offsetWidth/Height round twice across a restyle. Subpixel font
+  // advances can then move a flex neighbour almost a whole pixel.
+  // Prefer the untransformed used border box when it agrees with layout.
+  const usedExtent = (cs, axis, rounded, a, b) => {
+    let size = Number.parseFloat(cs[axis]);
+    if (cs.boxSizing !== 'border-box') {
+      for (const side of [a, b]) size += Number.parseFloat(cs['padding' + side]) + Number.parseFloat(cs['border' + side + 'Width']);
+    }
+    return Math.abs(size - rounded) <= .501 ? size : rounded;
+  };
   const blockNow = (b) => {
     const cs = css(b);
     const turn = totalTurn(b);
@@ -833,7 +851,7 @@
     return {
       b, turn, ax, look: Object.fromEntries(INHERITED.map((k) => [k, cs[k]])),
       box: { left: box.left, top: box.top, width: box.width, height: box.height },
-      frame: { w: f.w, h: f.h, ow: b.offsetWidth, oh: b.offsetHeight },
+      frame: { w: f.w, h: f.h, ow: usedExtent(cs, 'width', b.offsetWidth, 'Left', 'Right'), oh: usedExtent(cs, 'height', b.offsetHeight, 'Top', 'Bottom') },
     };
   };
   /**
@@ -856,11 +874,11 @@
       /* its anchor (the start of its words, its top) where it was, with its box as it will be: its laid-out size at
          the scale and turn it had */
       const rad = (was.turn * Math.PI) / 180;
-      const fw = was.frame.ow > 0 ? (was.frame.w * b.offsetWidth) / was.frame.ow : 0;
-      const fh = was.frame.oh > 0 ? (was.frame.h * b.offsetHeight) / was.frame.oh : 0;
+      const fw = was.frame.ow > 0 ? (was.frame.w * now.frame.ow) / was.frame.ow : 0;
+      const fh = was.frame.oh > 0 ? (was.frame.h * now.frame.oh) / was.frame.oh : 0;
       const flat = Math.abs(was.turn % 360) < 0.01;
-      const w = flat ? (was.box.width * b.offsetWidth) / (was.frame.ow || 1) : Math.abs(fw * Math.cos(rad)) + Math.abs(fh * Math.sin(rad));
-      const h = flat ? (was.box.height * b.offsetHeight) / (was.frame.oh || 1) : Math.abs(fw * Math.sin(rad)) + Math.abs(fh * Math.cos(rad));
+      const w = flat ? (was.box.width * now.frame.ow) / (was.frame.ow || 1) : Math.abs(fw * Math.cos(rad)) + Math.abs(fh * Math.sin(rad));
+      const h = flat ? (was.box.height * now.frame.oh) / (was.frame.oh || 1) : Math.abs(fw * Math.sin(rad)) + Math.abs(fh * Math.cos(rad));
       const center = { x: was.box.left + was.ax * was.box.width + (0.5 - was.ax) * w, y: was.box.top + h / 2 };
       const moved = Math.hypot(now.box.left + now.box.width / 2 - center.x, now.box.top + now.box.height / 2 - center.y);
       if (Math.abs(ks[0] - 1) < 1e-4 && Math.abs(ks[1] - 1) < 1e-4 && Math.abs(dr) < 0.01 && moved < 0.05) continue;
@@ -993,6 +1011,7 @@
     el.replaceChildren(...edit.children);
     edit.data.forEach((text, n) => { n.data = text; });
     el.ownerDocument.getSelection()?.removeAllRanges();
+    if (c.win) el.dispatchEvent(new c.win.CustomEvent('film-typing', { detail: false }));
     const kept = commit && value && value !== edit.before;
     /* the new words stay on screen until the edit is kept (or refused: the editor releases the clip), with what held
        the others in place as they were typed (kept with them) */
@@ -1002,7 +1021,10 @@
     const size = kept && edit.fit ? c.win?.document.documentElement.style.getPropertyValue('--size') : '';
     if (size) draft(c, { at: ':root' }, { style: { '--size': size } });
     if (kept) draft(c, edit.target, { text: value, ...(hold ? { style: hold } : {}) });
-    post({ type: 'stage-event', event: 'text', handle: edit.handle, commit: Boolean(kept), ...(kept ? { value, before: edit.before, ...(hold ? { hold } : {}) } : {}) });
+    const done = { type: 'stage-event', event: 'text', handle: edit.handle, commit: Boolean(kept), ...(kept ? { value, before: edit.before, ...(hold ? { hold } : {}) } : {}) };
+    /* words on an arc were typed in straight: bent again now, their box around them before the picture is drawn */
+    if (kept && edit.fit?.stands === 'arc') void Promise.resolve().then(() => { const size = fitTyped(edit); post(size ? { ...done, size } : done); });
+    else post(done);
   };
   /**
    * Only `el` takes the pointer in its document until the returned function is called. While a line is typed in, a
@@ -1018,11 +1040,14 @@
     (doc.head ?? doc.documentElement).append(style);
     return () => { style.remove(); el.removeAttribute(TYPING_ATTR); };
   };
-  const startText = ({ handle }) => {
+  /** `fit`: it is a line of words whose box follows its words as they are typed (see textFit). */
+  const startText = ({ handle, fit }) => {
     const el = nodeOf(handle);
     const c = el && clipOfNode(el);
     if (!el || !c || editing) return false;
     const doc = el.ownerDocument;
+    /* a page that lays its words out itself (the text component's arc) has them plain while they are typed in */
+    el.dispatchEvent(new c.win.CustomEvent('film-typing', { detail: true }));
     const data = new Map();
     const walker = doc.createTreeWalker(el, 4);
     for (let n = walker.nextNode(); n; n = walker.nextNode()) data.set(n, n.data);
@@ -1090,42 +1115,80 @@
     c.win.focus();
     host.focus({ preventScroll: true });
     doc.getSelection()?.selectAllChildren(host);
+    if (fit) fitFrom(fit);
+    return true;
+  };
+  /** The line being typed in is a line of words: its box fitted to its words from now on (null: no more). */
+  const fitFrom = (fit) => {
+    if (!editing) return false;
+    editing.fit = fit && typeof fit === 'object' ? { ...fit } : null;
+    /* its words' size in px while it is typed in (its box's height changes as lines come and go; a size in vh of it
+       would change with it); what was typed before this came: fitted now */
+    if (editing.fit) {
+      editing.c.win?.document.documentElement.style.setProperty('--size', `${Math.round(editing.fit.font * 100) / 100}px`);
+      editing.holdOff();
+      editing.hold = null;
+      editing.refit();
+    }
     return true;
   };
 
   /**
-   * The box of a line of words being typed in, fitted to its words as each is typed (the editor's fitTextNow, done
-   * here in the same task as the typing): one line hugs its words with their room (never wider than `maxW`, where it
-   * wraps), a line a side was pulled on keeps its width; as tall as its lines, its words as large (`--size` in vh of
-   * its height: set in px on the page itself while it is typed, see textFit), its middle where it was. `fit` (from the editor, textFit): its box and place as
-   * kept (w0 × h0 at x0, y0, scale s, turn r), its font size, whether it hugs. Answers its new size.
+   * The box of a line of words fitted to its words as they are shown now, in the same task as what changed them (typed
+   * in, or a look being tried: fitWords), so no frame is drawn with the old one. A line hugs its words with their room
+   * (never wider than `maxW`, where they are made smaller or wrap), one a side was pulled on keeps its width; words in
+   * columns or on an arc are hugged both ways (their columns no taller than `maxH`). Its words as large (`font`; --size
+   * is set in px meanwhile), grown from the side they are aligned to, else about its middle. `fit` (from the editor):
+   * its box and place as kept (w0 × h0 at x0, y0, scale s, turn r), its font size, whether it hugs, how its words stand
+   * there (`stands`). Answers its size, and its place as `x`, `y`.
    */
-  const fitTyped = (ed) => {
-    const f = ed.fit;
-    const doc = ed.c.win?.document;
-    const box = doc?.querySelector('.box');
+  const fitTyped = ({ c, fit: f }) => {
+    const box = c.win?.document?.querySelector('.box');
     if (!box || !hooks()) return null;
-    const nw = oneLineWidth(box);
-    const room = 2 * (0.23 * f.font + 0.04 * nw);
-    const w = f.hug ? Math.max(1, Math.min(f.maxW, 8192, Math.round(nw + room))) : f.w0;
-    const show = (h) => {
-      /* grown from its side as it is aligned: a line aligned left keeps its left edge, right its right, else its middle */
-      const grow = f.align === 'left' || f.align === 'start' ? 0 : f.align === 'right' || f.align === 'end' ? 1 : 0.5;
-      const x = f.x0 - (w - f.w0) * f.s * grow;
-      const y = f.y0 - ((h - f.h0) * f.s) / 2;
-      hooks().place(ed.c.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w * f.s), h: Math.round(h * f.s), ...(f.r ? { r: f.r } : {}) }, { w, h });
+    const n = unwrapped(box);
+    const most = (size, limit) => Math.max(1, Math.min(limit || 16384, 16384, Math.round(size)));
+    let w = f.w0, h = 0;
+    if (n.stands === 'line') { if (f.hug) w = most(n.nw + n.along, f.maxW); } else {
+      const wide = n.nw + (n.stands === 'arc' ? n.along : n.across), tall = n.nh + (n.stands === 'arc' ? n.across : n.along);
+      const k = Math.min(1, (f.maxW || Infinity) / wide, (f.maxH || Infinity) / tall);
+      w = most(wide * k); h = most(tall * k);
+    }
+    /* grown from its side as it is aligned (columns: from their top or their foot); about its middle where they stand
+       another way than they did */
+    const grow = (n.stands !== (f.stands ?? 'line') || n.stands === 'arc') ? 0.5
+      : f.align === 'left' || f.align === 'start' ? 0 : f.align === 'right' || f.align === 'end' ? 1 : 0.5;
+    /* words in columns or on an arc, or back from there, stay in the picture where their box was in it */
+    const turned = !f.r && (n.stands !== 'line' || (f.stands ?? 'line') !== 'line');
+    const inside = (from, size, from0, size0, limit) => {
+      const all = (limit || 0) * f.s, long = size * f.s;
+      return turned && long <= all + 1 && from0 >= -1 && from0 + size0 * f.s <= all + 1 ? Math.max(0, Math.min(from, all - long)) : from;
     };
-    let h = f.h ?? f.h0;
-    show(h);
-    const tall = Math.min(8192, Math.round(box.offsetHeight + 2 * 0.23 * f.font));
-    if (Math.abs(tall - h) >= 2) { h = tall; show(h); }
+    const at = () => ({
+      x: inside(f.x0 - (w - f.w0) * f.s * (n.stands === 'columns' ? 0.5 : grow), w, f.x0, f.w0, f.maxW),
+      y: inside(f.y0 - (h - f.h0) * f.s * (n.stands === 'columns' ? grow : 0.5), h, f.y0, f.h0, f.maxH),
+    });
+    const show = () => {
+      const { x, y } = at();
+      hooks().place(c.id, { x: Math.round(x), y: Math.round(y), w: Math.round(w * f.s), h: Math.round(h * f.s), ...(f.r ? { r: f.r } : {}) }, { w, h });
+    };
+    if (!h) {
+      h = f.h ?? f.h0;
+      show();
+      const tall = most(tallAt(box, w, n));
+      if (Math.abs(tall - h) >= 2) { h = tall; show(); }
+    } else show();
     f.h = h;
-    return { w, h };
+    return { w, h, ...at() };
   };
 
-  /** How wide `el` is with the words in it (`.t`, or itself) on one line, nothing wrapped. */
-  const oneLineWidth = (el) => {
+  /**
+   * A line of words' box (`el`, or the words alone) with nothing wrapped: its size (`nw` × `nh`), its words' `font` size,
+   * how they stand (`line`, `columns`, on an `arc`), and the room its box keeps beyond it, both sides together: `across`
+   * its lines, and `along` them, where a little of their length is kept too (a motion that grows them grows them by it).
+   */
+  const unwrapped = (el) => {
     const line = el.matches('.t') ? el : el.querySelector('.t') ?? el;
+    const css = (node) => node && el.ownerDocument.defaultView.getComputedStyle(node);
     /* the words on one line, and a box around them not held to its page's width (its max-width) while measured */
     const set = (node, prop, value) => {
       const was = [node.style.getPropertyValue(prop), node.style.getPropertyPriority(prop)];
@@ -1133,9 +1196,17 @@
       return () => { if (was[0]) node.style.setProperty(prop, was[0], was[1]); else node.style.removeProperty(prop); };
     };
     const back = [set(line, 'white-space', 'pre'), ...(line !== el ? [set(el, 'max-width', 'none')] : [])];
-    const w = el.offsetWidth;
+    const nw = el.offsetWidth, nh = el.offsetHeight;
     for (const undo of back) undo();
-    return w;
+    const stands = css(line).writingMode !== 'horizontal-tb' ? 'columns' : line.querySelector('.c') && Number.parseFloat(css(el.ownerDocument.documentElement).getPropertyValue('--arc')) ? 'arc' : 'line';
+    const font = Number.parseFloat(css(line).fontSize) || 0;
+    const across = 2 * (Number.parseFloat(css(line.closest('.stage'))?.getPropertyValue('--room')) || 0.23) * font;
+    return { nw, nh, font, stands, across, along: across + 0.08 * (stands === 'columns' ? nh : nw) };
+  };
+  /** How tall a line of words' box is at a page `w` wide: its lines as they are drawn (smaller where they are wider than it) and their room. */
+  const tallAt = (box, w, n) => {
+    const k = (w - n.across) / (box.offsetWidth || 1);
+    return (box.offsetHeight + (n.stands === 'columns' ? n.along : n.across)) * (k > 0.99 ? 1 : Math.max(k, 0.01));
   };
 
   /* ── keys pressed while the picture has focus go to the editor (its own keys work there too) ── */
@@ -1149,7 +1220,7 @@
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();
     /* ⌘A is the editor's select-all, not the page's text selected */
-    if ((EDITOR_KEYS.has(e.key) && !mod) || (mod && (k === 'z' || (k === 'a' && !e.shiftKey && !e.altKey) || (e.shiftKey && (k === 'h' || k === 'l'))))) e.preventDefault();
+    if ((EDITOR_KEYS.has(e.key) && (!mod || e.key.startsWith('Arrow'))) || (mod && (k === 'z' || (k === 'a' && !e.shiftKey && !e.altKey) || (e.shiftKey && (k === 'h' || k === 'l'))))) e.preventDefault();
     post({ type: 'stage-event', event: 'key', key: e.key, code: e.code, repeat: e.repeat, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey });
   };
   /*
@@ -1270,9 +1341,11 @@
       return Object.fromEntries(SIDES.map((side) => [side, Number.parseFloat(cs[`margin${side}`]) || 0]));
     };
     const was = marginsNow();
-    const roomW = el.offsetWidth + was.Left + was.Right;
-    const roomH = el.offsetHeight + was.Top + was.Bottom;
     const cs = win.getComputedStyle(el);
+    const width = () => usedExtent(cs, 'width', el.offsetWidth, 'Left', 'Right');
+    const height = () => usedExtent(cs, 'height', el.offsetHeight, 'Top', 'Bottom');
+    const roomW = width() + was.Left + was.Right;
+    const roomH = height() + was.Top + was.Bottom;
     const fit = Boolean(textOf(el)) && !isGroup(el) && /^(block|flow-root|list-item)$/.test(cs.display) ? { width: 'fit-content' } : {};
     const align = cs.textAlign;
     const anchorOf = () => (/center/.test(align) ? el.offsetLeft + el.offsetWidth / 2 : /right|end/.test(align) ? el.offsetLeft + el.offsetWidth : el.offsetLeft);
@@ -1294,8 +1367,8 @@
       /* changed, with the page's own margins: the room it would take, more or less than it takes now */
       const margin = marginsNow();
       const shift = fit.width ? anchor0 - anchorOf() : 0;
-      const dw = el.offsetWidth + margin.Left + margin.Right - roomW;
-      const dh = el.offsetHeight + margin.Top + margin.Bottom - roomH;
+      const dw = width() + margin.Left + margin.Right - roomW;
+      const dh = height() + margin.Top + margin.Bottom - roomH;
       const hold = (give) => {
         const side = { ...give, Left: (give.Left ?? 0) - shift, Right: (give.Right ?? 0) + shift };
         return { ...base, ...Object.fromEntries(SIDES.filter((k) => side[k]).map((k) => [`margin${k}`, `${Math.round((margin[k] - side[k]) * 100) / 100}px`])) };
@@ -1722,6 +1795,7 @@
   };
   /* ── the ops ── */
   const ops = {
+    cuePlayers() { return editor()?.cuePreviews?.() ?? true; },
     /** The layer under a point: the smallest (Alt: the next one under `cycleFrom`); groups stand for their layers. */
     hit({ x, y, cycleFrom, includeLocked, from, enter, detail }) {
       const c = pageAt(x, y, Boolean(includeLocked), nodeOf(cycleFrom) ?? nodeOf(from));
@@ -1800,6 +1874,8 @@
       const rect = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
       return (hooks()?.captions?.() ?? []).map(({ el, ...cue }) => ({ ...cue, box: rect(el), text: rect(el.querySelector('.cue-text, [data-subtitle-text]') ?? el) }));
     },
+    /** Caption track `src` shown as `text` (its whole file) says, not written yet: an inspector's value as it is dragged. Null: as its file is. */
+    async captionDraft({ src, text }) { await editor()?.captionDraft?.(String(src), typeof text === 'string' ? text : null); return true; },
     vision({ id }) { return hooks()?.vision?.(id) ?? { phase: 'idle' }; },
     /** Where video clip `id`'s processed copy stands (its grade, its steadying): timeline.mjs stage.processed. */
     processed({ id }) { return hooks()?.processed?.(id) ?? null; },
@@ -1808,11 +1884,33 @@
     visionRetry({ id }) { hooks()?.visionRetry?.(id); },
     visionPortrait({ id }) { return hooks()?.visionPortrait?.(id) ?? { faceDetected: false, thumbnail: null }; },
     /**
+     * Where the picture of footage or a still is in its clip's box, in parts of the box (`object-fit`,
+     * `object-position`), and which way its own axes point on the stage (a mirrored clip's, back).
+     */
+    pictureIn({ id }) {
+      const c = clips().find((one) => one.id === id), el = c?.el;
+      const nw = el?.videoWidth || el?.naturalWidth, nh = el?.videoHeight || el?.naturalHeight;
+      if (!nw || !nh || !(c.w > 0 && c.h > 0)) return null;
+      const css = getComputedStyle(el), M = matrixOf(c);
+      const contain = Math.min(c.w / nw, c.h / nh), k = css.objectFit === 'cover' ? Math.max(c.w / nw, c.h / nh)
+        : css.objectFit === 'none' ? 1 : css.objectFit === 'scale-down' ? Math.min(1, contain) : contain;
+      const [w, h] = css.objectFit === 'fill' ? [c.w, c.h] : [nw * k, nh * k];
+      const [px = '50%', py = '50%'] = css.objectPosition.split(' ');
+      const at = (value, room) => (value.endsWith('%') ? (parseFloat(value) / 100) * room : parseFloat(value) || 0);
+      return { x: at(px, c.w - w) / c.w, y: at(py, c.h - h) / c.h, w: w / c.w, h: h / c.h, across: [M.a, M.b], down: [M.c, M.d] };
+    },
+    /**
      * Clip `id` (a video, a page, a still) shown graded as the inspector has it, not written yet: `draft` its grade's files (film-folder
      * paths, in order) with `texts`, those it changed, in place of theirs; `{ written: true }` its grade as written now,
      * the draft kept until that is ready; null as written.
      */
     grade({ id, draft }) { hooks()?.grade?.(id, draft ?? null); return true; },
+    /** How much of clip `id`'s picture layer `layer` of its color works on, white on black in place of the picture; null: the picture again. */
+    colorView({ id, layer }) { hooks()?.colorView?.(id, layer ?? null); return true; },
+    /** How far finding the people in clip `id`'s picture is, for a layer of its color that works on them (`retry`: again, after it failed). */
+    colorPeople({ id, retry }) { return hooks()?.colorPeople?.(id, Boolean(retry)) ?? { phase: 'idle' }; },
+    /** Clip `id`'s picture as it is on screen, small, for the scopes, unless it is still the one named `since` (timeline.mjs stage.scope). */
+    scope({ id, since }) { return hooks()?.scope?.(id, since ?? null) ?? null; },
     /** Every graded clip shown as it is, its color grade left off (`off`), or graded again (`split`: right of that share of the picture only): a before and after. */
     compare({ off, split }) { hooks()?.compare?.(Boolean(off), typeof split === "number" ? split : null); return true; },
     /** Color files (film-folder paths) changed on disk: the clips they grade drawn through them again. */
@@ -1857,16 +1955,28 @@
       return true;
     },
     /** An element of a clip shown now, as its page lays it out (no transform counted): its size, and its font's. */
-    /* `natural`: also its width with its words on one line, nothing wrapped (`nw`; a box with its padding: its words,
-       `.t`, kept on one line) */
+    /* `natural` (a line of words' box): also its size with nothing wrapped (`nw` × `nh`), how its words stand and the
+       room its page keeps around them (see unwrapped), and how tall a box is made for it at its page's width (`tall`) */
     measure({ clip, at, natural }) {
       const c = clipById(clip);
       let el = null;
       try { el = c?.win?.document?.querySelector(String(at)) ?? null; } catch { /* not a selector */ }
       if (!el || !c?.win) return null;
       const out = { w: el.offsetWidth, h: el.offsetHeight, font: parseFloat(c.win.getComputedStyle(el).fontSize) || 0 };
-      if (natural) out.nw = oneLineWidth(el);
+      if (natural) { const n = unwrapped(el); Object.assign(out, n, { tall: tallAt(el, c.win.innerWidth, n) }); }
       return out;
+    },
+    /**
+     * A line of words shown with `overrides` (see show; none given: as it is shown now), its box fitted to them at once
+     * (fitTyped). Answers the box's size and place; null where it cannot be.
+     */
+    async fitWords({ clip, overrides, fit }) {
+      const c = clipById(clip);
+      if (!c?.win || !fit || editing) return null;
+      if (Array.isArray(overrides)) ops.show({ clip, overrides });
+      /* the page lays its words out as they change (its own observers), before the picture is drawn again */
+      await null;
+      return fitTyped({ c, fit: { ...fit } });
     },
     /** Show a clip in CSS of its own not kept yet (null: its own again). */
     look({ clip, css }) { hooks()?.look?.(clip, typeof css === 'string' ? css : null); return true; },
@@ -2294,19 +2404,7 @@
     textStart: startText,
     textFinish({ commit }) { finishText(Boolean(commit)); return true; },
     /* the line being typed in is a line of words whose box follows its words (fitTyped); null: no more */
-    textFit({ fit }) {
-      if (!editing) return false;
-      editing.fit = fit && typeof fit === 'object' ? { ...fit } : null;
-      /* its words' size in px while it is typed in (its box's height changes as lines come and go; a size in vh of it
-         would change with it); what was typed before this came: fitted now */
-      if (editing.fit) {
-        editing.c.win?.document.documentElement.style.setProperty('--size', `${Math.round(editing.fit.font * 100) / 100}px`);
-        editing.holdOff();
-        editing.hold = null;
-        editing.refit();
-      }
-      return true;
-    },
+    textFit({ fit }) { return fitFrom(fit); },
     /**
      * What a page clip shows that it can change without opening the page (its properties are made of these): the CSS
      * custom properties its stylesheets set on `:root` (or `html`), each with its value now; its words, each layer of
@@ -2362,7 +2460,7 @@
    * draw had the outline run ahead of the picture, and each step's work kept it from drawing. Hidden (no frames
    * drawn), it answers soon anyway.
    */
-  const SHOWN_OPS = new Set(['paint', 'paintMany', 'place', 'look', 'tweak']);
+  const SHOWN_OPS = new Set(['paint', 'paintMany', 'place', 'look', 'tweak', 'fitWords', 'captionDraft']);
   const drawn = () => new Promise((done) => {
     const late = setTimeout(done, 250);
     /* the frame's callbacks run before it is drawn; a task after them runs once it is */

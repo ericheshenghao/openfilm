@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EditError, applyOps } from './ops.mjs';
+import { EditError, applyOps, fitFades } from './ops.mjs';
+import { readFilm } from '../lib/film-doc.mjs';
 
 const film = () => ({
   stage: { w: 1920, h: 1080 },
@@ -128,6 +129,17 @@ test('fade: a split leaves the fade in on the left half and the fade out on the 
   /* 6 s trimmed to 1.5 s: 1 + 2 shortened alike to 0.5 + 1 */
   const t = applyOps(faded(), [{ op: 'props', edits: [{ clip: 'v', prop: 'end', value: 3.5 }] }]);
   assert.deepEqual(t.tracks[1].clips[0].overrides, [{ fade: [0.5, 1] }]);
+});
+
+test('fitFades: a part of a file between two milliseconds is read to the millisecond, slowed down as far apart as its speed', () => {
+  const clip = { src: 'a.mp4', id: 'v', time: [0.0006, 0.1004], speed: 0.1, overrides: [{ fade: [0.998, 0] }] };
+  const value = { stage: { w: 320, h: 180 }, tracks: [{ clips: [clip] }] };
+  assert.equal(readFilm(structuredClone(value)).problems.length, 1);
+  const kept = clip.overrides;
+  fitFades(value);
+  assert.deepEqual(readFilm(structuredClone(value)).problems, []);
+  assert.deepEqual(clip.overrides, [{ fade: [0.99, 0] }]);
+  assert.deepEqual(kept, [{ fade: [0.998, 0] }], 'the list it had is left as it was');
 });
 
 test('volumeKeys: kept beside the fades in the clip\'s own entry, in order of time to the millisecond; each written apart; null takes them away', () => {
@@ -290,4 +302,13 @@ test("a clip's color label is its data-label, one of the timeline's colors, kept
   for (const value of ['Orange', 'magenta', '', 3, true]) {
     assert.throws(() => applyOps(film(), [{ op: 'props', edits: [{ clip: 'v', prop: 'label', value }] }]), EditError, String(value));
   }
+});
+
+test('stage: a wall of screens, lying or standing, up to 16384 a side and an 8192 square\'s pixels (#723)', () => {
+  assert.deepEqual(applyOps(film(), [{ op: 'stage', w: 10800, h: 1080 }]).stage, { w: 10800, h: 1080 });
+  assert.deepEqual(applyOps(film(), [{ op: 'stage', w: 1080, h: 10800 }]).stage, { w: 1080, h: 10800 });
+  assert.deepEqual(applyOps(film(), [{ op: 'stage', w: 8192, h: 8192 }]).stage, { w: 8192, h: 8192 });
+  assert.throws(() => applyOps(film(), [{ op: 'stage', w: 16386, h: 1080 }]), EditError);
+  assert.throws(() => applyOps(film(), [{ op: 'stage', w: 16384, h: 8192 }]), EditError);
+  assert.throws(() => applyOps(film(), [{ op: 'stage', w: 1920.5, h: 1080 }]), EditError);
 });

@@ -4,7 +4,14 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { checkRelease, readFeed, uploadRelease } from './upload-release.mjs';
+import { checkRelease, readFeed, uploadRelease as upload } from './upload-release.mjs';
+import { reviewTemplate } from '../../../scripts/release-sources.mjs';
+import { sourceManifest } from '../../../scripts/source-manifest.mjs';
+
+// The in-memory bucket tests exercise the upload plan without reading release credentials.
+const review = { url: 'https://example.org/sources/0.4.2/REVIEW.json', sha256: 'a'.repeat(64) };
+const uploadRelease = (folder, version, bucket, options) =>
+  upload(folder, version, bucket, { verifySources: async () => review, ...options });
 
 const sha = (text) => createHash('sha512').update(text).digest('base64');
 const feed = (version, files) => `version: ${version}\nfiles:\n${files.map(([name, text]) => `  - url: ${name}\n    sha512: ${sha(text)}\n    size: ${Buffer.byteLength(text)}\n`).join('')}path: ${files[0][0]}\nsha512: ${sha(files[0][1])}\nreleaseDate: '2026-11-20T00:42:29.025Z'\n`;
@@ -67,6 +74,7 @@ test('uploaded once, feeds and release.json last; the same bytes kept, other byt
   assert.deepEqual(order.slice(-4, -1), ['desktop/0.4.2/latest-linux-x64.yml', 'desktop/0.4.2/latest-mac-arm64.yml', 'desktop/0.4.2/latest-win-x64.yml']);
   const manifest = JSON.parse(bucket.objects.get('desktop/0.4.2/release.json').bytes);
   assert.equal(manifest.commit, 'abc');
+  assert.deepEqual(manifest.sourceReview, review);
   assert.equal(manifest.files.length, 9);
   assert.equal(bucket.objects.get('desktop/0.4.2/OpenFilm-arm64.dmg').sha512, sha('arm dmg'));
 
@@ -80,4 +88,65 @@ test('uploaded once, feeds and release.json last; the same bytes kept, other byt
   const dry = memoryBucket();
   await uploadRelease(releaseFolder('0.4.3'), '0.4.3', dry, { log: quiet, dryRun: true });
   assert.equal(dry.objects.size, 0);
+});
+
+test('the real source gate rejects a pending public review before any bucket access and leaves dry runs alone', async t => {
+  const template = reviewTemplate(sourceManifest());
+  const { version } = template;
+  const folder = releaseFolder(version);
+  const bucket = memoryBucket();
+  const head = t.mock.method(bucket, 'head');
+  const prefix = 'https://downloads.example.org/sources';
+  for (const [name, value] of Object.entries({ OPENFILM_SOURCE_CACHE: folder, OPENFILM_PUBLIC_SOURCES: prefix })) {
+    const previous = process.env[name];
+    t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
+    process.env[name] = value;
+  }
+  const request = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, prefix + '/' + version + '/REVIEW.json');
+    return { url, status: 200, body: [Buffer.from(JSON.stringify(template))] };
+  });
+  await assert.rejects(upload(folder, version, bucket), /resolution/);
+  await assert.rejects(upload(folder, version, bucket, { verifySources: async () => {} }), /Missing verified/);
+  await assert.rejects(upload(releaseFolder(version + '-stale'), version + '-stale', bucket), /checkout version/);
+  assert.equal(head.mock.callCount(), 0);
+  await upload(folder, version, bucket, { dryRun: true, log: () => {} });
+  assert.equal(request.mock.callCount(), 1);
+  assert.equal(bucket.objects.size, 0);
+});
+
+test('Linux comes later: the rest goes up without it, and the whole folder again adds it', async () => {
+  const bucket = memoryBucket();
+  const quiet = () => {};
+  const none = { 'latest-linux-x64.yml': null, 'OpenFilm-x64.AppImage': null, 'OpenFilm-x64.deb': null };
+  await assert.rejects(uploadRelease(releaseFolder('0.4.2', none), '0.4.2', bucket, { log: quiet }), /no latest-linux-x64\.yml/);
+  await assert.rejects(uploadRelease(releaseFolder('0.4.2', { ...none, 'latest-mac-arm64.yml': null }), '0.4.2', bucket, { log: quiet, later: ['linux-x64'] }), /no latest-mac-arm64\.yml/);
+  assert.equal((await uploadRelease(releaseFolder('0.4.2', none), '0.4.2', bucket, { log: quiet, later: ['linux-x64'] })).uploaded.length, 6);
+  const whole = await uploadRelease(releaseFolder('0.4.2'), '0.4.2', bucket, { log: quiet });
+  assert.deepEqual(whole.uploaded.sort(), ['OpenFilm-x64.AppImage', 'OpenFilm-x64.deb', 'latest-linux-x64.yml']);
+  assert.equal(JSON.parse(bucket.objects.get('desktop/0.4.2/release.json').bytes).files.length, 9);
+});
+
+test('a deferred Linux build permits a smaller source set only for a Mac and Windows release', async () => {
+  const bucket = memoryBucket();
+  const none = { 'latest-linux-x64.yml': null, 'OpenFilm-x64.AppImage': null, 'OpenFilm-x64.deb': null };
+  const decisions = [];
+  const verifySources = async linuxLater => {
+    decisions.push(linuxLater);
+    throw Error('blocked before upload');
+  };
+  const opts = { later: ['linux-x64'], log: () => {}, verifySources };
+  for (const name of ['unexpected.deb', 'unexpected.AppImage', 'unexpected.AppImage.blockmap', 'latest-linux.yml']) {
+    const dir = releaseFolder('0.4.2', { ...none, [name]: 'unexpected' });
+    await assert.rejects(upload(dir, '0.4.2', bucket, opts), /no latest-linux-x64/);
+  }
+  const partial = releaseFolder('0.4.2', none);
+  await assert.rejects(upload(partial, '0.4.2', bucket, { ...opts, later: [] }), /no latest-linux-x64/);
+  await upload(partial, '0.4.2', bucket, { ...opts, dryRun: true });
+  assert.deepEqual(decisions, []);
+  await assert.rejects(upload(partial, '0.4.2', bucket, opts), /blocked before upload/);
+  await assert.rejects(upload(releaseFolder('0.4.2'), '0.4.2', bucket, opts), /blocked before upload/);
+  await assert.rejects(upload(releaseFolder('0.4.2'), '0.4.2', bucket, { ...opts, later: [] }), /blocked before upload/);
+  assert.deepEqual(decisions, [true, false, false]);
+  assert.equal(bucket.objects.size, 0);
 });

@@ -1,6 +1,6 @@
 /**
- * Publishing to the Community, in one large window over 作品管理, as creator platforms do it (YouTube's upload dialog,
- * TikTok Studio, Figma's Publish): its steps across the top (content, details, publish), the step at the left, and at
+ * Publishing to the Community, in one large window over 作品管理, as creator platforms do it:
+ * its steps across the top (content, details, publish), the step at the left, and at
  * the right how it will look in the Community and what is still missing. Started from the Community's Publish menu
  * (choosing what first: a pack of one's own or new files made a pack, a project) or from where the thing is
  * (a library folder's "Publish", a project's, a new version from 作品管理). What is written is kept as a draft on this
@@ -245,7 +245,7 @@ export function PublishWindow({ asked, onClose, onDone, renderTutorial }: {
     /* a pack is published on its own page (library/PackPublishPage), picked or made here first */
     if (now.pick === 'pack') return <PickPack sort={now.sort} onPicked={(paths) => { onClose(); askShare(paths); }} onClose={onClose} />;
     /* a film is published on its own page (library/FilmPublishPage) */
-    if (now.pick === 'film') return <PickFilm open={now.sort} onPicked={(film) => { onClose(); askShareFilm(film); }} onClose={onClose} />;
+    if (now.pick === 'film') return <PickFilm open={now.sort} onPicked={(film) => { onClose(); askShareFilm(film, now.tag); }} onClose={onClose} />;
     /* a plugin or a skill: its own page (askPublishKind opens it) */
     return null;
   }

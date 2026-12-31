@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { steadily } from 'openfilm/service';
 import volcengine, { polling, videoModelSpec } from './volcengine.mjs';
 
 const KEY = 'ark-test-0123456789';
@@ -22,6 +23,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
   process.env.OPENFILM_ARK_URL = base;
   polling.ms = 5;
+  steadily.first = 5;
 });
 after(() => server.close());
 
@@ -122,45 +124,103 @@ test('with an address to give, pictures go as addresses; handed off, the clip is
   assert.equal(result.index[0].dur, 6, 'its length as Ark says it');
 });
 
-test('Seedance 2.5: up to 30 s; it keeps the shape of a first frame, and of a clip it may edit, whose length it chooses', async () => {
+test('Seedance 2.6: up to 30 s; it keeps the shape of a first frame, and of a clip it may edit, whose length it chooses; no 480p', async () => {
   seen.length = 0;
   reply = task(1);
   const files = { 'p.png': new Uint8Array([1]), 'c.mp4': new Uint8Array([2]) };
-  await volcengine.run('video', { prompt: 'p', 'first-frame': 'p.png', duration: 30, 'aspect-ratio': '9:16', out: 'a' }, ctx(files, 'doubao-seedance-2-5-260628'));
+  const made = await volcengine.run('video', { prompt: 'p', 'first-frame': 'p.png', duration: 30, 'aspect-ratio': '9:16', resolution: '480p', out: 'a' }, ctx(files, 'doubao-seedance-2-6-261215'));
   let body = JSON.parse(seen[0].body);
+  assert.equal(body.model, 'doubao-seedance-2-6-261215');
   assert.equal(body.duration, 30);
   assert.equal(body.ratio, 'adaptive');
+  assert.equal(body.resolution, '720p', '480p asked: its nearest, 720p');
+  assert.match(made.receipt.notes.join(' '), /Seedance 2\.6 keeps the shape of the first frame/);
+  assert.match(made.receipt.notes.join(' '), /720p, 1080p, 4K: 720p/);
   seen.length = 0;
-  await volcengine.run('video', { prompt: 'p', video: 'c.mp4', out: 'b' }, ctx(files, 'doubao-seedance-2-5-260628', async (p) => `https://relay.example/${p}`));
+  await volcengine.run('video', { prompt: 'p', video: 'c.mp4', out: 'b' }, ctx(files, 'doubao-seedance-2-6-261215', async (p) => `https://relay.example/${p}`));
   body = JSON.parse(seen[0].body);
   assert.equal(body.duration, -1);
   assert.equal(body.ratio, 'adaptive');
   assert.equal(body.omni_reference_task_type, 'auto');
 });
 
+test('Seedance 2.5 is no longer offered: 2.6 is in its place', () => {
+  assert.equal(volcengine.models.video.some((m) => m.id === 'doubao-seedance-2-5-260628'), false);
+  assert.deepEqual(volcengine.models.video.map((m) => m.id).at(-1), 'doubao-seedance-2-6-261215');
+  assert.equal(videoModelSpec('doubao-seedance-2-5-260628'), undefined);
+});
+
 test('a failed task says why; an account without balance is the service\'s, not the person\'s', async () => {
   reply = task(1, { status: 'failed', error: { code: 'OutputVideoSensitiveContentDetected', message: 'The output video may contain sensitive information.' } });
-  await assert.rejects(volcengine.run('video', { prompt: 'p', out: 'x' }, ctx()), /could not make it: The output video may contain sensitive information/);
+  await assert.rejects(volcengine.run('video', { prompt: 'p', out: 'x' }, ctx()), (e) => /could not make it: The output video may contain sensitive information/.test(e.message) && e.rejected === true);
+  reply = task(1, { status: 'failed', error: { code: 'AccountOverdueError', message: 'Your account has an overdue balance.' } });
+  await assert.rejects(volcengine.run('video', { prompt: 'p', out: 'x' }, ctx()), (e) => e.code === 'balance' && e.rejected === true, 'a task that failed for it is over');
   reply = () => [400, { error: { code: 'AccountOverdueError', message: 'Your account has an overdue balance.' } }];
   await assert.rejects(volcengine.run('video', { prompt: 'p', out: 'x' }, ctx()), (e) => e.code === 'balance');
   reply = () => [403, { error: { code: 'AuthenticationError', message: 'The API key is invalid.' } }];
   await assert.rejects(volcengine.run('video', { prompt: 'p', out: 'x' }, ctx()), /did not accept your key/);
 });
 
+test('a task taken is asked after again when Ark is away for a moment', async () => {
+  seen.length = 0;
+  const usual = task(2);
+  let away = 2;
+  reply = (call) => call.method === 'GET' && away-- > 0 ? [502, {}] : usual(call);
+  const made = await volcengine.run('video', { prompt: 'p', out: 'x' }, ctx());
+  assert.equal(Buffer.from(made.files[0].bytes).toString(), 'mp4');
+  assert.equal(seen.filter((c) => c.method === 'POST').length, 1);
+});
+
 test('what each model offers: sizes, lengths, references, with recordings and clips only where the run can link them', () => {
   assert.deepEqual(videoModelSpec('doubao-seedance-2-0-mini-260615').sizes, ['480p', '720p']);
   assert.deepEqual(videoModelSpec('doubao-seedance-2-0-260128').sizes, ['480p', '720p', '1080p', '4K']);
-  assert.deepEqual(videoModelSpec('doubao-seedance-2-5-260628').seconds, [4, 30]);
+  assert.deepEqual(videoModelSpec('doubao-seedance-2-6-261215').seconds, [4, 30]);
+  assert.deepEqual(videoModelSpec('doubao-seedance-2-6-261215').sizes, ['720p', '1080p', '4K']);
+  assert.equal(videoModelSpec('doubao-seedance-2-6-261215', true).clip, 10);
+  assert.equal(videoModelSpec('doubao-seedance-2-6-261215', true).voice, 10);
+  assert.equal(videoModelSpec('doubao-seedance-2-6-261215').refs, 30);
   assert.equal(videoModelSpec('doubao-seedance-2-0-fast-260128').clip, undefined);
   assert.equal(videoModelSpec('doubao-seedance-2-0-fast-260128', true).clip, 3);
-  assert.equal(videoModelSpec('doubao-seedance-2-5-260628', true).voiceNeedsVisual, undefined);
+  assert.equal(videoModelSpec('doubao-seedance-2-6-261215', true).voiceNeedsVisual, undefined);
   assert.equal(volcengine.env, 'ARK_API_KEY');
 });
 
-test('Seedance 2.5 Flash: 480p and 720p, 4 to 30 s, from up to 10 pictures and 5 clips and recordings', () => {
-  assert.deepEqual(videoModelSpec('doubao-seedance-2-5-flash-261115', true), {
-    ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], seconds: [4, 30], refs: 10, frames: true, sizes: ['480p', '720p'], voice: 5, clip: 5,
+test('Seedance 2.6 uses the Ark model ID, keeps frame shape and offers 720p through 4K', async () => {
+  const model = 'doubao-seedance-2-6-261215';
+  assert.deepEqual(videoModelSpec(model, true), {
+    ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], seconds: [4, 30], refs: 30, frames: true, sizes: ['720p', '1080p', '4K'], voice: 10, clip: 10,
   });
+  seen.length = 0;
+  reply = task(1);
+  const made = await volcengine.run('video', {
+    prompt: 'a river', 'first-frame': 'p.png', duration: 30, resolution: '4K', 'aspect-ratio': '16:9', out: 'scene',
+  }, ctx({ 'p.png': new Uint8Array([1]) }, model));
+  const body = JSON.parse(seen[0].body);
+  assert.deepEqual([body.model, body.duration, body.resolution, body.ratio], [model, 30, '4k', 'adaptive']);
+  assert.match(made.receipt.notes.join(' '), /Seedance 2\.6 keeps/);
+  assert.equal(made.index[0].from.model, model);
+  seen.length = 0;
+  const low = await volcengine.run('video', { prompt: 'a river', resolution: '480p', out: 'preview' }, ctx({}, model));
+  assert.equal(JSON.parse(seen[0].body).resolution, '720p');
+  assert.equal(low.receipt.resolution, '720p');
+});
+
+test('Seedance 2.6 Flash, in place of 2.5 Flash: 480p to 1080p, 4 to 30 s, from up to 10 pictures and 5 clips and recordings', async () => {
+  const model = 'doubao-seedance-2-6-flash-261215';
+  assert.deepEqual(videoModelSpec(model, true), {
+    ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'], seconds: [4, 30], refs: 10, frames: true, sizes: ['480p', '720p', '1080p'], voice: 5, clip: 5,
+  });
+  assert.equal(videoModelSpec('doubao-seedance-2-5-flash-261115'), undefined);
+  assert.equal(volcengine.models.video.some((m) => m.id === 'doubao-seedance-2-5-flash-261115'), false);
+  reply = task(1);
+  /* 4K asked: its largest, 1080p, and the run says so */
+  for (const [asked, sent] of [['480p', '480p'], ['1080p', '1080p'], ['4K', '1080p']]) {
+    seen.length = 0;
+    const made = await volcengine.run('video', { prompt: 'a river', duration: 30, resolution: asked, out: 'flash' }, ctx({}, model));
+    const body = JSON.parse(seen[0].body);
+    assert.deepEqual([body.model, body.duration, body.resolution, made.receipt.resolution], [model, 30, sent, sent]);
+    assert.equal(/480p, 720p, 1080p: 1080p/.test((made.receipt.notes ?? []).join(' ')), asked === '4K');
+  }
 });
 
 test('a Seedream picture: its size in pixels, opaque or transparent, no mark; 4K asked is 2K; a mask is refused', async () => {
@@ -208,4 +268,40 @@ test('Seedream reports signed reference download failures without exposing the l
   await assert.rejects(volcengine.run('image', { out: 'test', prompt: 'a lantern', ref: ['large.png'] }, context),
     (error) => /timed out downloading a Seedream reference image/.test(error.message) && !error.message.includes('signature'));
   assert.equal(seen.length, 1);
+});
+
+test('Seed-Audio 1.5: sound effects and music from one prompt at Ark, a length asked said in the prompt\'s language, the billed length kept', async () => {
+  seen.length = 0;
+  let answer = { id: 'req-1', model: 'doubao-seed-audio-1-5-261128', content: { audios: [{ url: `${base}/files/a.mp3?X-Tos-Signature=s` }] }, usage: { duration_ms: 8000, final_duration_ms: 8010 } };
+  reply = (call) => {
+    if (call.method === 'POST' && call.url.pathname === '/api/v3/contents/generations') return [200, answer];
+    if (call.url.pathname === '/files/a.mp3') return [200, Buffer.from('mp3'), 'audio/mpeg'];
+    return [404, {}];
+  };
+  const sfx = await volcengine.run('sfx', { prompt: '雨夜，远处有雷声', sec: 8, out: 'rain' }, ctx());
+  const sent = JSON.parse(seen[0].body);
+  assert.equal(seen[0].headers.authorization, `Bearer ${KEY}`);
+  assert.deepEqual(sent, {
+    model: 'doubao-seed-audio-1-5-261128', content: [{ type: 'text', text: '雨夜，远处有雷声\n\n总时长 8 秒。' }], output_format: 'mp3',
+    audio_config: { sample_rate: 44100 }, watermark: false,
+  });
+  assert.equal(seen[1].headers.authorization, undefined, 'the signed file address gets no key');
+  assert.equal(Buffer.from(sfx.files[0].bytes).toString(), 'mp3');
+  assert.equal(sfx.files[0].path, 'assets/audio/sfx/rain.mp3');
+  assert.equal(sfx.index[0].dur, 8.01);
+  assert.deepEqual(sfx.index[0].from, { mode: 'generate', prompt: '雨夜，远处有雷声', sec: 8, provider: 'volcengine', model: 'doubao-seed-audio-1-5-261128' });
+  assert.equal(sfx.receipt.billedSeconds, 8);
+  assert.equal(sfx.receipt.requestId, 'req-1');
+  seen.length = 0;
+  const music = await volcengine.run('music', { prompt: 'A calm marimba loop', sec: 500, out: 'loop' }, { ...ctx(), handOff: true });
+  assert.equal(JSON.parse(seen[0].body).content[0].text, 'A calm marimba loop\n\nTotal length: 360 seconds.');
+  assert.match(music.receipt.notes.join(' '), /up to 360 s/);
+  assert.deepEqual(music.files, [{ path: 'assets/audio/music/loop.mp3', url: `${base}/files/a.mp3?X-Tos-Signature=s`, type: 'audio/mpeg' }], 'handed off: its address, not fetched');
+  assert.equal(seen.length, 1);
+  answer = { content: { audios: [] }, usage: {} };
+  await assert.rejects(volcengine.run('sfx', { prompt: 'x', out: 'x' }, ctx()), /gave no file/);
+  reply = () => [400, { error: { code: 'InputTextSensitiveContentDetected', message: 'The input text may contain sensitive information.' } }];
+  await assert.rejects(volcengine.run('music', { prompt: 'x', out: 'x' }, ctx()), /may contain sensitive information/);
+  assert.deepEqual(volcengine.models.sfx.map((m) => m.id), ['doubao-seed-audio-1-5-261128']);
+  assert.deepEqual(volcengine.verbs, ['video', 'image', 'sfx', 'music']);
 });

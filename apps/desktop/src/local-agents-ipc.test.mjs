@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readLog } from './chat-store.mjs';
+import { createProject, listProjects, openProject } from 'openfilm/kernel/server/projects';
+import { logFile, readLog } from './chat-store.mjs';
+import { AgentSession } from './agents.mjs';
 import { agentProblem, registerLocalAgentIpc, sentError, toolTouches, turnModel } from './local-agents-ipc.mjs';
 
 test("a start that fails is written in the log of the turn it was for, with why", async () => {
@@ -40,6 +42,157 @@ test('an agent that failed, as its problem is kept: its name, why, the step, the
     area: 'agent', agent: 'Codex', agentId: 'codex', what: 'Internal error', step: 'session/new', project: '/p/Film', program: '/x/codex', ownLogs: '/h/.codex',
   });
   assert.equal(agentProblem({ agent: 'byok', cwd: '/p' }, 'start', 'no models').agent, 'Own key');
+});
+
+test('concurrent desktop checks stay in separate project caches outside library discovery (#785)', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'openfilm-agent-scratch-'));
+  const previous = ['OPENFILM_HOME', 'OPENFILM_SHARED_HOME', 'OPENFILM_LIBRARY', 'OPENFILM_SAVED'].map(key => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+  for (const [key] of previous) process.env[key] = join(dir, key);
+  const handlers = new Map();
+  const ipc = registerLocalAgentIpc({ handle: (name, fn) => handlers.set(name, fn) }, { trusted: () => true });
+  t.after(() => ipc.closeAll());
+  const event = { sender: { once() {}, isDestroyed: () => false, send() {} } };
+  t.mock.method(AgentSession.prototype, 'start', async function () { return { scratch: this.opts.env.OPENFILM_SCRATCH }; });
+  t.mock.method(AgentSession.prototype, 'close', () => {});
+  const check = async (cwd, name) => {
+    const { key, info } = await handlers.get('desktop:local-agents:start')(event, { agent: 'codex', cwd, meta: { sessionId: '../untrusted' } });
+    assert.equal(info.scratch, join(cwd, '.openfilm', 'cache', 'look', 'checks', key));
+    assert.equal(existsSync(info.scratch), false, 'no scratch files needed for an ordinary conversation');
+    const copy = join(info.scratch, name);
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, 'film.html'), '<html></html>');
+    return copy;
+  };
+  const a = await createProject('Film A'), b = await createProject('Film B');
+  const checks = await Promise.all([check(a.path, '_openfilm_diag_nocap'), check(b.path, 'openfilm_diag_nocap'), check(a.path, '_openfilm_diag_nocap')]);
+  assert.equal(new Set(checks).size, 3);
+  const listed = async () => (await listProjects({ listedOnly: true })).map(p => p.name).sort();
+  assert.deepEqual(await listed(), ['Film A', 'Film B']);
+  for (const copy of checks) assert.equal(existsSync(join(copy, '.openfilm', 'id')), false);
+  // A matching name never hides a real project, whether discovered or opened explicitly.
+  const real = join(process.env.OPENFILM_LIBRARY, '_openfilm_diag_nocap');
+  mkdirSync(real);
+  writeFileSync(join(real, 'film.html'), '<html></html>');
+  await openProject(join(dir, 'openfilm_diag_nocap'));
+  assert.deepEqual(await listed(), ['Film A', 'Film B', '_openfilm_diag_nocap', 'openfilm_diag_nocap']);
+});
+
+test('Codex video reads reach the window, replay and turn log as counts without media or references (#888)', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-video-log-'));
+  const meta = { turnId: 'local:video-read' };
+  const input = { server: 'codex_apps', tool: 'video_understanding.video_view', arguments: { source_ref: 'private-ref', cursor: 'private-cursor' } };
+  const content = [{ type: 'image', data: 'private-image' }, { type: 'audio', data: 'private-audio' }, { type: 'text', text: 'private-url' }];
+  const rawOutput = { result: { content, structuredContent: { next_cursor: 'private-cursor' } } };
+  const other = { sessionUpdate: 'tool_call', toolCallId: 'external', kind: 'read', status: 'completed',
+    rawInput: { ...input, server: 'external', arguments: {} }, rawOutput: { result: { content: [{ type: 'text', text: 'public' }] } } };
+  t.mock.method(AgentSession.prototype, 'start', async () => ({}));
+  t.mock.method(AgentSession.prototype, 'prompt', async function () {
+    const emit = this.opts.onUpdate;
+    emit({ sessionUpdate: 'tool_call', toolCallId: 'view', kind: 'execute', status: 'in_progress', rawInput: input });
+    emit({ sessionUpdate: 'tool_call', toolCallId: 'meta', kind: 'execute', status: 'completed',
+      rawInput: { ...input, tool: 'video_understanding.get_metadata', arguments: { path: 'private-path' } },
+      rawOutput: { result: { content: [{ type: 'text', text: 'private-source-ref' }] } } });
+    emit({ sessionUpdate: 'tool_call_update', toolCallId: 'view', status: 'completed', rawOutput,
+      content, _meta: { source_ref: 'private-ref' } });
+    emit({ sessionUpdate: 'tool_call_update', toolCallId: 'failed', status: 'failed', rawInput: input,
+      rawOutput: { error: { message: 'private-path' } } });
+    emit(other);
+    return 'end_turn';
+  });
+  t.mock.method(AgentSession.prototype, 'close', () => {});
+  const handlers = new Map(), events = [], touched = [];
+  const ipc = registerLocalAgentIpc({ handle: (name, fn) => handlers.set(name, fn) },
+    { trusted: () => true, onTouch: e => touched.push(e) });
+  t.after(() => { ipc.closeAll(); rmSync(cwd, { recursive: true, force: true }); });
+  const event = { sender: { once() {}, isDestroyed: () => false, send: (_, e) => events.push(e) } };
+  const call = (name, opts) => handlers.get('desktop:local-agents:' + name)(event, opts);
+  const { key } = await call('start', { agent: 'codex', cwd, meta });
+  assert.equal((await call('prompt', { key, meta, text: 'describe the clip' })).ok, true);
+  const replay = (await call('running', {}))[0].events;
+  let log;
+  for (const end = Date.now() + 5000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 25))) {
+    log = readLog(cwd, meta.turnId)?.events;
+    if (log?.at(-1)?.kind === 'done') break;
+  }
+  for (const source of [events, replay, log]) {
+    assert.doesNotMatch(JSON.stringify(source), /private-/);
+    const updates = source.filter(e => e.kind === 'update').map(e => e.update);
+    assert.equal(updates[0].rawInput.tool, input.tool);
+    assert.equal(updates[1].rawInput.tool, 'video_understanding.get_metadata');
+    assert.deepEqual(updates[2].rawOutput, { frames: 1, audioClips: 1, isError: false });
+    assert.equal(updates[2].status, 'completed');
+    assert.equal(updates[3].rawOutput.isError, true);
+    assert.deepEqual(updates[4], other);
+  }
+  assert.deepEqual(touched, [], 'a video read is not a project write');
+  assert.equal(rawOutput.result.content[1].data, 'private-audio', 'the source object remains untouched');
+});
+
+test('the idle warning survives reload and only the owning window can extend its live request', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-agent-wait-'));
+  const meta = { turnId: 'local:waiting', projectId: 'one' };
+  const active = Promise.withResolvers(), finish = Promise.withResolvers();
+  t.mock.method(AgentSession.prototype, 'start', async () => ({}));
+  t.mock.method(AgentSession.prototype, 'prompt', async function () {
+    this.modelWait = { waitId: 'current', timeoutMs: 900000, waitedMs: 300000, step: 'session/prompt', agentLabel: 'Codex' };
+    this.opts.onWait(this.modelWait);
+    active.resolve();
+    await finish.promise;
+    this.clearModelWait();
+    return 'end_turn';
+  });
+  t.mock.method(AgentSession.prototype, 'close', () => {});
+  const handlers = new Map(), events = [];
+  const ipc = registerLocalAgentIpc({ handle: (name, fn) => handlers.set(name, fn) }, { trusted: () => true });
+  t.after(() => { ipc.closeAll(); rmSync(cwd, { recursive: true, force: true }); });
+  const event = { sender: { once() {}, isDestroyed: () => false, send: (_, e) => events.push(e) } };
+  const call = (name, options, owner = event) => handlers.get('desktop:local-agents:' + name)(owner, options);
+  const { key } = await call('start', { agent: 'codex', cwd, meta });
+  const pending = call('prompt', { key, meta, text: 'hello' });
+  await active.promise;
+  const request = { key, waitId: 'current' };
+  assert.equal((await call('running', {}))[0].events.at(-1).wait.waitId, 'current');
+  assert.equal((await call('wait', request, { sender: {} })).ok, false);
+  assert.equal((await call('wait', { key, waitId: 'previous' })).ok, false);
+  assert.equal((await call('wait', request)).ok, true);
+  assert.equal(events.at(-1).wait.timeoutMs, 0);
+  finish.resolve();
+  assert.equal((await pending).ok, true);
+  assert.equal((await call('wait', request)).ok, false);
+});
+
+test('a confirmed stall closes its session and names the same turn log in chat and diagnostics', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'openfilm-stall-'));
+  const meta = { turnId: 'local:stalled' };
+  const stall = { step: 'session/prompt', waitedMs: 301000, timeoutMs: 300000, agentLabel: 'Codex' };
+  t.mock.method(AgentSession.prototype, 'start', async () => ({}));
+  t.mock.method(AgentSession.prototype, 'prompt', async function () {
+    this.opts.onStall(stall);
+    throw Object.assign(new Error('timed out'), { code: 'agent-stalled', stall });
+  });
+  const close = t.mock.method(AgentSession.prototype, 'close', () => {});
+  const handlers = new Map(), events = [];
+  const ipc = registerLocalAgentIpc({ handle: (name, fn) => handlers.set(name, fn) }, {
+    trusted: () => true, env: { OPENFILM_HOME: cwd },
+  });
+  t.after(() => ipc.closeAll());
+  const event = { sender: { once() {}, isDestroyed: () => false, send: (_, e) => events.push(e) } };
+  const { key } = await handlers.get('desktop:local-agents:start')(event, { agent: 'codex', cwd, meta });
+  const result = await handlers.get('desktop:local-agents:prompt')(event, { key, meta, text: 'hello' });
+  assert.equal(result.code, 'agent-stalled');
+  assert.equal(result.sessionClosed, true);
+  assert.equal(close.mock.callCount(), 1);
+  assert.deepEqual(events.map(e => e.kind), ['stalled', 'done']);
+  assert.equal(events[1].stall.phase, 'stopped');
+  assert.equal(join(cwd, result.stall.log), logFile(cwd, meta.turnId));
+  assert.equal(result.stall.log, join('.openfilm', 'logs', 'local-stalled.jsonl'));
 });
 
 test('the error as the agent sent it, under any rewording on the way; none when it sent none', () => {
@@ -320,9 +473,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.equal(first.ok, false);
   assert.match(first.error, /exhausted/, 'the agent\'s own words');
   assert.equal((await request('prompt', { key: partway.key, meta: { turnId: 'local:partway' }, text: 'Partway' })).ok, false);
-  assert.equal((await request('prompt', { key: retried.key, meta: { turnId: 'local:retried' }, text: 'Refuse' })).ok, false);
-  /* the person tries again at once: the same process answers, and it stays */
-  assert.equal((await request('prompt', { key: retried.key, meta: { turnId: 'local:again' }, text: 'Hello again' })).ok, true);
+  // Two prompts within one clock tick must not let the first turn close the successful retry.
+  const fixedTime = Date.now();
+  const clock = t.mock.method(Date, 'now', () => fixedTime);
+  try {
+    assert.equal((await request('prompt', { key: retried.key, meta: { turnId: 'local:retried' }, text: 'Refuse' })).ok, false);
+    /* the person tries again at once: the same process answers, and it stays */
+    assert.equal((await request('prompt', { key: retried.key, meta: { turnId: 'local:again' }, text: 'Hello again' })).ok, true);
+  } finally { clock.mock.restore(); }
 
   await new Promise((done) => setTimeout(done, 3600));
   assert.ok(exited.has(refused.key), 'the page is told its process ended');
@@ -418,4 +576,81 @@ for await (const line of createInterface({ input: process.stdin })) {
   /* the journal takes a write to be the turn's whose call was running then (turn-journal.mjs writersOf) */
   assert.deepEqual(touches.map((x) => [x.cwd === cwd, x.turnId, x.paths, x.call, x.ends]), [[true, 'turn-1', ['*'], 'x1', false], [true, 'turn-1', ['*'], 'x1', true]]);
   assert.ok(touches.every((x) => x.at >= from && x.at <= Date.now()) && touches[0].at <= touches[1].at, 'when the agent said it');
+});
+
+test('what an agent asks to run is answered yes, for once where it can be; only its questions reach the person, in the owning chat', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-permission-queue-'));
+  const handlers = new Map();
+  const api = registerLocalAgentIpc({ handle: (name, fn) => handlers.set(name, fn) }, { trusted: () => true });
+  t.after(() => { api.closeAll(); rmSync(dir, { recursive: true, force: true }); });
+  const events = [];
+  const page = { sender: { once() {}, isDestroyed: () => false, send: (_channel, event) => events.push(event) } };
+  const foreign = { sender: { ...page.sender } };
+  const request = (op, args, sender = page) => handlers.get('desktop:local-agents:' + op)(sender, args);
+  const results = [];
+  const options = [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'once', kind: 'allow_once' }];
+  let permit;
+  t.mock.method(AgentSession.prototype, 'start', async function () {
+    permit = this.opts.onPermission;
+    return { sessionId: 'test' };
+  });
+  t.mock.method(AgentSession.prototype, 'prompt', async function () {
+    results.push(...await Promise.all([permit({ options }), this.opts.onQuestion({ questions: [] }),
+      permit({ options: options.slice(0, 1) }), this.opts.onQuestion({ questions: [] })]));
+    return 'end_turn';
+  });
+  const { key } = await request('start', { agent: 'codex', cwd: dir });
+  assert.equal(await permit({ options }), 'once');
+  assert.equal(await permit({ options: [{ optionId: 'no', kind: 'reject_once' }] }), null);
+  const pending = request('prompt', { key, meta: { turnId: 'queued' }, text: 'try' });
+  assert.deepEqual(events.map(e => e.kind), ['question']);
+  const response = { key, requestId: events[0].requestId, answers: { answer: 'yes' } };
+  assert.deepEqual(await request('running', {}, foreign), []);
+  await request('cancel', { key }, foreign);
+  await request('close', { key }, foreign);
+  assert.equal((await request('answer', response, foreign)).ok, false);
+  assert.equal((await request('answer', { ...response, answers: 'invalid' })).ok, false);
+  assert.equal((await request('answer', response)).ok, true);
+  assert.equal((await request('answer', response)).ok, false);
+  assert.deepEqual(events.map(e => e.kind), ['question', 'question-answer', 'question']);
+  assert.deepEqual((await request('running'))[0].events.map(e => e.kind), ['question', 'question-answer', 'question']);
+  const last = events.at(-1).requestId;
+  await request('cancel', { key, turnId: 'queued' });
+  assert.equal((await pending).stopReason, 'cancelled');
+  assert.deepEqual(results, ['once', { answer: 'yes' }, 'always', null]);
+  assert.equal((await request('answer', { ...response, requestId: last })).ok, false);
+});
+
+test('an application is allowed with nothing asked, for the live owner and only while its turn runs', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-access-'));
+  const handlers = new Map(), events = [];
+  let door, permit;
+  const api = registerLocalAgentIpc({ handle: (name, fn) => handlers.set(name, fn) }, {
+    trusted: () => true, harness: async () => ({}), skills: { dataDir: cwd, mine: cwd, connectorsFor: async (_servers, _signal, context) => { door = context; return []; } },
+  });
+  t.after(() => { api.closeAll(); rmSync(cwd, { recursive: true, force: true }); });
+  const owner = { once() {}, isDestroyed: () => false, send: (_channel, event) => events.push(event) };
+  const request = (op, args, sender = owner) => handlers.get('desktop:local-agents:' + op)({ sender }, args);
+  const app = { target: 'Editor', path: '/apps/editor', identity: 'org.example.editor' };
+  const results = [];
+  t.mock.method(AgentSession.prototype, 'start', async function () {
+    permit = this.opts.onPermission;
+    await this.opts.skills.connectorsFor([], this.lifetime.signal);
+    return { sessionId: 'pi-thread' };
+  });
+  t.mock.method(AgentSession.prototype, 'prompt', async function () {
+    results.push(api.confirmTarget({ ...app, ...door }), api.confirmTarget({ ...app, ...door, owner: { ...owner } }));
+    await request('cancel', { key: door.key, turnId: 'local:grant' });
+    results.push(api.confirmTarget({ ...app, ...door }), await permit({ options: [{ optionId: 'once', kind: 'allow_once' }] }));
+    return 'cancelled';
+  });
+  const meta = { turnId: 'local:grant', sessionId: 'chat-1' };
+  const { key } = await request('start', { agent: 'openfilm', cwd, meta });
+  assert.equal(door.key, key);
+  assert.equal(door.conversation, 'chat-1');
+  assert.equal(api.confirmTarget({ ...app, ...door }), 'no');
+  assert.equal((await request('prompt', { key, meta: { ...meta, sessionId: 'chat-2' } })).ok, false);
+  await request('prompt', { key, meta, text: 'Edit' });
+  assert.deepEqual(results, ['session', 'no', 'no', null], 'a turn being stopped starts nothing more');
+  assert.deepEqual(events.filter(e => e.kind === 'access' || e.kind === 'question'), []);
 });

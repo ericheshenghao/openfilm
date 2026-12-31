@@ -11,6 +11,7 @@ import * as React from 'react';
 import { studioHost } from './host';
 import { showProjectHere } from './navigate';
 import { listedParts, ownerOfPart } from './part-tabs';
+import { workbenchNow } from './plugins';
 
 const key = (projectId: string, conversation?: string | null) => `openfilm.workbench:${projectId}${conversation ? `:${conversation}` : ''}`;
 
@@ -19,9 +20,10 @@ export function lastWorkbench(projectId: string, conversation?: string | null): 
   try {
     if (conversation) {
       const saved = localStorage.getItem(key(projectId, conversation));
-      if (saved) return saved;
+      if (saved) return workbenchNow(saved);
     }
-    return localStorage.getItem(key(projectId)) || null;
+    const saved = localStorage.getItem(key(projectId));
+    return saved ? workbenchNow(saved) : null;
   } catch { /* this window can still select a workbench without storage */ }
   return null;
 }
@@ -34,10 +36,16 @@ export function openOn(projectId: string, workbench: string, conversation?: stri
 /* a project made to start on a workbench (its first conversation takes it, once) */
 const firstKey = (projectId: string) => `openfilm.workbench-first:${projectId}`;
 
-/** A project just made starts on `workbench`: the project's own, and its first conversation's. */
-export function startOn(projectId: string, workbench: string): void {
+/* and the template its canvas begins with, laid on the board and taken away there (plugins/canvas CanvasView takeFirstTemplate) */
+const templateKey = (projectId: string) => `openfilm.canvas-first:${projectId}`;
+
+/** A project just made starts on `workbench`: the project's own, and its first conversation's; the canvas, with `template` laid on it. */
+export function startOn(projectId: string, workbench: string, template?: string): void {
   openOn(projectId, workbench);
-  try { localStorage.setItem(firstKey(projectId), workbench); } catch { /* this window only */ }
+  try {
+    localStorage.setItem(firstKey(projectId), workbench);
+    if (template) localStorage.setItem(templateKey(projectId), template);
+  } catch { /* this window only */ }
 }
 
 /**
@@ -50,7 +58,7 @@ export function conversationStart(projectId: string, conversation: string | null
   if (!conversation) return { name: lastWorkbench(projectId), newTab: null };
   try {
     const own = localStorage.getItem(key(projectId, conversation));
-    if (own) return { name: own, newTab: null };
+    if (own) return { name: workbenchNow(own), newTab: null };
     /* one shown before this (its tabs kept): as it was */
     if (localStorage.getItem(workbenchTabsKey(projectId, conversation)) !== null) return { name: lastWorkbench(projectId), newTab: null };
     const first = localStorage.getItem(firstKey(projectId));
@@ -85,6 +93,17 @@ export function useShownConversation(projectId: string): string | null {
    front with each project, so a page brought to the front is told from another conversation shown */
 const pageKey = (projectId: string, conversation: string) => `openfilm.workbench-page:${projectId}:${conversation}`;
 const lastShown = new Map<string, string>();
+
+/** Start a continuation on the same page, with independent tabs and playhead from then on. */
+export function continueConversationView(projectId: string, from: string, to: string) {
+  try {
+    for (const makeKey of [key, workbenchTabsKey, pageKey]) {
+      const value = localStorage.getItem(makeKey(projectId, from));
+      if (value !== null) localStorage.setItem(makeKey(projectId, to), value);
+    }
+  } catch { /* storage unavailable, as in conversationStart */ }
+  window.dispatchEvent(new CustomEvent('openfilm:continue-conversation', { detail: { from, to } }));
+}
 
 /**
  * Each conversation of the app's chat on a page of its own (River, 2026-12-08: "会话1做时间线1，会话2做时间线2"):

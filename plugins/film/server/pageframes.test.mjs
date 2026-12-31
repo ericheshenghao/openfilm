@@ -32,9 +32,9 @@ const posterOf = async (id) => {
   return Buffer.from(await res.arrayBuffer());
 };
 /* a film's first poster, asked for again while it is being drawn (503), as a card does */
-const firstPosterOf = async (id) => {
+const firstPosterOf = async (id, at = '') => {
   for (const end = Date.now() + 60_000; Date.now() < end; await new Promise((r) => setTimeout(r, 250))) {
-    const res = await api(`/api/projects/${id}/poster`);
+    const res = await api(`/api/projects/${id}/poster${at}`);
     if (res.status !== 503) {
       assert.equal(res.status, 200);
       return Buffer.from(await res.arrayBuffer());
@@ -55,6 +55,22 @@ test('a project\'s card shows its film\'s first frame with something in it, past
   writeFileSync(join(project.path, 'film.html'), filmHtml({ tracks: [{ clips: [{ src: 'p.html' }] }] }));
   const first = await firstPosterOf(project.id);
   assert.ok(first.length > 5_000, `a picture, not the black of the fade (${first.length} bytes)`);
+  /* and as it is published, 1920 wide: black that wide is more than 5 KB, and films went out with a black cover */
+  const wide = await firstPosterOf(project.id, '?w=1920');
+  assert.ok(wide.length > 100_000, `the same picture, not the black before it (${wide.length} bytes)`);
+});
+
+test('a film black for its first seconds: its cover is a moment of its middle, as wide as it is asked for', async () => {
+  const { project } = await (await api('/api/projects', { method: 'POST', body: { path: join(scratch, 'Dark') } })).json();
+  writeFileSync(join(project.path, 'p.html'), `<!doctype html><body style="margin:0;background:#000"><div id="b" style="width:1920px;height:1080px"></div><script>
+    const b = document.getElementById('b');
+    window.film = { duration: 12, frame(t) {
+      b.style.background = t < 4 ? '#000' : 'repeating-linear-gradient(37deg, #e33 0 23px, #3a7 23px 41px, #fd3 41px 67px, #36f 67px 89px)';
+    } };
+  </script></body>`);
+  writeFileSync(join(project.path, 'film.html'), filmHtml({ tracks: [{ clips: [{ src: 'p.html' }] }] }));
+  const [card, wide] = [await firstPosterOf(project.id), await firstPosterOf(project.id, '?w=1920')];
+  assert.ok(card.length > 5_000 && wide.length > 100_000, `${card.length} and ${wide.length} bytes`);
 });
 
 test('a project\'s card: its film\'s first frame; once the film changes, the last one at once while the new one is drawn', async () => {
@@ -186,11 +202,29 @@ test('a page\'s poster is drawn clear, what it leaves unpainted transparent; its
     assert.equal(res.status, 200);
     return { type: res.headers.get('content-type'), body: Buffer.from(await res.arrayBuffer()) };
   };
+  /* asked while the film plays whether it is made already: that draws nothing, and is true once it was drawn */
+  const kept = async (q) => (await (await api(`/api/projects/${project.id}/media?path=p.html&${q}&kept=1`)).json()).kept;
+  assert.deepEqual([await kept('what=poster'), await kept('what=poster')], [false, false]);
   const poster = await media('what=poster');
   assert.equal(poster.type, 'image/webp');
+  assert.deepEqual([await kept('what=poster'), await kept('what=frame&ms=500&w=160'), await kept('what=probe')], [true, false, false]);
   assert.ok(poster.body.includes(Buffer.from('ALPH')), 'it keeps an alpha channel');
   const frame = await media('what=frame&ms=500&w=160');
   assert.equal(frame.type, 'image/jpeg');
+});
+
+test('a page with no size of its own has its poster in the film\'s shape, filled to its edges', async () => {
+  const { project } = await (await api('/api/projects', { method: 'POST', body: { path: join(scratch, 'Four by three') } })).json();
+  writeFileSync(join(project.path, 'film.html'), filmHtml({ stage: { w: 1440, h: 1080 }, tracks: [{ clips: [{ id: 'p', src: 'p.html', time: [0, 2] }] }] }));
+  /* as pages are made for a film of one size: a stage of that size, in the page's corner */
+  writeFileSync(join(project.path, 'p.html'), '<!doctype html><body style="margin:0"><div style="width:1440px;height:1080px;background:#fc0"></div><script>window.film = { duration: 2, frame() {} }</script>');
+  const res = await api(`/api/projects/${project.id}/media?path=p.html&what=poster`);
+  assert.equal(res.status, 200);
+  const file = join(scratch, 'four-by-three.webp');
+  writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  assert.equal(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], { encoding: 'utf8' }).trim(), '480,360');
+  const right = execFileSync('ffmpeg', ['-v', 'error', '-i', file, '-vf', 'crop=2:2:476:180,format=rgba', '-frames:v', '1', '-f', 'rawvideo', '-']);
+  assert.ok(right[0] > 240 && right[1] > 190 && right[2] < 20 && right[3] === 255, `no empty strip at its right: ${[...right.subarray(0, 4)]}`);
 });
 
 test('a page clip\'s thumbnail shows the changes made in it (its overrides): another change, another picture', async () => {
@@ -345,6 +379,53 @@ test('a page whose ready fails on a file not there says which, by its path in th
   assert.equal((await fixed.json()).duration, 3);
 });
 
+test('an abandoned export strip releases its frame only after the last reader leaves and can reopen it immediately', { timeout: 30_000 }, async () => {
+  const { project } = await (await api('/api/projects', { method: 'POST', body: { path: join(scratch, 'Strip') } })).json();
+  const began = Promise.withResolvers();
+  const gone = Promise.withResolvers();
+  let attempts = 0;
+  const hold = createServer((req, res) => {
+    if (req.url !== '/draw' || ++attempts > 1) { res.writeHead(204); res.end(); return; }
+    res.once('close', () => gone.resolve());
+    began.resolve();
+  });
+  await new Promise((done) => hold.listen(0, '127.0.0.1', () => done(undefined)));
+  try {
+    writeFileSync(join(project.path, 'p.html'), `<!doctype html><body style="background:#06c"><script>
+      window.film = { duration: 4, frame(t) {
+        if (Math.abs(t - 1) > .01) return;
+        return new Promise(resolve => {
+          const img = new Image();
+          img.onload = img.onerror = () => resolve();
+          img.src = 'http://127.0.0.1:${hold.address().port}/draw';
+        });
+      } };
+    </script></body>`);
+    writeFileSync(join(project.path, 'film.html'), filmHtml({ tracks: [{ clips: [{ src: 'p.html' }] }] }));
+    const url = `${studio.origin}/api/projects/${project.id}/media?what=frame&path=film.html&ms=1000&w=240`;
+    const draw = signal => fetch(url, { headers: { 'x-studio-key': studio.key }, signal });
+    const a = new AbortController(), b = new AbortController();
+    const first = draw(a.signal), second = draw(b.signal);
+    await began.promise;
+    a.abort();
+    await assert.rejects(first, { name: 'AbortError' });
+    const stillOpen = await Promise.race([gone.promise.then(() => false), new Promise(ok => setTimeout(() => ok(true), 150))]);
+    assert.equal(stillOpen, true);
+    b.abort();
+    await assert.rejects(second, { name: 'AbortError' });
+    await gone.promise;
+    const fresh = await draw();
+    assert.equal(fresh.status, 200);
+    const kept = await draw();
+    assert.deepEqual(Buffer.from(await kept.arrayBuffer()), Buffer.from(await fresh.arrayBuffer()));
+    assert.equal(attempts, 2);
+  } finally {
+    hold.closeAllConnections();
+    hold.close();
+  }
+});
+
+
 test('a page is opened once for its poster, its thumbnails and its facts, each picture at its own width', async () => {
   const { project } = await (await api('/api/projects', { method: 'POST', body: { path: join(scratch, 'Opened once') } })).json();
   /* each time the page is opened it says so, to a server of the test's */
@@ -447,6 +528,33 @@ test('a film whose footage no browser decodes (ProRes) has its picture on its ca
   const jpeg = await firstPosterOf(project.id);
   const [r, g, b] = execFileSync('ffmpeg', ['-v', 'error', '-f', 'image2pipe', '-i', '-', '-frames:v', '1', '-vf', 'crop=4:4:iw/2:ih/2,format=rgb24', '-f', 'rawvideo', '-'], { input: jpeg });
   assert.ok(Math.abs(r - 0x20) < 20 && Math.abs(g - 0x60) < 20 && Math.abs(b - 0xc0) < 20, `the footage's colour: ${r},${g},${b}`);
+});
+
+test('project cards only prepare compatibility copies for the opening, even across projects', { skip: !hasFfmpeg && 'no ffmpeg', timeout: 90_000 }, async () => {
+  const source = join(scratch, 'late.mov');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=96x64:rate=10:d=1',
+    '-c:v', 'prores_ks', '-profile:v', '3', source]);
+  const projects = await Promise.all(Array.from({ length: 3 }, async (_, i) => {
+    const { project } = await (await api('/api/projects', { method: 'POST', body: { path: join(scratch, 'Card ' + i) } })).json();
+    writeFileSync(join(project.path, 'late.mov'), readFileSync(source));
+    writeFileSync(join(project.path, 'card.html'), '<body style="background:green"><script>window.film={duration:4,frame(){}}</script>');
+    writeFileSync(join(project.path, 'film.html'), filmHtml({ stage: { w: 320, h: 180 }, tracks: [{ clips: [
+      { id: 'cover', src: 'card.html', time: [0, 4] }, { id: 'late', src: 'late.mov', at: 4, time: [0, 1] },
+    ] }] }));
+    return project;
+  }));
+  const copies = (p) => {
+    const dir = join(p.path, '.openfilm', 'cache', 'seek');
+    return existsSync(dir) ? readdirSync(dir).filter(name => /\.(mp4|webm)$/.test(name)) : [];
+  };
+  await Promise.all(projects.map(p => firstPosterOf(p.id)));
+  for (const p of projects) assert.deepEqual(copies(p), [], 'a card must not transcode later footage');
+  const frame = await api(`/api/projects/${projects[0].id}/media?what=frame&path=film.html&ms=4400&w=480`);
+  assert.equal(frame.status, 200);
+  const rgb = execFileSync('ffmpeg', ['-v', 'error', '-i', '-', '-frames:v', '1', '-vf', 'scale=1:1:flags=area', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], { input: Buffer.from(await frame.arrayBuffer()) });
+  assert.ok(rgb[0] > 190 && rgb[1] < 80, 'the requested late frame uses the playable copy');
+  assert.equal(copies(projects[0]).length, 1);
+  assert.equal(copies(projects[1]).length, 0);
 });
 
 test('a nested film with an offline timed soundtrack still draws previews without relaxing the sound check', async () => {

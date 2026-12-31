@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { catalogOf, defaultOf, keyOf, makerOf, wayOf } from './catalog.mjs';
+import { catalogOf, defaultOf, keyOf, makerOf, takesNoKey, wayOf } from './catalog.mjs';
 
 /* three services: OpenFilm's (credits, runs ElevenLabs' and fal's models), ElevenLabs with a key, and this computer */
 const openfilm = { id: 'openfilm', name: 'OpenFilm', env: '', verbs: ['tts', 'video'], models: {
@@ -50,6 +50,15 @@ test('what can run: none, credits, a free service, this computer', () => {
   assert.deepEqual(catalogOf(ALL, settings(), 'asr').map((e) => [e.key, wayOf(e)?.pays]), [['local/whisper-small', 'free']]);
 });
 
+test('a service that takes no key at all: on this computer, or open to everyone; not one that only works without', () => {
+  const open = { id: 'collection', name: 'A collection', env: '', key: { hosts: [] }, keyless: true, verbs: ['image-search'], models: {} };
+  const free = { ...open, id: 'free', key: { hosts: ['api.example.com'] } };
+  assert.deepEqual([local, open, free, pexels].map(takesNoKey), [true, true, false, false]);
+  /* connected with nothing pasted, it is free */
+  assert.deepEqual(catalogOf([open], settings({ keys: { collection: '' } }), 'image-search')[0].ways.map((w) => [w.pays, w.ready]), [['free', true]]);
+  assert.equal(catalogOf([open], settings(), 'image-search')[0].ways[0].ready, false, 'nothing is asked of it before the person connects it');
+});
+
 test('with no choice: OpenFilm\'s recommended model, run with the person\'s own key when they have one', () => {
   assert.deepEqual(defaultOf(ALL, settings({ keys: { openfilm: 'k' } }), 'tts'), { key: 'elevenlabs/eleven_v4', via: 'openfilm', model: 'elevenlabs/eleven_v4', chosen: false });
   assert.deepEqual(defaultOf(ALL, settings({ keys: { openfilm: 'k', elevenlabs: 'e' } }), 'tts'), { key: 'elevenlabs/eleven_v4', via: 'elevenlabs', model: 'eleven_v4', chosen: false });
@@ -67,4 +76,13 @@ test('a chosen model: its first ready way unless the way was chosen too; never s
   assert.equal(/** @type {{ via: string }} */ (defaultOf(ALL, settings({ ...v4, keys: { openfilm: 'k', elevenlabs: 'e' } }), 'tts')).via, 'elevenlabs');
   assert.equal(/** @type {{ via: string }} */ (defaultOf(ALL, settings({ ...v4, pin: ['tts'], keys: { openfilm: 'k', elevenlabs: 'e' } }), 'tts')).via, 'openfilm');
   assert.deepEqual(defaultOf(ALL, settings({ use: { music: '' } }), 'music'), { off: true }, 'turned off');
+});
+
+test('a service chosen for a kind it makes no more stays chosen: nothing is made with credits in its place', () => {
+  const keys = { openfilm: 'k', elevenlabs: 'e' };
+  for (const pin of [[], ['video']]) {
+    assert.deepEqual(defaultOf(ALL, settings({ keys, use: { video: 'elevenlabs' }, pin }), 'video'), { key: 'elevenlabs', via: null, model: '', chosen: true });
+    /* nor with another key of theirs */
+    assert.deepEqual(defaultOf(ALL, settings({ keys, use: { tts: 'local' }, pin }), 'tts'), { key: 'local', via: null, model: '', chosen: true });
+  }
 });

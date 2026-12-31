@@ -15,6 +15,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { idleSignal, mediaTransfer } from '../media-transfer.mjs';
+import { serviceFetch } from '../service-fetch.mjs';
 import { billedBy, call, failure, list, serviceUrl, sleep } from './common.mjs';
 import { service as defined } from './door.mjs';
 
@@ -40,13 +41,15 @@ const KINDS = /** @type {Verb[]} */ (['tts', 'sts', 'sfx', 'music', 'asr', 'imag
 /** How long what the service offers is taken as it was, and how soon to ask again when it could not be reached. */
 const FRESH_MS = 5 * 60_000;
 const RETRY_MS = 30_000;
+const FIRST_RETRY_MS = 5_000;
 
 /**
  * What it makes each kind of media with, its default first, as the service last said (changed in place). `clones`: a
  * voice-over model that also speaks in the voice of a recording the run brings (`--voice-sample`), or only so ('only');
- * `dialogue`: one that speaks two voices taking turns.
+ * `dialogue`: one that speaks two voices taking turns; `legacy`: one its own service says a newer took the place of (the
+ * service still offers it, for the apps that came before the newer).
  */
-const MODELS = /** @type {Partial<Record<Verb, { id: string, name: string, spec?: import('./contract.mjs').ModelSpec, clones?: 'also' | 'only', dialogue?: boolean }[]>>} */ ({});
+const MODELS = /** @type {Partial<Record<Verb, { id: string, name: string, spec?: import('./contract.mjs').ModelSpec, clones?: 'also' | 'only', dialogue?: boolean, legacy?: boolean }[]>>} */ ({});
 /**
  * The services it runs models of, whose own models say what each makes where the service says nothing of it: OpenFilm's
  * own, as their plugins' manifests declare them (index.mjs).
@@ -74,31 +77,52 @@ function specOf(/** @type {Verb} */ kind, /** @type {string} */ id) {
   }
   return provider?.modelSpec?.(kind, model) ?? provider?.models?.[kind]?.find((m) => m.id === model)?.spec;
 }
+/** Whether the service a model is run at says a newer one took its place (contract.mjs `legacy`). */
+function legacyAt(/** @type {Verb} */ kind, /** @type {string} */ id) {
+  const at = id.indexOf('/');
+  return runs.find((p) => p.id === id.slice(0, at))?.models?.[kind]?.find((m) => m.id === id.slice(at + 1))?.legacy === true;
+}
 /** The verbs of those kinds (changed in place). */
 const VERBS = /** @type {Verb[]} */ ([]);
 let askAfter = 0;
-/** Whether the service has answered once: from then on what it said is shown while it is asked again. */
-let answered = false;
 /** @type {Promise<void> | null} */
 let asking = null;
+
+/** A missing catalog says nothing about whether the account is connected. */
+export const modelsStatus = () => VERBS.length ? undefined : asking ? 'loading' : 'unavailable';
+
+/**
+ * What hears a person speak at OpenFilm's service (`/api/speech`): its name, and whether it is free, only while the
+ * service says so.
+ */
+let hearing = { name: 'Qwen Audio 3.1 ASR Flash', free: false };
+export const voiceService = () => hearing;
 
 /** What the service offers, taken in: the kinds it knows, each model an id and a name. */
 function take(/** @type {unknown} */ offer) {
   const models = /** @type {Record<string, unknown>} */ (offer && typeof offer === 'object' ? offer : {});
-  for (const kind of Object.keys(MODELS)) delete MODELS[/** @type {Verb} */ (kind)];
-  VERBS.length = 0;
+  const next = /** @type {typeof MODELS} */ ({});
+  const verbs = /** @type {Verb[]} */ ([]);
   for (const kind of KINDS) {
     const list = (Array.isArray(models[kind]) ? models[kind] : [])
-      .filter((m) => m && typeof m.id === 'string' && typeof m.name === 'string')
+      .filter((m) => m && typeof m.id === 'string' && m.id.trim() && typeof m.name === 'string' && m.name.trim())
       .map((m) => {
         const spec = m.spec === undefined ? specOf(kind, m.id)
           : m.spec && typeof m.spec === 'object' && !Array.isArray(m.spec) ? m.spec : undefined;
-        return { id: m.id, name: m.name, ...(spec ? { spec } : {}), ...(m.clones === 'also' || m.clones === 'only' ? { clones: m.clones } : {}), ...(m.dialogue === true ? { dialogue: true } : {}) };
+        /* below its maker's price for a time: how much of it is paid, and until when (null: no end was given); null: it is not */
+        const offer = m.offer && m.offer.share > 0 && m.offer.share < 1 && (m.offer.until === null || Date.parse(m.offer.until) > 0) ? { share: m.offer.share, until: m.offer.until } : m.offer === null ? null : undefined;
+        return { id: m.id, name: m.name, ...(spec ? { spec } : {}), ...(offer !== undefined ? { offer } : {}), ...(m.clones === 'also' || m.clones === 'only' ? { clones: m.clones } : {}), ...(m.dialogue === true ? { dialogue: true } : {}), ...(legacyAt(kind, m.id) ? { legacy: true } : {}) };
       });
     if (!list.length) continue;
-    MODELS[kind] = list;
-    VERBS.push(kind, ...(kind === 'tts' ? /** @type {Verb[]} */ (['voice']) : []));
+    next[kind] = list;
+    verbs.push(kind);
+    if (kind === 'tts') verbs.push('voice');
   }
+  /* A broken or empty reply must not erase a working list or count as a successful first load. */
+  if (!verbs.length) throw new Error('OpenFilm returned no usable models.');
+  for (const kind of KINDS) delete MODELS[kind];
+  Object.assign(MODELS, next);
+  VERBS.splice(0, VERBS.length, ...verbs);
 }
 
 /** File options from get's media commands. Other values (including prompts and voice IDs) are plain text. */
@@ -229,23 +253,24 @@ const definition = {
   verbs: VERBS,
   models: MODELS,
   refresh({ force = false } = {}) {
-    if (!force && Date.now() < askAfter) return Promise.resolve();
+    if (!asking && !force && Date.now() < askAfter) return Promise.resolve();
     asking ??= (async () => {
       try {
-        const res = await fetch(`${service()}/v1/media/models`, { signal: AbortSignal.timeout(5000) });
+        const res = await serviceFetch(`${service()}/v1/media/models`, { signal: AbortSignal.timeout(15_000) });
         if (!res.ok) throw new Error(String(res.status));
-        take((/** @type {{ models?: unknown }} */ (await res.json())).models);
-        answered = true;
+        const { models, voiceInput } = /** @type {{ models?: unknown, voiceInput?: { name?: unknown, free?: unknown } }} */ (await res.json());
+        take(models);
+        hearing = { name: typeof voiceInput?.name === 'string' && voiceInput.name.trim() ? voiceInput.name : hearing.name, free: voiceInput?.free === true };
         askAfter = Date.now() + FRESH_MS;
       } catch {
         /* unreachable: what it offered last stays, and it is asked again soon */
-        askAfter = Date.now() + RETRY_MS;
+        askAfter = Date.now() + (VERBS.length ? RETRY_MS : FIRST_RETRY_MS);
       } finally {
         asking = null;
       }
     })();
     /* no one waits on the network for a list they already have (Settings opening, the agent asking what there is) */
-    return answered && !force ? Promise.resolve() : asking;
+    return VERBS.length && !force ? Promise.resolve() : asking;
   },
   /* every model it runs takes MP3 speech, and it is the smallest to send */
   speechFormat: 'mp3',

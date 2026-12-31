@@ -2,13 +2,13 @@
  * The parts of `window.openfilmDesktop` that are this app's own (src/preload-chat.cjs); the parts the copied chat code
  * uses (localAgents, pathForFile) are typed in lib/desktop-bridge.ts.
  */
-import type { CommunityItem, ConversationManagerSlot, HostAsk, HostConversationEdit, HostProjectConversations, HostWorkbench, Reference, ReferenceSelection } from 'openfilm/studio-ui/lib/host.ts';
+import type { CommunityItem, ConversationManagerSlot, FirstMessage, HostAsk, HostConversationEdit, HostProjectConversations, HostWorkbench, Reference, ReferenceSelection } from 'openfilm/studio-ui/lib/host.ts';
 import type { FileChange } from './lib/file-changes';
 import type { PartAimBy, PartTabsAsk, PartTabsShown, PartTurn } from 'openfilm/studio-ui/lib/part-tabs.ts';
 
 /* what Studio and the chat say to each other about what the person points at is Studio's own contract (its lib/host.ts,
    lib/references): references, whoever's things they are */
-export type { Reference, ReferenceCard, ReferenceImage, ReferenceSelection, StudioCommand } from 'openfilm/studio-ui/lib/host.ts';
+export type { FirstMessage, Reference, ReferenceCard, ReferenceImage, ReferenceSelection, StudioCommand } from 'openfilm/studio-ui/lib/host.ts';
 /* a project's parts as Studio's tabs show them (a film's timelines): Studio's own record (lib/part-tabs) */
 export type { PartAimBy, PartTab, PartTabState, PartTabsAsk, PartTabsShown, PartTurn } from 'openfilm/studio-ui/lib/part-tabs.ts';
 
@@ -16,8 +16,9 @@ export type Theme = 'light' | 'dark';
 export interface Project { id: string; name: string; path: string }
 /** The chat's column: its side of the window, and the assets over it (`chat`) or above it, the column split (`top`). */
 export interface ChatPlacement { side: 'left' | 'right'; libraryDock: 'left' | 'right' | 'bottom' | 'chat' | 'top' }
-/** Whether Studio has ffmpeg: the app downloads its own when the computer has none (null: not known yet). */
-export type FfmpegState = boolean | null | { state: 'downloading'; progress?: number } | { state: 'failed'; message?: string };
+/** Whether Studio has ffmpeg: the app brings its own, or downloads it when the computer has none (null: not known yet;
+    `blocked`: the app's own is there and does not run). */
+export type FfmpegState = boolean | null | { state: 'downloading'; progress?: number } | { state: 'failed'; message?: string } | { state: 'blocked' };
 /**
  * Where an update is (src/update-controller.mjs). The chat shows only a ready one, and why Restart had to wait
  * (`error`: 'agent-busy' | 'exporting' | 'install-failed'); a failed check is the menu's to say.
@@ -35,12 +36,12 @@ interface AppBridge {
   conversationTitleSlot: () => HTMLElement | null;
   onConversationTitleSlot: (listener: () => void) => () => void;
   /** the sidebar shows a conversation of this project (null: a new one, `message` its first, which the chat sends) */
-  onSelectConversation: (projectId: string, select: (sessionId: string | null, message?: string) => void) => () => void;
+  onSelectConversation: (projectId: string, select: (sessionId: string | null, message?: FirstMessage) => void) => () => void;
   /**
    * Show a conversation of a project in its tab (null: a new one), from where no project is open: `message`, a new
    * one's first message, sent by that project's chat as it opens (the chat at home, HomeChat).
    */
-  openConversation?(projectId: string, sessionId: string | null, message?: string): Promise<unknown>;
+  openConversation?(projectId: string, sessionId: string | null, message?: FirstMessage): Promise<unknown>;
   /** the sidebar changes a conversation of this project: false when it cannot (archived while it works) */
   onEditConversation: (projectId: string, edit: (sessionId: string, edit: HostConversationEdit) => boolean) => () => void;
   workbench(): HostWorkbench | null;
@@ -50,7 +51,8 @@ interface AppBridge {
   onChatOpen(listener: (open: boolean) => void): () => void;
   onStudioBrowser(listener: (state: { state: 'downloading' | 'ready' | 'failed'; message?: string }) => void): () => void;
   onStudioFailed(listener: (message: string) => void): () => void;
-  onRefer(listener: (reference: Reference) => void): () => void;
+  /** a reference for the message being written; `instead`: one there whose place it takes */
+  onRefer(listener: (reference: Reference, instead?: Reference) => void): () => void;
   /** a reference Studio takes out of the message being written again */
   onUnrefer?(listener: (reference: Reference) => void): () => void;
   onFfmpeg(listener: (state: FfmpegState) => void): () => void;
@@ -71,6 +73,9 @@ interface AppBridge {
   setPartAim?(aim: { by: PartAimBy; last?: readonly string[] } | null): void;
   /** what a part's tab asks of the chat: name it in the message, show a turn's conversation, undo a turn's changes */
   onPartAsk?(listener: (ask: PartTabsAsk) => void): () => void;
+  chatFile(path: string, action: 'check'): Promise<boolean | 'outside'>;
+  chatFile(path: string, action: 'open'): Promise<boolean | 'browser-off'>;
+  chatFile(path: string, action: 'copy' | 'reveal'): Promise<boolean>;
   /** take the person to what a link of the project names (`film.html#<clip>`, `film.html#t=12.5`, a file), in Studio */
   openInStudio?(link: string): void;
   /** an example's folder on this computer, fetched when needed (a reference to one, as its message is sent) */
@@ -131,6 +136,10 @@ interface AppBridge {
   setMenuOpen(open: boolean): void;
   /** the project's chat record, in its folder: conversations and finished turns (.openfilm/chat), each turn's log (.openfilm/logs) */
   chat: {
+    loadDrafts(projectId: string): Promise<{ last: string | null; drafts: Array<{ id: string; data: unknown }>; failed?: boolean }>;
+    /** Undefined only selects, null clears. A background attachment can finish after switching away. */
+    saveDraft(projectId: string, sessionId: string, data: unknown, current: boolean): Promise<boolean>;
+    onDraftError(listener: (projectId: string) => void): () => void;
     load(project: string): Promise<{ sessions: unknown[]; last: string | null; turns: unknown[] }>;
     saveSessions(project: string, sessions: unknown[], last: string | null): Promise<unknown>;
     /** a conversation deleted: its files to the system's trash (`failed`: those it did not take), then it off the list */
@@ -153,7 +162,9 @@ interface AppBridge {
         made since stand) */
     /** `session`: the conversation the turn is in, so Studio knows whose each write is while several work at once */
     snapshot(project: string, turnId: string, recover?: boolean, session?: string): Promise<unknown>;
-    changes(project: string, turnId: string, by?: { agent?: string; session?: string }): Promise<{ files: FileChange[]; cut: boolean; undoable?: boolean } | null>;
+    handoffDigest?(project: string, turnId: string, fresh?: boolean): Promise<string | null>;
+    cancelHandoffDigest?(project: string, turnId: string): Promise<void>;
+    changes(project: string, turnId: string, by?: { agent?: string; session?: string; expectedDigest?: string }): Promise<{ files: FileChange[]; cut: boolean; projectUnchanged?: boolean; undoable?: boolean } | null>;
     undo?(project: string, turnId: string): Promise<{ ok: true; restored: number; missed: string[]; kept: string[]; shared?: string[]; used?: string[] } | { ok: false; code: 'gone' | 'failed'; error?: string }>;
   };
   /** what an agent's command asks before it spends (a video clip), and what it tells the person (a provider with no

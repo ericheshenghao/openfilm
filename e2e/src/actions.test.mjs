@@ -46,14 +46,28 @@ test('an action is read as its manifest declares it, and one not as it must be i
   assert.deepEqual(read[1].input, { type: 'object', properties: {}, additionalProperties: false });
 });
 
-test('OpenFilm comes with its actions: Cut\'s add, the canvas\'s, the film\'s look and render and the media\'s get, each there while its plugin is', async () => {
+test('the caption action declares its lines as a project file for scoped dispatch', async () => {
+  const { root, home, film } = places();
+  try {
+    const actions = await actionTable({ home, project: film });
+    const captions = actions.find(a => a.id === 'film.captions');
+    assert.equal(captions.input.properties.lines.format, 'project-file');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('OpenFilm lists the actions of enabled plugins and their shared libraries', async () => {
   const { root, home, film } = places();
   try {
     const ids = async () => (await actionTable({ home, project: film })).map((a) => a.id);
-    assert.deepEqual(await ids(), ['film.look', 'film.render', 'cut.add', 'media.get', 'canvas.read', 'canvas.apply', 'canvas.add']);
-    /* Cut off: the film is no plugin's on, so its actions are not there; the canvas still needs the media */
+    const filmActions = ['film.look', 'film.render', 'film.export', 'film.history', 'film.track', 'film.captions', 'film.markers'];
+    const canvasActions = ['media.get', 'canvas.read', 'canvas.apply', 'canvas.add', 'canvas.save-library'];
+    const soundActions = ['sound.mix', 'sound.analyze', 'sound.repair', 'sound.restore'];
+    assert.deepEqual(await ids(), [...filmActions, 'cut.add', ...canvasActions, ...soundActions]);
     setPluginOn('cut', false, home);
-    assert.deepEqual(await ids(), ['media.get', 'canvas.read', 'canvas.apply', 'canvas.add']);
+    assert.deepEqual(await ids(), [...filmActions, ...canvasActions, ...soundActions], 'Sound keeps Film available');
+    setPluginOn('sound', false, home);
+    /* Screening keeps the film library's */
+    assert.deepEqual(await ids(), [...filmActions, ...canvasActions]);
     for (const p of PLUGINS) if (!p.library) setPluginOn(p.id, false, home);
     assert.deepEqual(await ids(), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -74,6 +88,19 @@ test('a command\'s words are the action and its input: its args in order, --fiel
   for (const no of ['false', 'no', 'off', '0', 'False']) assert.deepEqual(inputFromWords(add, ['--loop', no, 'a.png']), { files: ['a.png'], loop: false }, no);
   assert.deepEqual(inputFromWords(add, ['--loop=no', 'a.png']), { files: ['a.png'], loop: false });
   assert.deepEqual(inputFromWords(add, ['--json', '{"files":["c.png"]}']), { files: ['c.png'] });
+  assert.deepEqual(inputFromWords(add, ['a,b.png']), { files: ['a,b.png'] });
+  const limit = { ...add, args: [], input: { properties: { max_chars: { type: 'integer' } } } };
+  assert.deepEqual(inputFromWords(limit, ['--max-chars', '6000']), { max_chars: 6000 });
+  const both = { ...limit, input: { properties: { ...limit.input.properties, maxChars: { type: 'integer' } } } };
+  assert.throws(() => inputFromWords(both, ['--max-chars', '5']), /Ambiguous/);
+  assert.deepEqual(inputFromWords(both, ['--maxChars=4', '--max_chars=5']), { maxChars: 4, max_chars: 5 });
+  const measure = { ...add, args: ['points'], input: { properties: { points: { type: 'array', items: { type: 'number' } } } } };
+  for (const words of [['--points', '0,3.5'], ['--points', '0', '--points', '3.5'], ['0', '3.5'], ['[0,3.5]']]) {
+    assert.deepEqual(inputFromWords(measure, words), { points: [0, 3.5] });
+  }
+  for (const invalid of ['2,', '1,,2', '0,NaN', '0,Infinity']) {
+    assert.throws(() => inputFromWords(measure, ['--points', invalid]), /needs numbers/);
+  }
   assert.throws(() => inputFromWords(add, ['a.png', '--at', 'soon']), /--at is a number, not soon/);
   assert.throws(() => inputFromWords(add, ['--nope', '1']), /it has no --nope/);
   /* a schema that takes other fields takes any other --name value, as text (the media's get: a service's own options) */
@@ -170,7 +197,11 @@ test('as a command: Cut\'s add puts files in the film, the film\'s look says whe
     assert.doesNotMatch(old.stdout, /→ \.openfilm[\\/]cache[\\/]look/);
     assert.doesNotMatch(cli(['--help'], { cwd: film, home }).stdout, /openfilm (look|render|get)\b/);
     /* `openfilm actions` lists them; with every plugin off, the film's words say whose they are */
-    assert.match(cli(['actions'], { cwd: film, home }).stdout, /openfilm cut add +Put into the film {2}\[write\]/);
+    const catalogue = cli(['actions'], { cwd: film, home }).stdout;
+    assert.match(catalogue, /openfilm cut add +Put into the film {2}\[write\]/);
+    assert.match(catalogue, /openfilm sound analyze +.+? {2}\[read\]/);
+    assert.match(catalogue, /openfilm sound repair +.+? {2}\[write\]/);
+    assert.match(catalogue, /openfilm sound restore +.+? {2}\[write\]/);
     for (const p of PLUGINS) if (!p.library) setPluginOn(p.id, false, home);
     const off = cli(['film', 'look'], { cwd: film, home });
     assert.equal(off.status, 1);
@@ -188,9 +219,14 @@ test('as an agent\'s tools (openfilm mcp): each action a tool by its schema, cal
     const where = { cwd: film, run: 'openfilm', say: () => {} };
     const init = /** @type {any} */ (await answerMcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }, where));
     assert.deepEqual([init.result.protocolVersion, init.result.serverInfo.name, init.result.capabilities], ['2025-03-26', 'openfilm', { tools: { listChanged: false } }]);
+    assert.match(init.result.instructions, /is the tool `<plugin>_<action>`/);
+    assert.ok(init.result.instructions.includes(`The project open now: ${film}`) && init.result.instructions.includes('`openfilm/film`'), 'how to work here, and the skills');
     assert.equal(await answerMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }, where), null);
     const listed = /** @type {any} */ (await answerMcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, where)).result.tools;
-    assert.deepEqual(listed.map((t) => t.name), ['film_look', 'film_render', 'cut_add', 'media_get', 'canvas_read', 'canvas_apply', 'canvas_add']);
+    assert.deepEqual(listed.map((t) => t.name), ['open', 'skill', 'list_files', 'read_file', 'write_file', 'edit_file', 'delete_file', 'bring_in', 'wait',
+      'film_look', 'film_render', 'film_export', 'film_history', 'film_track', 'film_captions', 'film_markers', 'cut_add', 'media_get',
+      'canvas_read', 'canvas_apply', 'canvas_add', 'canvas_save-library', 'sound_mix', 'sound_analyze', 'sound_repair', 'sound_restore']);
+    assert.deepEqual(listed.filter((t) => t.name.startsWith('sound_')).map((t) => t.annotations.readOnlyHint), [false, true, false, false]);
     const cutAdd = listed.find((t) => t.name === 'cut_add');
     assert.deepEqual([cutAdd.inputSchema.required, cutAdd.annotations.readOnlyHint, cutAdd.annotations.openWorldHint], [['files'], false, false]);
     assert.equal(listed.find((t) => t.name === 'film_look').annotations.readOnlyHint, true);
@@ -200,6 +236,11 @@ test('as an agent\'s tools (openfilm mcp): each action a tool by its schema, cal
     assert.deepEqual([wrong.isError, wrong.content[0].text], [true, 'cut.add: it: must have files']);
     assert.equal(/** @type {any} */ (await answerMcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'nope' } }, where)).error.code, -32602);
     assert.equal(/** @type {any} */ (await answerMcp({ jsonrpc: '2.0', id: 6, method: 'resources/list' }, where)).error.code, -32601);
+    /* a field it does not take is said, and what it does not do is said by its tool */
+    const own = async (name, args) => /** @type {any} */ (await answerMcp({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name, arguments: args } }, where)).result;
+    assert.deepEqual([(await own('read_file', { path: 'film.html' })).isError, (await own('read_file', {})).content[0].text], [false, 'read_file: it: must have path']);
+    assert.equal((await own('read_file', { path: '../x' })).isError, true);
+    assert.match((await own('skill', { names: ['openfilm/film'] })).content[0].text, /^<skill name="openfilm\/film"/);
     /* one that spends asks the agent to ask the person first */
     const [spends] = actionsOf({ buy: { title: 'Buy', description: 'Buys a thing.', effects: 'spend', run: 'x.mjs' } }, 'shop', '/p');
     assert.match(toolOf(spends).description, /costs money: ask the person first, then call it with _confirmed: true/);
@@ -212,7 +253,7 @@ test('as an agent\'s tools (openfilm mcp): each action a tool by its schema, cal
     await new Promise((done) => child.on('exit', done));
     const answers = out.trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(answers.map((a) => a.id), [1, 2]);
-    assert.equal(answers[1].result.tools.length, 7);
+    assert.deepEqual(answers[1].result.tools.map((t) => t.name), listed.map((t) => t.name));
   } finally {
     if (saved.HOME === undefined) delete process.env.OPENFILM_HOME; else process.env.OPENFILM_HOME = saved.HOME;
     if (saved.SHARED === undefined) delete process.env.OPENFILM_SHARED_HOME; else process.env.OPENFILM_SHARED_HOME = saved.SHARED;
