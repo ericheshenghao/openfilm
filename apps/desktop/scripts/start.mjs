@@ -66,7 +66,8 @@ if (!process.argv.includes('--no-build')) {
   /* the editor Studio serves (studio/ui/dist), built from the source here, with its own vite */
   const studio = resolve(desktop, '../../packages/openfilm');
   const studioVite = join(dirname(createRequire(join(studio, 'package.json')).resolve('vite/package.json')), 'bin', 'vite.js');
-  execFileSync(process.execPath, [studioVite, 'build', '--config', 'studio/ui/vite.config.ts', '--logLevel', 'warn'], { cwd: studio, stdio: 'inherit' });
+  /* keep old chunks: emptying dist/assets can exceed the bulk-delete guard on Windows dev machines */
+  execFileSync(process.execPath, [studioVite, 'build', '--config', 'studio/ui/vite.config.ts', '--emptyOutDir=false', '--logLevel', 'warn'], { cwd: studio, stdio: 'inherit' });
 }
 
 const electron = require('electron');
